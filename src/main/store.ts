@@ -2,6 +2,7 @@ import { app } from 'electron'
 import fs from 'node:fs'
 import { writeWithBackup } from './atomic-file'
 import { migrateSettings, SETTINGS_SCHEMA_VERSION } from './settings-migrate'
+import type { NetScene } from './net-scenes'
 import path from 'node:path'
 
 export interface DnsSettings {
@@ -35,6 +36,10 @@ export interface ProxyGroup {
   interval?: number
   tolerance?: number
   lazy?: boolean
+  /** 手册 §913 代理分组参数 policy-regex-filter：按正则筛选节点名 */
+  regex?: string
+  /** 手册 §913 代理分组「订阅」开关：节点范围限定到该订阅（空=全部节点） */
+  subId?: string
 }
 
 export interface Scene {
@@ -63,7 +68,10 @@ export interface Settings {
 
   /** 配置 schema 版本：用于应用升级时的配置迁移 */
   schemaVersion?: number
-  mode: 'rule' | 'global' | 'direct'
+  /** 全局路由模式；scene=场景（按 Wi-Fi / 蜂窝 / 默认 自动切换，手册 §场景 §346） */
+  mode: 'rule' | 'global' | 'direct' | 'scene'
+  /** 网络场景列表（手册 §376）：当前网络命中哪个场景就自动切到该场景的路由模式/节点/配置文件 */
+  netScenes?: NetScene[]
   sysProxyOn: boolean
   mixedPort: number
   controllerPort: number
@@ -77,6 +85,14 @@ export interface Settings {
   bypass: string[]
   useSysProxy: boolean
   delayTestUrl: string
+  /** 手册 §365 URL 测试设置：测试周期（秒） */
+  delayTestInterval: number
+  /** 手册 §365 URL 测试设置：公差（ms） */
+  delayTestTolerance: number
+  /** 手册 §365 URL 测试设置：超时（秒） */
+  delayTestTimeout: number
+  /** 手册 §913 测试并选择最快服务器（全局开关） */
+  pickFastest: boolean
   sortMode: 'default' | 'delay' | 'name'
   sortByPing: boolean
   folders: { id: string; name: string; names: string[]; source?: string }[]
@@ -105,6 +121,8 @@ export interface Settings {
   scenes: Scene[]
   currentScene: string
   ruleProviders: RuleProvider[]
+  /** 替换策略（手册 §替换策略）：按顺序把规则里的命中策略 from 改成 to；to 不存在于当前配置时跳过 */
+  policyReplacements: { id?: string; from: string; to: string }[]
   notify: boolean
   theme: 'system' | 'light' | 'dark'
   /** 外观配色自定义 token（手册 §1413，key 为手册原始名） */
@@ -118,6 +136,7 @@ export interface Settings {
 
 export const DEFAULTS: Settings = {
   mode: 'rule',
+  netScenes: [],
   sysProxyOn: false,
   mixedPort: 7897,
   controllerPort: 9090,
@@ -137,6 +156,10 @@ export const DEFAULTS: Settings = {
   bypass: ['127.0.0.1', 'localhost', '*.local'],
   useSysProxy: false,
   delayTestUrl: 'https://www.gstatic.com/generate_204',
+  delayTestInterval: 300,
+  delayTestTolerance: 50,
+  delayTestTimeout: 5,
+  pickFastest: false,
   sortMode: 'default',
   sortByPing: false,
   folders: [],
@@ -189,6 +212,7 @@ export const DEFAULTS: Settings = {
   ],
   currentScene: 'daily',
   ruleProviders: [],
+  policyReplacements: [],
   notify: true,
   theme: 'system',
   themeTokens: {},
@@ -220,11 +244,23 @@ export function loadSettings(): Settings {
     if (!Array.isArray(merged.bypass)) merged.bypass = DEFAULTS.bypass
     if (!Array.isArray(merged.scenes) || !merged.scenes.length) merged.scenes = DEFAULTS.scenes
     if (!Array.isArray(merged.ruleProviders)) merged.ruleProviders = []
-    if (!merged.rewrites) merged.rewrites = { urlRewrites: [], headerRewrites: [], bodyRewrites: [], mapLocals: [] }
+    const rw: any = merged.rewrites
+    merged.rewrites = {
+      urlRewrites: Array.isArray(rw?.urlRewrites) ? rw.urlRewrites : [],
+      headerRewrites: Array.isArray(rw?.headerRewrites) ? rw.headerRewrites : [],
+      bodyRewrites: Array.isArray(rw?.bodyRewrites) ? rw.bodyRewrites : [],
+      mapLocals: Array.isArray(rw?.mapLocals) ? rw.mapLocals : []
+    }
+    if (!Array.isArray(merged.policyReplacements)) merged.policyReplacements = []
+    else merged.policyReplacements = merged.policyReplacements
+      .filter((r: any) => r && String(r.from || '').trim() && String(r.to || '').trim())
+      .map((r: any) => ({ id: String(r.id || ''), from: String(r.from).trim(), to: String(r.to).trim() }))
     if (!Array.isArray(merged.hosts)) merged.hosts = []
     if (!Array.isArray(merged.scripts)) merged.scripts = []
     if (!Array.isArray(merged.modules)) merged.modules = []
     if (!Array.isArray(merged.folders)) merged.folders = []
+    if (!Array.isArray(merged.netScenes)) merged.netScenes = []
+    if (merged.mode !== 'rule' && merged.mode !== 'global' && merged.mode !== 'direct' && merged.mode !== 'scene') merged.mode = 'rule'
     // 主题固定跟随系统（用户要求：不弄配色，浅深跟随系统）；自定义配色已废弃
     if (typeof merged.currentScene !== 'string' || !merged.scenes.some(x => x.id === merged.currentScene)) merged.currentScene = DEFAULTS.currentScene
     return merged

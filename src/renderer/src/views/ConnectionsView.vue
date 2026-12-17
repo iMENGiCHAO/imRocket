@@ -52,9 +52,7 @@ async function closeAll() {
     <div role="button" tabindex="0" v-kb class="nav-right" @click="tab === 'history' ? clearHistory() : closeAll()" aria-label="nav-right">{{ tab === 'history' ? '清空历史' : '全部断开' }}</div>
   </div>
 
-  <div class="large-title">连接</div>
-
-  <div class="section" style="margin-top:8px">
+  <div class="section">
     <div class="group">
       <div class="row">
         <div class="row-main"><div class="row-title">活动连接</div></div>
@@ -67,7 +65,7 @@ async function closeAll() {
     </div>
   </div>
 
-  <div class="section" style="margin-top:8px">
+  <div class="section">
     <div class="segmented">
       <button :class="{ active: tab === 'live' }" @click="tab = 'live'" aria-label="实时连接">实时连接</button>
       <button :class="{ active: tab === 'history' }" @click="tab = 'history'" aria-label="历史记录">历史记录</button>

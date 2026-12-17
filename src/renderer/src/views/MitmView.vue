@@ -55,7 +55,7 @@ function fmtBytes(n: number): string { const v = Number(n) || 0; if (v < 1024) r
     <div role="button" tabindex="0" v-kb class="nav-right" @click="clear" aria-label="nav-right">清空</div>
   </div>
 
-  <div class="section" style="margin-top:14px">
+  <div class="section">
     <div class="group">
       <div class="row">
         <div class="icon blue"><Icon name="shield" :size="18" /></div>

@@ -210,7 +210,7 @@ export async function setMode(m: string): Promise<void> {
   try {
     await window.api.setMode(m)
     S.settings.mode = m
-    toast('出站模式：' + ({ rule: '规则', global: '全局', direct: '直连' } as any)[m])
+    toast('出站模式：' + ({ rule: '配置', global: '代理', direct: '直连', scene: '场景' } as any)[m])
   } catch (e: any) { toast('模式切换失败：' + (e.message || e), true) }
 }
 
@@ -226,6 +226,8 @@ export async function toggleSysProxy(): Promise<void> {
 export async function toggleTun(): Promise<void> {
   const next = !S.settings.tun?.enable
   try {
+    // 开启 TUN 需要 root，会弹系统授权窗口；先告诉用户为什么，避免被突然弹窗吓到
+    if (next) toast('首次启用 TUN 需要 Mac 管理员密码，即将弹出系统授权窗口')
     const r = await window.api.setTun(next)
     S.settings.tun = r
     await loadCore()

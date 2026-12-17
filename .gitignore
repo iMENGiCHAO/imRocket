@@ -27,3 +27,20 @@ geosite.dat
 # 构建中间物
 *.tsbuildinfo
 .planning/
+
+# ---- 发布安全：构建产物与内部过程记录不入库 ----
+/index.js
+# electron-vite 打包产物（构建生成，不入库）
+/dist/
+docs/.bak-*
+docs/screenshots-v*/
+# 内部过程截图（含本机实测画面）
+docs/FOR-DOUBAO.md
+docs/README-internal-mengge.md
+docs/COLLAB.md
+docs/HANDOVER-to-doubao.md
+docs/PROGRESS-round*.md
+docs/REVIEW-redteam*.md
+docs/FINDINGS-MENGGG.md
+docs/AUDIT-DOUBAO*.md
+docs/VISUAL-REVIEW-DOUBAO*.md

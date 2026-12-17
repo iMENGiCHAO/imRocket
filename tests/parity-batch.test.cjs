@@ -92,7 +92,7 @@ test('接线：main/preload/env/UI 六项功能全部落地', () => {
   const groups = fs.readFileSync(path.join(base, 'src/renderer/src/views/GroupsView.vue'), 'utf-8')
   ok(groups.includes('aria-label="隐藏分组"') && groups.includes('aria-label="显示分组"') && groups.includes('hiddenGroups'), 'GroupsView 缺隐藏/显示分组')
   const nv = fs.readFileSync(path.join(base, 'src/renderer/src/views/NodesView.vue'), 'utf-8')
-  ok(nv.includes('aria-label="代理通过"') && nv.includes('aria-label="代理通过节点"') && nv.includes('setNodeChain'), 'NodesView 缺代理通过')
+  ok(nv.includes('aria-label="代理通过"') && (nv.includes('aria-label="代理通过节点"') || nv.includes('label="代理通过节点"')) && nv.includes('setNodeChain'), 'NodesView 缺代理通过')
   const dv = fs.readFileSync(path.join(base, 'src/renderer/src/views/DataView.vue'), 'utf-8')
   ok(dv.includes('dnsLog'), 'DataView 缺 DNS 日志开关')
   const lv = fs.readFileSync(path.join(base, 'src/renderer/src/views/LogsView.vue'), 'utf-8')

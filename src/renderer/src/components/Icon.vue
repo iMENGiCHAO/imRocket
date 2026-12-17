@@ -39,6 +39,7 @@ defineProps<{ name: string; size?: number }>()
     <template v-else-if="name === 'tv'"><rect x="3" y="5" width="18" height="11" rx="2" /><path d="M8 20h8" /><path d="M12 16v4" /></template>
     <template v-else-if="name === 'folder'"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" /></template>
     <template v-else-if="name === 'chart'"><path d="M4 18V6" /><path d="M4 18h16" /><path d="M7 15l4-5 3 3 4-6" /></template>
+    <template v-else-if="name === 'activity'"><path d="M2 12h4l2.5-7 5 14 2.5-7H22" /></template>
     <template v-else-if="name === 'flask'"><path d="M9 3h6" /><path d="M10 3v6l-5 9a2 2 0 0 0 1.7 3h10.6A2 2 0 0 0 19 18l-5-9V3" /></template>
     <template v-else-if="name === 'doc-text'"><path d="M6 3h8l5 5v13H6z" /><path d="M14 3v5h5" /><path d="M9 13h6M9 17h6" /></template>
     <template v-else-if="name === 'cube'"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z" /><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5" /></template>
@@ -49,6 +50,7 @@ defineProps<{ name: string; size?: number }>()
     <template v-else-if="name === 'timer'"><circle cx="12" cy="13" r="7.5" /><path d="M12 9.5V13l2.5 1.8" /><path d="M9.5 2.5h5" /><path d="M12 4.5V2.5" /><path d="M18.5 6.5l1.2-1.2" /></template>
     <template v-else-if="name === 'ellipsis'"><circle cx="5" cy="12" r="1.6" fill="currentColor" stroke="none" /><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none" /><circle cx="19" cy="12" r="1.6" fill="currentColor" stroke="none" /></template>
     <template v-else-if="name === 'target'"><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="4.5" /><circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none" /></template>
-    <template v-else-if="name === 'tower'"><circle cx="12" cy="5" r="1.8" /><path d="M10 21l2.2-9.5L14.5 21" /><path d="M9.5 15h5.5" /><path d="M7 8.5l1.8 1.2M17 8.5l-1.8 1.2" /></template>
+    <template v-else-if="name === 'swap'"><path d="M4 8h15" /><path d="M16 5l3 3-3 3" /><path d="M20 16H5" /><path d="M8 13l-3 3 3 3" /></template>
+    <template v-else-if="name === 'tower'"><circle cx="12" cy="4" r="1.4" /><path d="M6.5 6.5l2 2M17.5 6.5l-2 2" /><rect x="8.3" y="7.6" width="7.4" height="4.6" rx="1.2" /><path d="M10.6 12.2l-.8 8.3M13.4 12.2l.8 8.3M12 12.2V20.5" /></template>
   </svg>
 </template>

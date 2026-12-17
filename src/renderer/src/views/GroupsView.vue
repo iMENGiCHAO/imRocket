@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
-import { S, toast, loadProxies, go, switchTab, back } from '../state'
+import { S, toast, loadProxies, loadSubs, go, switchTab, back, toggleSortByPing } from '../state'
 import Icon from '../components/Icon.vue'
+import IosSelect from '../components/IosSelect.vue'
 
 const hiddenGroups = computed<string[]>(() => Array.isArray((S.settings as any)?.hiddenGroups) ? (S.settings as any).hiddenGroups : [])
 const allGroups = computed(() => {
@@ -29,6 +30,9 @@ const showNew = ref(false)
 const newName = ref('')
 const newType = ref<'select' | 'url-test' | 'fallback' | 'load-balance'>('url-test')
 const newMembers = ref<string[]>([])
+// 手册 §913 分组参数：策略正则（policy-regex-filter）与「订阅」开关（节点范围限定到某条订阅）
+const newRegex = ref('')
+const newSubId = ref('')
 const editing = ref<any | null>(null)
 const groupDelays = ref<Record<string, Record<string, number | 'timeout'>>>({})
 const testing = ref<string>('')
@@ -36,8 +40,15 @@ const expanded = ref<Record<string, boolean>>({})
 
 onMounted(async () => {
   customGroups.value = await window.api.getCustomGroups()
+  await loadSubs()
   await loadProxies()
 })
+
+/** 手册 §913「测试并选择最快服务器」：全局开关，开启后点测试自动选用延迟最低节点 */
+async function togglePickFastest() {
+  const next = !S.settings?.pickFastest
+  try { S.settings = await window.api.setSettings({ pickFastest: next }); toast(next ? '已开启：测试并选择最快服务器' : '已关闭：测试并选择最快服务器') } catch { toast('保存失败', true) }
+}
 
 function allNodes(): string[] {
   const all = S.proxies?.proxies || {}
@@ -58,7 +69,19 @@ async function testGroup(name: string) {
     const r = await window.api.testGroup(name)
     if (r && typeof r === 'object' && !r.message) {
       groupDelays.value[name] = r
-      toast('测速完成')
+      // 手册 §913「测试并选择最快服务器」开启时：测完直接切到本组延迟最低的节点
+      if (S.settings?.pickFastest) {
+        let best = '', bestDelay = Infinity
+        for (const [n, d] of Object.entries(r)) {
+          if (typeof d === 'number' && d < bestDelay) { best = n; bestDelay = d }
+        }
+        if (best) {
+          try { await window.api.selectGroup(name, best); await loadProxies(); toast('测速完成，已选最快：' + best + '（' + bestDelay + ' ms）'); testing.value = ''; return } catch { /* 自动组可能不接受手动指定，退回仅提示 */ }
+        }
+        toast(best ? '测速完成，最快：' + best + '（' + bestDelay + ' ms）' : '测速完成：没有可用节点', !best)
+      } else {
+        toast('测速完成')
+      }
     } else toast('测速失败：' + (r?.message || ''), true)
   } catch (e: any) { toast('测速失败', true) }
   testing.value = ''
@@ -91,12 +114,14 @@ async function addGroup() {
       name: newName.value.trim(),
       type: newType.value,
       members: newMembers.value.length ? newMembers.value : undefined,
-      interval: 300,
-      tolerance: 50
+      regex: newRegex.value.trim() || undefined,
+      subId: newSubId.value || undefined
     })
     toast('已创建分组 ' + newName.value)
     newName.value = ''
     newMembers.value = []
+    newRegex.value = ''
+    newSubId.value = ''
     showNew.value = false
     customGroups.value = await window.api.getCustomGroups()
     await loadProxies()
@@ -127,12 +152,12 @@ async function removeGroup(id: string) {
 <template>
   <div class="navbar">
     <div role="button" tabindex="0" v-kb class="nav-left" @click="back()" aria-label="nav-left"><span class="chevron-back"><Icon name="chevron-left" :size="20" /></span>返回</div>
-    <div class="nav-title">节点分组</div>
+    <div class="nav-title">策略组</div>
     <div role="button" tabindex="0" v-kb class="nav-right" @click="showNew = !showNew" aria-label="nav-right">新建</div>
   </div>
 
   <!-- 新建分组 -->
-  <div v-if="showNew" class="section" style="margin-top:12px">
+  <div v-if="showNew" class="section">
     <div class="section-header">新建分组</div>
     <div class="group">
       <div class="row no-icon"><div class="row-main"><input class="field" v-model="newName" placeholder="分组名称（如 日本、低延迟、游戏）" /></div></div>
@@ -146,7 +171,18 @@ async function removeGroup(id: string) {
         </div>
       </div>
       <div class="row no-icon">
-        <div class="row-main"><div class="row-title">包含节点（不选=全部）</div></div>
+        <div class="row-main"><div class="row-title">订阅范围</div><div class="row-sub">「订阅」开关：只取该订阅的节点（手册 §913）</div></div>
+        <IosSelect v-model="newSubId" label="订阅范围" inline>
+          <option value="">全部节点</option>
+          <option v-for="sb in S.subs" :key="sb.id" :value="sb.id">{{ sb.name }}</option>
+        </IosSelect>
+      </div>
+      <div class="row no-icon">
+        <div class="row-main"><div class="row-title">策略正则</div><div class="row-sub">policy-regex-filter：按节点名正则筛选，留空=不过滤</div></div>
+      </div>
+      <div class="row no-icon"><div class="row-main"><input class="field" v-model="newRegex" placeholder="如 香港|HK|IEPL" aria-label="策略正则" /></div></div>
+      <div class="row no-icon">
+        <div class="row-main"><div class="row-title">手动指定节点（不选=按范围自动取全部）</div></div>
         <span class="row-value">{{ newMembers.length || allNodes().length }} 个</span>
       </div>
     </div>
@@ -159,10 +195,26 @@ async function removeGroup(id: string) {
     <button class="btn primary" style="width:100%;margin-top:10px" @click="addGroup" aria-label="创建分组">创建分组</button>
   </div>
 
-  <div class="section" style="margin-top:12px">
+  <div class="section">
     <button class="btn primary" style="width:100%" :disabled="testing === '__all__'" @click="autoBestAllGroups" aria-label="全部分组测速选优">
       {{ testing === '__all__' ? '正在测速选优…' : '全部分组自动选优' }}
     </button>
+  </div>
+
+  <!-- 手册 §913 代理分组开关（全局生效：测试并选择最快服务器 / 根据 Ping 排序） -->
+  <div class="section">
+    <div class="group">
+      <div class="row">
+        <div class="row-main"><div class="row-title">测试并选择最快服务器</div>
+          <div class="row-sub">点分组「测速」后自动切换延迟最低节点</div></div>
+        <button class="ios-switch" :class="{ on: !!S.settings?.pickFastest }" @click="togglePickFastest" aria-label="测试并选择最快服务器"></button>
+      </div>
+      <div class="row">
+        <div class="row-main"><div class="row-title">根据 Ping 排序</div>
+          <div class="row-sub">节点列表按延迟测试结果从低到高排序</div></div>
+        <button class="ios-switch" :class="{ on: !!S.settings?.sortByPing }" @click="toggleSortByPing" aria-label="根据 Ping 排序"></button>
+      </div>
+    </div>
   </div>
 
   <div class="section">
@@ -171,7 +223,7 @@ async function removeGroup(id: string) {
       <div role="button" tabindex="0" v-kb class="row clickable" @click="expanded[g.name] = !expanded[g.name]" aria-label="row clickable">
         <div class="row-main">
           <div class="row-title">{{ g.name }}</div>
-          <div class="row-sub">{{ g.type }} · {{ g.all.length }} 个节点 · 当前 {{ g.now }}</div>
+          <div class="row-sub">{{ g.type }} · {{ g.all.length }} 个节点 · 当前 {{ g.now }}<template v-if="customGroups.find(c => c.name === g.name)?.regex"> · 正则 {{ customGroups.find(c => c.name === g.name)?.regex }}</template></div>
         </div>
         <span class="chev" :style="{ transform: expanded[g.name] ? 'rotate(90deg)' : 'none', transition: 'transform .15s' }"><Icon name="chevron-right" :size="18" /></span>
       </div>

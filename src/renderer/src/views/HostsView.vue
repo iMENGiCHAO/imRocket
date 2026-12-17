@@ -29,7 +29,7 @@ onMounted(load)
     <div class="nav-title">Hosts</div>
   </div>
 
-  <div class="section" style="margin-top:14px">
+  <div class="section">
     <div class="section-header">自定义域名解析 ({{ saved }})</div>
     <div class="field-box">
       <textarea class="field" v-model="lines" rows="8" placeholder="example.com = 1.2.3.4"></textarea>

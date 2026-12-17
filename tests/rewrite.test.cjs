@@ -127,6 +127,25 @@ test('RewriteView 已接路由', () => {
   ok(d.includes("go('rewrite')"), 'DataView 缺重写入口')
 })
 
+test('重写配置归一化：settings.rewrites 为数组/残缺对象时不崩（回归：重写页空白）', () => {
+  const m = fs.readFileSync(path.join(base, 'src/main/index.ts'), 'utf-8')
+  ok(m.includes('function normalizeRewrites'), 'index.ts 缺 normalizeRewrites')
+  ok(m.includes('normalizeRewrites(loadSettings().rewrites)'), 'rewrite:get 未归一化')
+  ok(m.includes('const base = normalizeRewrites(settings.rewrites)'), 'buildEffectiveRewrites 未归一化')
+  const st = fs.readFileSync(path.join(base, 'src/main/store.ts'), 'utf-8')
+  ok(st.includes('Array.isArray(rw?.urlRewrites)') && st.includes('Array.isArray(rw?.mapLocals)'), 'store.loadSettings 未归一化 rewrites')
+  const v = fs.readFileSync(path.join(base, 'src/renderer/src/views/RewriteView.vue'), 'utf-8')
+  ok(v.includes('Array.isArray(d?.urlRewrites)'), 'RewriteView 未防御性归一化')
+  ok(!v.includes('cfg.value = await window.api.rewriteGet()'), 'RewriteView 仍直接赋值')
+})
+test('输入框/弹层盒模型：width:100% 不溢出（回归：textarea 与弹层按钮被右边缘裁切）', () => {
+  const css = fs.readFileSync(path.join(base, 'src/renderer/src/style.css'), 'utf-8')
+  const block = css.slice(css.indexOf('盒模型修正'))
+  ok(block.length > 0, '缺盒模型修正段')
+  ok(block.includes('.sr-sheet,') && block.includes('.field-box,') && /box-sizing:\s*border-box/.test(block), '缺 .sr-sheet/.field-box box-sizing')
+  ok(block.includes('textarea.field') && block.includes('max-width: 100%'), '缺 textarea.field 宽度修正')
+})
+
 console.log('\nPASS=' + pass + ' FAIL=' + fail)
 if (fail) { console.log('失败明细:'); failures.forEach(f => console.log(' - ' + f)); process.exit(1) }
 process.exit(0)

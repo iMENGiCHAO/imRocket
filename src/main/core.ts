@@ -201,11 +201,34 @@ export async function stopCore(): Promise<void> {
 }
 
 
+/**
+ * 把 macOS 提权（osascript）返回的原始错误翻译成用户看得懂的中文原因。
+ *
+ * 保留原始信息：未知错误一律带上原文，不吞原因（大爷要「真实原因」）。
+ */
+export function describeAdminAuthError(raw: unknown): string {
+  const s = String(raw ?? '').trim()
+  if (!s) return '未知的管理员授权错误'
+  const lower = s.toLowerCase()
+  if (lower.includes('user canceled') || s.includes('(-128)') || lower.includes('-128')) {
+    return '已取消管理员授权（未输入 Mac 密码）'
+  }
+  if (lower.includes('not allowed to do a shell script') || lower.includes('not authorized') || lower.includes('not permitted')) {
+    return '系统未允许本应用执行提权操作。请到「系统设置 → 隐私与安全性」中允许小火箭后再试。'
+  }
+  if (lower.includes('user timeout') || lower.includes('timed out') || lower.includes('timeout')) {
+    return '等待管理员授权超时（120 秒内未响应），请重试'
+  }
+  if (lower.includes('authorization') || lower.includes('privilege')) {
+    return '管理员授权失败：' + s
+  }
+  return '管理员授权失败：' + s
+}
 function osaRun(script: string): Promise<string> {
   pushLog('[auth] 请求管理员授权: ' + script.slice(0, 90))
   return new Promise((resolve, reject) => {
     execFile('/usr/bin/osascript', ['-e', script], { timeout: 120000 }, (err, stdout, stderr) => {
-      if (err) reject(new Error((stderr || err.message).trim()))
+      if (err) reject(new Error(describeAdminAuthError((stderr || err.message).trim())))
       else resolve(String(stdout).trim())
     })
   })

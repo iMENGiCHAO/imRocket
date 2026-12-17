@@ -22,14 +22,32 @@ async function applyScene(id: string) {
 const modes = [
   { id: 'rule', name: '配置', desc: '根据配置文件规则转发流量。' },
   { id: 'global', name: '代理', desc: '通过代理转发流量。' },
-  { id: 'direct', name: '直连', desc: '不使用代理转发流量。' }
+  { id: 'direct', name: '直连', desc: '不使用代理转发流量。' },
+  { id: 'scene', name: '场景', desc: '根据不同的网络连接类型（Wi-Fi、蜂窝数据）自动切换到预先设置的路由模式，并选择对应的节点连接。' }
 ]
+
+// 场景（手册 §376）：显示当前命中的网络场景
+const netSceneName = ref('')
+const netSsid = ref('')
+async function loadNetState() {
+  try {
+    const r = await window.api.netScenesState()
+    if (r?.ok) { netSceneName.value = r.activeSceneName || ''; netSsid.value = r.ctx?.ssid || '' }
+  } catch { /* ignore */ }
+}
+const sceneSummary = computed(() => {
+  const n = (S.settings as any)?.netScenes?.length || 0
+  if (!n) return '按 WiFi / 蜂窝 / 默认 自动切换（未配置）'
+  if (S.settings?.mode !== 'scene') return n + ' 个场景 · 选择「场景」模式后生效'
+  return n + ' 个场景 · 当前命中：' + (netSceneName.value || '默认（配置）')
+})
 
 async function pick(id: string) {
   await setMode(id)
+  if (id === 'scene') await loadNetState()
 }
 
-onMounted(() => { simpleMode.value = !!(S.settings as any)?.simpleMode })
+onMounted(() => { simpleMode.value = !!(S.settings as any)?.simpleMode; void loadNetState() })
 
 async function toggleSimpleMode() {
   simpleMode.value = !simpleMode.value
@@ -53,7 +71,7 @@ async function toggleFallback() {
     <div class="nav-title">全局路由</div>
   </div>
 
-  <div class="section" style="margin-top:14px">
+  <div class="section">
     <div class="group">
       <div class="row">
         <div class="row-main"><div class="row-title">启用回退</div></div>
@@ -88,7 +106,20 @@ async function toggleFallback() {
   </div>
 
   <div class="section">
-    <div class="section-header">场景</div>
+    <div class="group">
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="go('scenes')" aria-label="场景设置">
+        <div class="row-main">
+          <div class="row-title">场景</div>
+          <div class="row-sub">{{ sceneSummary }}</div>
+        </div>
+        <span class="chev"><Icon name="chevron-right" :size="18" /></span>
+      </div>
+    </div>
+    <div class="section-footer">按当前网络连接类型（Wi-Fi 名称 / 蜂窝接口 / 默认）自动切换路由模式，并选择对应的节点或分组、配置文件。</div>
+  </div>
+
+  <div class="section">
+    <div class="section-header">规则场景（分流预设）</div>
     <div class="group">
       <div v-for="sc in scenes" :key="sc.id" role="button" tabindex="0" v-kb class="row clickable" @click="applyScene(sc.id)" :aria-label="'场景 ' + sc.name">
         <div class="row-main">
@@ -98,7 +129,7 @@ async function toggleFallback() {
         <span v-if="currentScene === sc.id" style="color:var(--blue);display:flex"><Icon name="check" :size="20" /></span>
       </div>
     </div>
-    <div class="section-footer">场景是预设的分流策略组合，规则优先于自定义规则；切换立即生效，不重启内核。</div>
+    <div class="section-footer">预设的分流策略组合，规则优先于自定义规则；切换立即生效，不重启内核。</div>
   </div>
 
   <div class="section">

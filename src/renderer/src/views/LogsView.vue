@@ -31,6 +31,16 @@ const filtered = computed(() => {
 })
 
 async function clear() { await window.api.clearLogs(); S.logs = []; toast('日志已清空') }
+
+/** 拆 mihomo 日志行：time="…" level=info msg="…" → 时间戳 / 级别 / 正文分开上色 */
+function logParts(payload: any): { time: string; level: string; msg: string } {
+  const raw = String(payload || '')
+  const m = raw.match(/^time="([^"]+)"\s+level=(\w+)\s+msg=(.*)$/)
+  if (!m) return { time: '', level: '', msg: raw }
+  let msg = m[3]
+  if (msg.length >= 2 && msg.startsWith('"') && msg.endsWith('"')) msg = msg.slice(1, -1)
+  return { time: m[1].slice(11, 19), level: m[2], msg }
+}
 </script>
 
 <template>
@@ -60,7 +70,14 @@ async function clear() { await window.api.clearLogs(); S.logs = []; toast('日�
   <div class="section" v-if="tab === 'kernel'">
     <div class="group">
       <div v-if="!filtered.length" class="empty">暂无日志</div>
-      <div v-for="(l, i) in filtered.slice(-300)" :key="i" class="log-line" :class="{ warn: l.type === 'warning', err: l.type === 'error' }">{{ l.payload }}</div>
+      <div v-for="(l, i) in filtered.slice(-300)" :key="i" class="log-line" :class="{ warn: l.type === 'warning', err: l.type === 'error' }">
+        <template v-if="logParts(l.payload).time">
+          <span class="log-time">{{ logParts(l.payload).time }}</span>
+          <span class="log-lvl" :class="logParts(l.payload).level">{{ logParts(l.payload).level }}</span>
+          <span class="log-msg">{{ logParts(l.payload).msg }}</span>
+        </template>
+        <template v-else>{{ l.payload }}</template>
+      </div>
     </div>
   </div>
 

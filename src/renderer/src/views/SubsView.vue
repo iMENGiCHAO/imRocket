@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, onMounted, onBeforeUnmount } from 'vue'
 import { S, loadSubs, loadProxies, toast, go, switchTab, back } from '../state'
 import Icon from '../components/Icon.vue'
 import jsQR from 'jsqr'
@@ -59,6 +59,11 @@ async function decodeQrFromDataUrl(dataUrl: string): Promise<string> {
   const res = jsQR(data.data, w, h)
   return res?.data ? String(res.data).trim() : ''
 }
+
+// 首页左上角扫码按钮：跳到本页后自动触发一次二维码识别
+function onAutoScan() { void scanQr() }
+onMounted(() => window.addEventListener('xhj-scan-qr', onAutoScan))
+onBeforeUnmount(() => window.removeEventListener('xhj-scan-qr', onAutoScan))
 
 async function scanQr() {
   busy.value = 'qr'
@@ -195,7 +200,24 @@ async function menuRemove(s: any) {
     <div role="button" tabindex="0" v-kb class="nav-right" @click="updateAll" aria-label="nav-right">{{ busy === 'all' ? '…' : '全部更新' }}</div>
   </div>
 
-  <div class="section" style="margin-top:14px">
+  <div class="section">
+    <div class="section-header">我的订阅（{{ S.subs.length }}）</div>
+    <div class="group">
+      <div v-if="!S.subs.length" class="empty">还没有订阅</div>
+      <div v-for="s in S.subs" :key="s.id" class="row sub-row" @contextmenu.prevent="openSubMenu($event, s)">
+        <div class="row-main">
+          <div class="row-title">{{ s.name }}</div>
+          <div class="row-sub">{{ s.updatedAt ? new Date(s.updatedAt).toLocaleString() : '—' }}</div>
+          <div v-if="s.filter" class="row-sub">筛选：{{ s.filter.slice(0, 48) }}{{ s.filter.length > 48 ? '…' : '' }}</div>
+        </div>
+        <button class="row-act" :disabled="!!busy" @click.stop="refresh(s.id)" aria-label="更新订阅"><Icon name="refresh" :size="17" /></button>
+        <button class="row-act" @click.stop="openSubMenu($event, s)" aria-label="订阅更多操作"><Icon name="ellipsis" :size="18" /></button>
+      </div>
+    </div>
+  </div>
+
+
+  <div class="section">
     <div class="section-header">添加节点链接</div>
     <div class="group">
       <div class="row"><div class="row-main"><input class="field" v-model="nodeName" placeholder="备注名（可选）" /></div></div>
@@ -204,8 +226,13 @@ async function menuRemove(s: any) {
       </div></div>
     </div>
     <button class="btn primary" style="width:100%;margin-top:10px" :disabled="busy === 'node'" @click="addNode" aria-label="导入操作">{{ busy === 'node' ? '添加中…' : '添加节点链接' }}</button>
-    <button class="btn" style="width:100%;margin-top:8px" :disabled="busy === 'qr'" @click="scanQr" aria-label="二维码图片扫码导入">{{ busy === 'qr' ? '识别中…' : '从二维码图片扫码导入' }}</button>
-    <div class="section-footer">支持 vmess / vless / ss / trojan / hysteria2 等链接，可一次粘贴多条；也可以选择二维码截图/图片直接扫码导入节点或订阅。</div>
+    <div class="group" style="margin-top:10px">
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="scanQr" aria-label="二维码图片扫码导入">
+        <div class="icon"><Icon name="scan" :size="20" /></div>
+        <div class="row-main"><div class="row-title">{{ busy === 'qr' ? '识别中…' : '从二维码图片扫码导入' }}</div></div>
+        <span class="chev"><Icon name="chevron-right" :size="18" /></span>
+      </div>
+    </div>
   </div>
 
   <div class="section">
@@ -218,27 +245,7 @@ async function menuRemove(s: any) {
       </div></div>
     </div>
     <button class="btn primary" style="width:100%;margin-top:10px" :disabled="busy === 'add'" @click="add" aria-label="add">{{ busy === 'add' ? '导入中…' : '导入订阅' }}</button>
-    <div class="section-footer">支持 Clash YAML、base64 节点列表、节点链接。</div>
   </div>
-
-  <div class="section">
-    <div class="section-header">我的订阅（{{ S.subs.length }}）</div>
-    <div class="group">
-      <div v-if="!S.subs.length" class="empty">还没有订阅</div>
-      <div v-for="s in S.subs" :key="s.id" class="row sub-row" @contextmenu.prevent="openSubMenu($event, s)">
-        <div class="row-main">
-          <div class="row-title">{{ s.name }}</div>
-          <div class="row-sub">{{ s.nodeCount }} 个节点 · {{ s.updatedAt ? new Date(s.updatedAt).toLocaleString() : '—' }}</div>
-          <div v-if="s.filter" class="row-sub">筛选：{{ s.filter.slice(0, 48) }}{{ s.filter.length > 48 ? '…' : '' }}</div>
-        </div>
-        <button class="btn btn-sm" :disabled="!!busy" @click="refresh(s.id)" aria-label="更新订阅">{{ busy === s.id ? '…' : '更新' }}</button>
-        <button class="btn btn-sm danger" :disabled="!!busy" @click="remove(s.id)" aria-label="删除">删除</button>
-        <button class="btn btn-sm" @click.stop="openSubMenu($event, s)" aria-label="订阅更多操作"><Icon name="ellipsis" :size="16" /></button>
-      </div>
-    </div>
-  </div>
-
-  <div class="sr-hint">右键订阅行（或点 •••）可更新、测试全部、过滤、编辑、删除。</div>
 
   <!-- 订阅右键菜单 -->
   <div v-if="subMenu" class="ctx-mask" role="button" tabindex="0" v-kb @click="subMenu = null" @contextmenu.prevent="subMenu = null" aria-label="关闭订阅菜单">

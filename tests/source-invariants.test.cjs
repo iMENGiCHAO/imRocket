@@ -617,6 +617,61 @@ test('死导出门禁：注释 / 字符串里提到 export 名不算引用（防
   ok(!reallyUsed.includes('probe.ts:__redteamGateProbe'), '真实调用被误判成死导出（误报）')
 })
 
+test('导航按钮唯一性：每个视图 class="nav-left/nav-right" 至多 1 个（多操作须放进同一容器，防绝对定位重叠）', () => {
+  const dir = path.join(base, 'src/renderer/src/views')
+  const bad = []
+  for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.vue'))) {
+    const src = fs.readFileSync(path.join(dir, f), 'utf-8')
+    const tpl = src.slice(src.indexOf('<template>'))
+    for (const cls of ['nav-left', 'nav-right']) {
+      const n = (tpl.match(new RegExp('class="' + cls + '"', 'g')) || []).length
+      if (n > 1) bad.push(f + ':' + cls + '×' + n)
+    }
+  }
+  ok(bad.length === 0, '重复导航按钮导致重叠: ' + bad.join(', '))
+})
+
+test('首页规格：连通性行右侧为灰色塔+蓝色靶心图形（无「开始测试」文字）', () => {
+  const h = fs.readFileSync(path.join(base, 'src/renderer/src/views', 'HomeView.vue'), 'utf-8')
+  ok(h.includes('class="sr-ct-icons"'), '缺连通性右图标容器')
+  ok(h.includes('class="sr-ct-tower"><Icon name="tower"'), '缺灰色塔图标')
+  ok(h.includes('class="sr-ct-target"><Icon name="target"'), '缺蓝色靶心图标')
+  ok(!/class="start-btn"/.test(h), '仍残留「开始测试」文字按钮')
+  ok(!/开始测试/.test(h), 'HomeView 不应再出现「开始测试」文案')
+  const css = fs.readFileSync(path.join(base, 'src/renderer/src/style.css'), 'utf-8')
+  ok(css.includes('--ct-tower: #DDDDDD;') && css.includes('.sr-ct-tower { display: inline-flex; color: var(--ct-tower); }'), '缺灰色塔配色')
+  ok(css.includes('.sr-ct-target { display: inline-flex; color: var(--blue); }'), '靶心未用主蓝')
+})
+test('首页规格：卡片与服务器区之间有右对齐三图标灰带（秒表/刷新/•••）', () => {
+  const h = fs.readFileSync(path.join(base, 'src/renderer/src/views', 'HomeView.vue'), 'utf-8')
+  ok(h.includes('class="home-tools"'), '缺灰带容器')
+  ok(h.includes('aria-label="测试全部节点延迟"') && h.includes('aria-label="更新全部订阅"') && h.includes('aria-label="更多操作"'), '灰带缺三按钮')
+  ok(/home-tools[\s\S]{0,500}name="timer"[\s\S]{0,300}name="refresh"[\s\S]{0,300}name="ellipsis"/.test(h), '灰带图标顺序应为 秒表/刷新/•••')
+  const css = fs.readFileSync(path.join(base, 'src/renderer/src/style.css'), 'utf-8')
+  ok(/\.home-tools\s*\{[^}]*justify-content:\s*flex-end/.test(css), '灰带未右对齐')
+  ok(css.includes('--home-tool: #7F7F7F;'), '灰带图标色应为 #7F7F7F')
+})
+test('首页规格：全局路由箭头用 #C5C5C7，且首页模板块无自创序号字符', () => {
+  const css = fs.readFileSync(path.join(base, 'src/renderer/src/style.css'), 'utf-8')
+  ok(css.includes('--ios-chevron: #C5C5C7;') && /\.sr-arrow\s*\{[^}]*color:\s*var\(--ios-chevron\)/.test(css), '箭头未用 #C5C5C7')
+  const h = fs.readFileSync(path.join(base, 'src/renderer/src/views', 'HomeView.vue'), 'utf-8')
+  const tpl = h.slice(h.indexOf('<template>'))
+  ok(!/[①②③④⑤⑥⑦⑧⑨]/.test(tpl), '模板出现序号字符')
+  ok(!/counter\(/.test(css), 'style.css 出现 CSS 计数器序号')
+})
+test('首页规格：顶部三行图标列固定 24px 宽，三行文字起点一致', () => {
+  const css = fs.readFileSync(path.join(base, 'src/renderer/src/style.css'), 'utf-8')
+  ok(/\.sr-top-row\s+\.sr-ic\s*\{[^}]*flex:\s*0\s+0\s+24px[^}]*width:\s*24px[^}]*height:\s*24px/.test(css), '图标列未固定 24px 宽高')
+})
+test('类型检查收敛：png/css 声明独立 shims.d.ts，addSub name 可选', () => {
+  ok(fs.existsSync(path.join(base, 'src/renderer/src/shims.d.ts')), '缺 shims.d.ts')
+  const sh = fs.readFileSync(path.join(base, 'src/renderer/src/shims.d.ts'), 'utf-8')
+  ok(sh.includes("declare module '*.png'") && sh.includes("declare module '*.css'"), 'shims 声明不全')
+  const env = fs.readFileSync(path.join(base, 'src/renderer/src/env.d.ts'), 'utf-8')
+  ok(env.includes('addSub: (p: { name?: string;'), 'addSub.name 应为可选')
+  ok(env.startsWith('export {}'), 'env.d.ts 必须以 export {} 开头保持模块（global augmentation 生效）')
+})
+
 console.log('\n==============================')
 console.log('PASS=' + pass + ' FAIL=' + fail)
 if (fail) { console.log('\n失败明细:'); failures.forEach(f => console.log(' - ' + f)); process.exit(1) }

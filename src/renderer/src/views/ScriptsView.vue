@@ -2,6 +2,7 @@
 import { ref, onMounted } from 'vue'
 import { toast, back } from '../state'
 import Icon from '../components/Icon.vue'
+import IosSelect from '../components/IosSelect.vue'
 
 const list = ref<any[]>([])
 const types = ref<string[]>(['http-request', 'http-response', 'rule', 'dns', 'cron', 'event'])
@@ -66,7 +67,7 @@ onMounted(load)
     <div role="button" tabindex="0" v-kb class="nav-right" @click="addNew" aria-label="nav-right">新增</div>
   </div>
 
-  <div class="section" style="margin-top:14px">
+  <div class="section">
     <div class="section-header">脚本 ({{ list.length }})</div>
     <div class="group">
       <div v-if="!list.length" class="empty">还没有脚本。点右上角「新增」创建。</div>
@@ -87,12 +88,12 @@ onMounted(load)
     <div class="section-header">编辑脚本</div>
     <div class="field-box">
       <input class="field" v-model="editing.name" placeholder="脚本名称" aria-label="脚本名称" />
-      <select class="field" v-model="editing.type" aria-label="脚本类型">
+      <IosSelect v-model="editing.type" label="脚本类型">
         <option v-for="t in types" :key="t" :value="t">{{ t }}</option>
-      </select>
-      <select class="field" v-model="editing.engine" aria-label="脚本引擎">
+      </IosSelect>
+      <IosSelect v-model="editing.engine" label="脚本引擎">
         <option v-for="e in engines" :key="e" :value="e">{{ e }}</option>
-      </select>
+      </IosSelect>
       <input class="field" v-model="editing.pattern" :placeholder="editing.type === 'event' ? '事件名正则（如 core-ready，留空=全部）' : editing.type === 'cron' ? 'cron 不生效，见下方 cron 表达式' : 'URL 正则（留空=全部）'" aria-label="匹配规则" />
       <input v-if="editing.type === 'cron'" class="field" v-model="editing.cron" placeholder="cron 表达式：分 时 日 月 周，如 */5 * * * *" aria-label="cron 表达式" />
       <textarea class="field" v-model="code" rows="10" placeholder="// $request.headers['X-A'] = '1'; $done({})" aria-label="脚本代码"></textarea>

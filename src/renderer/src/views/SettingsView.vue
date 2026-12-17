@@ -3,6 +3,7 @@
 import { ref, onMounted } from 'vue'
 import { S, toast, toggleSysProxy, toggleTun, go, switchTab, toggleSortByPing } from '../state'
 import Icon from '../components/Icon.vue'
+import IosSelect from '../components/IosSelect.vue'
 import logoUrl from '../assets/logo.png'
 
 
@@ -96,6 +97,35 @@ async function downloadAndInstall() {
   }
 }
 const delayMethod = ref<'CONNECT' | 'TCP'>('CONNECT')
+// 手册 §365 URL 测试设置：测试地址 / 间隔 / 公差 / 超时（用于首页与分组延迟测试）
+const urlTestOpen = ref(false)
+const urlTestForm = ref({ url: '', interval: 300, tolerance: 50, timeout: 5, method: 'CONNECT' as 'CONNECT' | 'TCP' })
+function openUrlTest() {
+  const st: any = S.settings || {}
+  urlTestForm.value = {
+    url: st.delayTestUrl || 'https://www.gstatic.com/generate_204',
+    interval: Number(st.delayTestInterval) > 0 ? Number(st.delayTestInterval) : 300,
+    tolerance: Number.isFinite(Number(st.delayTestTolerance)) ? Number(st.delayTestTolerance) : 50,
+    timeout: Number(st.delayTestTimeout) > 0 ? Number(st.delayTestTimeout) : 5,
+    method: (st.delayMethod || 'CONNECT') as 'CONNECT' | 'TCP'
+  }
+  urlTestOpen.value = true
+}
+async function saveUrlTest() {
+  const f = urlTestForm.value
+  const url = String(f.url || '').trim()
+  if (!url) { toast('测试地址不能为空', true); return }
+  const interval = Math.max(30, Math.round(Number(f.interval) || 300))
+  const tolerance = Math.max(0, Math.round(Number(f.tolerance) || 0))
+  const timeout = Math.max(1, Math.round(Number(f.timeout) || 5))
+  try {
+    await patch({ delayTestUrl: url, delayTestInterval: interval, delayTestTolerance: tolerance, delayTestTimeout: timeout, delayMethod: f.method })
+  } catch { return }
+  delayMethod.value = f.method
+  try { await window.api.applySettings() } catch { /* 内核未运行则下次启动生效 */ }
+  urlTestOpen.value = false
+  toast('URL 测试设置已保存')
+}
 onMounted(async () => {
   autoStart.value = await window.api.getAutoStart()
   try {
@@ -136,6 +166,13 @@ async function toggleFrontProxy() {
   if (cur.enable || (cur.server && Number(cur.port))) await apply()
 }
 
+function setFrontProxyType(v: string) {
+  patch({ frontProxy: { ...S.settings.frontProxy, type: v } }).then(apply)
+}
+function setLogLevel(v: string) {
+  patch({ logLevel: v })
+}
+
 const detectOpen = ref(false)
 const detectBusy = ref(false)
 const detectRes = ref<any>(null)
@@ -167,13 +204,13 @@ const nodeCount = () => (S.proxies?.proxies?.['PROXY']?.all?.length ? (S.proxies
   </div>
 
   <!-- 软件更新 -->
-  <div class="section" style="margin-top:14px">
+  <div class="section">
     <div class="section-header">软件更新</div>
     <div class="group">
       <div class="row no-icon">
         <div class="row-main"><div class="row-title">当前版本</div>
           <div class="row-sub">小火箭 {{ appVersion || '—' }}</div></div>
-        <span class="row-value">{{ updateState.text || '—' }}</span>
+        <span v-if="updateState.text" class="row-value">{{ updateState.text }}</span>
       </div>
       <div class="row">
         <div class="icon blue"><Icon name="cloud" :size="18" /></div>
@@ -213,13 +250,19 @@ const nodeCount = () => (S.proxies?.proxies?.['PROXY']?.all?.length ? (S.proxies
   </div>
 
   <!-- 高级 -->
-  <div class="section" style="margin-top:14px">
+  <div class="section">
     <div class="section-header">高级</div>
     <div class="group">
       <div role="button" tabindex="0" v-kb class="row clickable" @click="setDelayMethod(delayMethod === 'CONNECT' ? 'TCP' : 'CONNECT')" aria-label="row clickable">
         <div class="icon blue"><Icon name="gauge" :size="18" /></div>
         <div class="row-main"><div class="row-title">延迟测试方法</div></div>
         <span class="row-value">{{ delayMethod }}<Icon name="chevron-right" :size="12" /></span>
+      </div>
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="openUrlTest" aria-label="URL 测试设置">
+        <div class="icon blue"><Icon name="clock" :size="18" /></div>
+        <div class="row-main"><div class="row-title">URL 测试设置</div>
+          <div class="row-sub">间隔 {{ S.settings?.delayTestInterval || 300 }}s · 公差 {{ S.settings?.delayTestTolerance ?? 50 }}ms · 超时 {{ S.settings?.delayTestTimeout || 5 }}s</div></div>
+        <span class="chev"><Icon name="chevron-right" :size="18" /></span>
       </div>
       <div class="row no-icon">
         <div class="row-main"><div class="row-title">内核状态</div>
@@ -251,8 +294,8 @@ const nodeCount = () => (S.proxies?.proxies?.['PROXY']?.all?.length ? (S.proxies
       </div>
       <div class="row no-icon">
         <div class="row-main"><div class="row-title">混合端口</div></div>
-        <input type="number" :value="S.settings?.mixedPort"
-          style="width:76px;text-align:right;border:none;outline:none;font-size:16px;color:var(--secondary);background:transparent"
+        <input type="number" class="sr-inline-input w76" :value="S.settings?.mixedPort"
+          aria-label="混合端口"
           @change="patch({ mixedPort: Number(($event.target as HTMLInputElement).value) }).then(apply)" />
       </div>
       <div class="row no-icon">
@@ -272,18 +315,18 @@ const nodeCount = () => (S.proxies?.proxies?.['PROXY']?.all?.length ? (S.proxies
       <template v-if="S.settings?.frontProxy?.enable">
         <div class="row no-icon">
           <div class="row-main"><div class="row-title">类型</div></div>
-          <select :value="S.settings.frontProxy.type" @change="patch({ frontProxy: { ...S.settings.frontProxy, type: ($event.target as HTMLSelectElement).value } }).then(apply)" aria-label="前置代理类型" style="border:none;background:transparent;color:var(--secondary)">
+          <IosSelect :model-value="S.settings.frontProxy.type" label="前置代理类型" inline @update:model-value="setFrontProxyType">
             <option value="socks5">SOCKS5</option><option value="http">HTTP</option>
-          </select>
+          </IosSelect>
         </div>
         <div class="row no-icon"><div class="row-main"><div class="row-title">服务器</div></div>
-          <input class="field" style="width:150px;text-align:right" :value="S.settings.frontProxy.server" @change="patch({ frontProxy: { ...S.settings.frontProxy, server: ($event.target as HTMLInputElement).value } }).then(apply)" placeholder="127.0.0.1" aria-label="前置代理服务器" /></div>
+          <input class="sr-inline-input w150" :value="S.settings.frontProxy.server" @change="patch({ frontProxy: { ...S.settings.frontProxy, server: ($event.target as HTMLInputElement).value } }).then(apply)" placeholder="127.0.0.1" aria-label="前置代理服务器" /></div>
         <div class="row no-icon"><div class="row-main"><div class="row-title">端口</div></div>
-          <input class="field" type="number" style="width:80px;text-align:right" :value="S.settings.frontProxy.port" @change="patch({ frontProxy: { ...S.settings.frontProxy, port: Number(($event.target as HTMLInputElement).value) } }).then(apply)" aria-label="前置代理端口" /></div>
+          <input class="sr-inline-input w80" type="number" :value="S.settings.frontProxy.port" @change="patch({ frontProxy: { ...S.settings.frontProxy, port: Number(($event.target as HTMLInputElement).value) } }).then(apply)" aria-label="前置代理端口" /></div>
         <div class="row no-icon"><div class="row-main"><div class="row-title">用户名</div></div>
-          <input class="field" style="width:150px;text-align:right" :value="S.settings.frontProxy.username || ''" @change="patch({ frontProxy: { ...S.settings.frontProxy, username: ($event.target as HTMLInputElement).value } }).then(apply)" aria-label="前置代理用户名" /></div>
+          <input class="sr-inline-input w150" :value="S.settings.frontProxy.username || ''" @change="patch({ frontProxy: { ...S.settings.frontProxy, username: ($event.target as HTMLInputElement).value } }).then(apply)" aria-label="前置代理用户名" /></div>
         <div class="row no-icon"><div class="row-main"><div class="row-title">密码</div></div>
-          <input class="field" type="password" style="width:150px;text-align:right" :value="S.settings.frontProxy.password || ''" @change="patch({ frontProxy: { ...S.settings.frontProxy, password: ($event.target as HTMLInputElement).value } }).then(apply)" aria-label="前置代理密码" /></div>
+          <input class="sr-inline-input w150" type="password" :value="S.settings.frontProxy.password || ''" @change="patch({ frontProxy: { ...S.settings.frontProxy, password: ($event.target as HTMLInputElement).value } }).then(apply)" aria-label="前置代理密码" /></div>
       </template>
     </div>
   </div>
@@ -350,8 +393,8 @@ const nodeCount = () => (S.proxies?.proxies?.['PROXY']?.all?.length ? (S.proxies
       <div class="row no-icon">
         <div class="row-main"><div class="row-title">订阅自动更新（分钟）</div>
           <div class="row-sub">0 表示不自动更新</div></div>
-        <input type="number" min="0" step="10" :value="S.settings?.autoUpdateMin || 0"
-          style="width:64px;text-align:right;border:none;outline:none;font-size:16px;color:var(--secondary);background:transparent"
+        <input type="number" class="sr-inline-input w64" min="0" step="10" :value="S.settings?.autoUpdateMin || 0"
+          aria-label="订阅自动更新分钟"
           @change="patch({ autoUpdateMin: Number(($event.target as HTMLInputElement).value) })" />
       </div>
       <div role="button" tabindex="0" v-kb class="row clickable" @click="go('subs')" aria-label="row clickable">
@@ -414,21 +457,14 @@ const nodeCount = () => (S.proxies?.proxies?.['PROXY']?.all?.length ? (S.proxies
     <div class="group">
       <div class="row no-icon">
         <div class="row-main"><div class="row-title">日志级别</div></div>
-        <select :value="S.settings?.logLevel" @change="patch({ logLevel: ($event.target as HTMLSelectElement).value })"
-          style="border:none;outline:none;font-size:15px;background:transparent;color:var(--secondary)">
+        <IosSelect :model-value="S.settings?.logLevel" label="日志级别" inline @update:model-value="setLogLevel">
           <option value="debug">debug</option><option value="info">info</option>
           <option value="warning">warning</option><option value="error">error</option>
-        </select>
-      </div>
-      <div class="row no-icon">
-        <div class="row-main"><div class="row-title">延迟测试 URL</div></div>
-        <input :value="S.settings?.delayTestUrl"
-          style="width:180px;text-align:right;border:none;outline:none;font-size:12px;color:var(--secondary);background:transparent"
-          @change="patch({ delayTestUrl: ($event.target as HTMLInputElement).value })" />
+        </IosSelect>
       </div>
       <div class="row no-icon">
         <div class="row-main"><div class="row-title">订阅 User-Agent</div></div>
-        <input :value="S.settings?.subUserAgent" style="width:150px;text-align:right;border:none;outline:none;font-size:12px;color:var(--secondary);background:transparent"
+        <input class="sr-inline-input w150 small" :value="S.settings?.subUserAgent" aria-label="订阅 User-Agent"
           @change="patch({ subUserAgent: ($event.target as HTMLInputElement).value })" />
       </div>
     </div>
@@ -452,7 +488,7 @@ const nodeCount = () => (S.proxies?.proxies?.['PROXY']?.all?.length ? (S.proxies
     <div class="section-header">关于</div>
     <div class="group">
       <div class="row no-icon">
-        <img :src="logoUrl" alt="小火箭 Logo" style="width:44px;height:44px;border-radius:12px;flex:none;box-shadow:0 2px 8px rgba(0,0,0,.14)" />
+        <img :src="logoUrl" alt="小火箭 Logo" class="sr-logo-img" />
         <div class="row-main"><div class="row-title">小火箭 Desktop</div>
           <div class="row-sub">mihomo {{ S.core?.version || '' }} · Shadowrocket 桌面复刻</div></div>
         <span class="pill" :class="S.core?.running ? 'fast' : 'slow'">{{ S.core?.running ? '运行中' : '已停止' }}</span>
@@ -485,4 +521,38 @@ const nodeCount = () => (S.proxies?.proxies?.['PROXY']?.all?.length ? (S.proxies
   </div>
 
 
+
+  <!-- URL 测试设置（手册 §365） -->
+  <div v-if="urlTestOpen" class="sr-sheet-mask" @click="urlTestOpen = false">
+    <div class="sr-sheet" @click.stop>
+      <div class="sr-sheet-title">URL 测试设置</div>
+      <div class="group" style="margin-top:10px">
+        <div class="row no-icon">
+          <div class="row-main"><div class="row-title">测试方法</div></div>
+          <div class="segmented" style="width:150px">
+            <button :class="{ active: urlTestForm.method === 'CONNECT' }" @click="urlTestForm.method = 'CONNECT'" aria-label="CONNECT">CONNECT</button>
+            <button :class="{ active: urlTestForm.method === 'TCP' }" @click="urlTestForm.method = 'TCP'" aria-label="TCP">TCP</button>
+          </div>
+        </div>
+        <div class="row no-icon"><div class="row-main"><div class="row-title">测试地址</div></div></div>
+        <div class="row no-icon"><div class="row-main"><input class="field" v-model="urlTestForm.url" placeholder="https://www.gstatic.com/generate_204" aria-label="测试地址" /></div></div>
+        <div class="row no-icon">
+          <div class="row-main"><div class="row-title">测试间隔</div><div class="row-sub">秒，自动测试组重新测速的周期</div></div>
+          <input class="field" style="width:74px;text-align:right" type="number" min="30" v-model.number="urlTestForm.interval" aria-label="测试间隔" />
+        </div>
+        <div class="row no-icon">
+          <div class="row-main"><div class="row-title">公差</div><div class="row-sub">ms，新节点比旧节点快超过公差才切换</div></div>
+          <input class="field" style="width:74px;text-align:right" type="number" min="0" v-model.number="urlTestForm.tolerance" aria-label="公差" />
+        </div>
+        <div class="row no-icon">
+          <div class="row-main"><div class="row-title">超时</div><div class="row-sub">秒，超过则放弃本次测试</div></div>
+          <input class="field" style="width:74px;text-align:right" type="number" min="1" v-model.number="urlTestForm.timeout" aria-label="超时" />
+        </div>
+      </div>
+      <div class="sr-sheet-btns">
+        <button class="sr-sheet-btn" @click="urlTestOpen = false" aria-label="取消">取消</button>
+        <button class="sr-sheet-btn primary" @click="saveUrlTest" aria-label="保存 URL 测试设置">保存</button>
+      </div>
+    </div>
+  </div>
 </template>

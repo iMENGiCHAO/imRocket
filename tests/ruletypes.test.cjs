@@ -359,7 +359,7 @@ test('RulesView：规则类型下拉含 11 种待补类型，且有 MITM 提示'
     ok(c.includes("v: '" + t + "'") || c.includes(t), 'RulesView 缺类型 ' + t)
   }
   ok(c.includes('MITM'), '缺 MITM 提示')
-  ok(c.includes('aria-label="规则类型"'), '缺规则类型下拉')
+  ok(c.includes('aria-label="规则类型"') || c.includes('label="规则类型"'), '缺规则类型下拉')
   ok(c.includes('IP-ASN') && c.includes('ASN.mmdb'), 'IP-ASN 缺数据库提示')
 })
 test('preload / env.d.ts 已有 setCustomRules 通道（无需新增 API）', () => {

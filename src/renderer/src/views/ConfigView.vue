@@ -2,6 +2,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { S, toast, loadSettings, loadRules, go, switchTab } from '../state'
 import Icon from '../components/Icon.vue'
+import IosSelect from '../components/IosSelect.vue'
 
 const configPath = ref('')
 const ruleCount = ref(0)
@@ -193,82 +194,89 @@ const dnsMode = computed(() => S.settings?.dns?.enhancedMode || 'fake-ip')
   <div class="navbar">
     <div class="nav-left"></div>
     <div class="nav-title">配置</div>
-    <div class="nav-right"></div>
+    <div class="nav-right"><button class="nav-iconbtn" @click="openNewProfile" aria-label="新建配置"><Icon name="plus" :size="23" /></button></div>
   </div>
 
-  <div class="section" style="margin-top:14px">
+  <div class="section">
+    <div class="section-header">配置文件</div>
+    <div class="group">
+      <div v-for="p in profiles" :key="p.id" role="button" tabindex="0" v-kb class="row clickable" @click="profileMenu = p" :aria-label="'配置文件 ' + p.name">
+        <div class="icon"><Icon :name="activeProfileId === p.id ? 'check' : 'doc-text'" :size="20" /></div>
+        <div class="row-main"><div class="row-title">{{ p.name }}</div>
+          <div class="row-sub">{{ p.source === 'remote' ? '远程配置' : '本地配置' }} · {{ (p.content || '').split('\n').length }} 行<template v-if="activeProfileId === p.id"> · 正在使用</template><template v-if="p.includeNames && p.includeNames.length"> · 包含 {{ p.includeNames.join(' → ') }}</template><template v-if="p.error"> · {{ p.error }}</template></div></div>
+        <span class="chev"><Icon name="chevron-right" :size="18" /></span>
+      </div>
+      <div v-if="!profiles.length" class="empty">还没有配置文件，点右上角 ＋ 新建或导入</div>
+    </div>
+  </div>
+
+  <div class="section">
+    <div class="group">
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="openNewProfile" aria-label="新建配置文件">
+        <div class="icon"><Icon name="plus" :size="20" /></div>
+        <div class="row-main"><div class="row-title">新建配置文件</div><div class="row-sub">手写 [General] / [Rule] / [Hosts] / [MITM] 或粘贴远程链接</div></div>
+        <span class="chev"><Icon name="chevron-right" :size="18" /></span>
+      </div>
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="openNewProfile" aria-label="添加远程配置">
+        <div class="icon"><Icon name="globe" :size="20" /></div>
+        <div class="row-main"><div class="row-title">添加远程配置</div><div class="row-sub">粘贴配置链接下载</div></div>
+        <span class="chev"><Icon name="chevron-right" :size="18" /></span>
+      </div>
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="importProfileFile" aria-label="导入配置文件">
+        <div class="icon"><Icon name="doc-text" :size="20" /></div>
+        <div class="row-main"><div class="row-title">导入配置文件</div><div class="row-sub">从本地 .conf / .txt 导入</div></div>
+        <span class="chev"><Icon name="chevron-right" :size="18" /></span>
+      </div>
+    </div>
+  </div>
+
+
+  <div class="section">
+    <div class="section-header">配置入口</div>
     <div class="group">
       <div role="button" tabindex="0" v-kb class="row clickable" @click="importConfigFile" aria-label="row clickable">
-        <div class="icon blue"><Icon name="arrow-up-right" :size="18" /></div>
+        <div class="icon"><Icon name="arrow-up-right" :size="18" /></div>
         <div class="row-main"><div class="row-title">导入配置</div>
           <div class="row-sub">Clash YAML：节点 / 规则 / 策略组</div></div>
         <span class="chev"><Icon name="chevron-right" :size="18" /></span>
       </div>
       <div role="button" tabindex="0" v-kb class="row clickable" @click="resetConfig" aria-label="row clickable">
-        <div class="icon blue"><Icon name="refresh" :size="18" /></div>
+        <div class="icon"><Icon name="refresh" :size="18" /></div>
         <div class="row-main"><div class="row-title">恢复默认配置</div></div>
         <span class="chev"><Icon name="chevron-right" :size="18" /></span>
       </div>
       <div role="button" tabindex="0" v-kb class="row clickable" @click="go('groups')" aria-label="row clickable">
-        <div class="icon blue"><Icon name="list" :size="18" /></div>
+        <div class="icon"><Icon name="list" :size="18" /></div>
         <div class="row-main"><div class="row-title">策略组</div>
           <div class="row-sub">测速选优 · 故障转移 · 负载均衡</div></div>
         <span class="chev"><Icon name="chevron-right" :size="18" /></span>
       </div>
       <div role="button" tabindex="0" v-kb class="row clickable" @click="go('dns')" aria-label="row clickable">
-        <div class="icon blue"><Icon name="globe" :size="18" /></div>
+        <div class="icon"><Icon name="globe" :size="18" /></div>
         <div class="row-main"><div class="row-title">DNS</div>
           <div class="row-sub">{{ dnsMode }}</div></div>
         <span class="chev"><Icon name="chevron-right" :size="18" /></span>
       </div>
       <div role="button" tabindex="0" v-kb class="row clickable" @click="go('rules')" aria-label="row clickable">
-        <div class="icon blue"><Icon name="rules" :size="18" /></div>
+        <div class="icon"><Icon name="rules" :size="18" /></div>
         <div class="row-main"><div class="row-title">分流规则</div>
           <div class="row-sub">{{ ruleCount }} 条规则生效中</div></div>
         <span class="chev"><Icon name="chevron-right" :size="18" /></span>
       </div>
       <div role="button" tabindex="0" v-kb class="row clickable" @click="testRule" aria-label="row clickable">
-        <div class="icon blue"><Icon name="flask" :size="18" /></div>
+        <div class="icon"><Icon name="flask" :size="18" /></div>
         <div class="row-main"><div class="row-title">测试规则</div></div>
         <span class="chev"><Icon name="chevron-right" :size="18" /></span>
       </div>
     </div>
   </div>
 
-  <div class="section">
-    <div class="section-header">配置文件（Shadowrocket .conf）</div>
-    <div class="group">
-      <div role="button" tabindex="0" v-kb class="row clickable" @click="openNewProfile" aria-label="新建配置">
-        <div class="icon blue"><Icon name="plus" :size="18" /></div>
-        <div class="row-main"><div class="row-title">新建配置</div><div class="row-sub">手写 [General] / [Rule] / [Hosts] / [MITM]</div></div>
-      </div>
-      <div role="button" tabindex="0" v-kb class="row clickable" @click="openNewProfile" aria-label="添加远程配置">
-        <div class="icon blue"><Icon name="globe" :size="18" /></div>
-        <div class="row-main"><div class="row-title">添加远程配置</div><div class="row-sub">粘贴配置链接下载</div></div>
-      </div>
-      <div role="button" tabindex="0" v-kb class="row clickable" @click="importProfileFile" aria-label="导入配置文件">
-        <div class="icon blue"><Icon name="doc-text" :size="18" /></div>
-        <div class="row-main"><div class="row-title">导入配置文件</div><div class="row-sub">从本地 .conf / .txt 导入</div></div>
-      </div>
-      <div v-if="activeProfileId !== 'default'" class="row" aria-label="当前使用配置">
-        <div class="icon" style="background:var(--card);color:var(--blue)"><Icon name="check" :size="18" /></div>
-        <div class="row-main"><div class="row-title">当前使用：{{ profiles.find(p => p.id === activeProfileId)?.name || '—' }}</div></div>
-      </div>
-      <div v-for="p in profiles" :key="p.id" role="button" tabindex="0" v-kb class="row clickable" @click="profileMenu = p" :aria-label="'配置文件 ' + p.name">
-        <div class="icon" :style="activeProfileId === p.id ? 'background:var(--card);color:var(--blue)' : ''"><Icon :name="activeProfileId === p.id ? 'check' : 'doc-text'" :size="18" /></div>
-        <div class="row-main"><div class="row-title">{{ p.name }}</div>
-          <div class="row-sub">{{ p.source === 'remote' ? '远程配置' : '本地配置' }} · {{ (p.content || '').split('\n').length }} 行<template v-if="p.includeNames && p.includeNames.length"> · 包含 {{ p.includeNames.join(' → ') }}</template><template v-if="p.error"> · {{ p.error }}</template></div></div>
-        <span class="chev"><Icon name="chevron-right" :size="18" /></span>
-      </div>
-    </div>
-    <div class="section-footer">点击配置文件可：使用配置 / 编辑纯文本 / 预览 / 扩展 / 重命名 / 导出 / 删除。使用配置会替换当前自定义规则与 Hosts，并编译重启内核。</div>
-  </div>
 
   <div class="section">
     <div class="section-header">本地文件</div>
     <div class="group">
       <div role="button" tabindex="0" v-kb class="row clickable" @click="openConfig" aria-label="row clickable">
-        <div class="icon" style="background: var(--card);color:#ff9500"><Icon name="doc-text" :size="20" /></div>
+        <div class="icon warn"><Icon name="doc-text" :size="20" /></div>
         <div class="row-main">
           <div class="row-title">config.yaml</div>
           <div class="row-sub">{{ S.core?.running ? '内核正在使用' : '未加载' }}</div>
@@ -344,7 +352,7 @@ const dnsMode = computed(() => S.settings?.dns?.enhancedMode || 'fake-ip')
         <button class="sr-sheet-btn" @click="openRename(profileMenu)" aria-label="重命名配置">重新命名</button>
         <button v-if="profileMenu.source === 'remote'" class="sr-sheet-btn" @click="doUpdateProfile(profileMenu)" aria-label="更新配置">更新配置</button>
         <button class="sr-sheet-btn" @click="doExportProfile(profileMenu)" aria-label="导出配置">导出配置</button>
-        <button class="sr-sheet-btn" @click="doDeleteProfile(profileMenu)" aria-label="删除配置" style="color:#ff3b30">删除配置</button>
+        <button class="sr-sheet-btn sr-danger-text" @click="doDeleteProfile(profileMenu)" aria-label="删除配置">删除配置</button>
       </div>
       <div class="sr-sheet-btns" style="margin-top:10px">
         <button class="sr-sheet-btn" aria-label="关闭配置菜单" @click="profileMenu = null">取消</button>
@@ -359,10 +367,10 @@ const dnsMode = computed(() => S.settings?.dns?.enhancedMode || 'fake-ip')
       <input class="field" v-model="editor.url" placeholder="远程配置链接（可选）" aria-label="配置链接" style="margin-top:8px" />
       <div v-if="editor.mode === 'edit'" style="margin-top:8px">
         <div class="row-sub" style="margin-bottom:4px">包含配置（当前配置优先级更高）</div>
-        <select class="field" v-model="includeSelect" aria-label="包含配置">
+        <IosSelect v-model="includeSelect" label="包含配置">
           <option value="">不包含</option>
           <option v-for="op in profiles.filter(x => x.id !== editor!.id)" :key="op.id" :value="op.id">{{ op.name }}</option>
-        </select>
+        </IosSelect>
       </div>
       <textarea class="field" v-model="editor.content" aria-label="配置纯文本" placeholder="[General]&#10;ipv6 = false&#10;[Rule]&#10;DOMAIN-SUFFIX,example.com,PROXY" style="height:40vh;margin-top:8px;font-family:monospace;font-size:12px"></textarea>
       <div class="sr-sheet-btns">

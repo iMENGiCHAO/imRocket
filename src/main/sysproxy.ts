@@ -140,6 +140,29 @@ export async function restoreServices(snap?: SvcState[]): Promise<string[]> {
  * 冲突检测：系统代理已指向别的端口（且该端口不是我们的），
  * 说明有其他代理软件（v2rayN 等）在用，提示用户避免同时开。
  */
+/**
+ * 系统代理安全护栏：设代理前必须同时满足两个条件，否则宁可不动。
+ *
+ * 1) 内核已就绪 —— 否则系统代理指向没人监听的端口，浏览器立刻断网。
+ * 2) 没有外来代理 —— 用户已有 v2rayN 等在用系统代理时抢过来，他的浏览器同样断网。
+ *
+ * 这条护栏是硬拒绝（抛错），不是记日志后继续。
+ */
+export function assertProxySafe(opts: {
+  coreRunning: boolean
+  foreign: { service: string; proto: string; server: string; port: number } | null
+}): void {
+  if (!opts.coreRunning) {
+    throw new Error('内核尚未就绪，已拒绝修改系统代理（否则浏览器会断网）')
+  }
+  const f = opts.foreign
+  if (f) {
+    throw new Error(
+      '检测到 ' + f.service + ' 的 ' + f.proto + ' 代理已被占用（' + f.server + ':' + f.port + '），' +
+      '已拒绝接管系统代理。请先关闭另一个代理软件再开启，避免浏览器断网。'
+    )
+  }
+}
 export async function detectForeignProxy(ourPort: number): Promise<{ service: string; proto: string; server: string; port: number } | null> {
   const list = await listServices()
   for (const svc of list) {

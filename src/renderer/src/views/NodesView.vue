@@ -2,6 +2,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { S, nodeList, currentNode, delayClass, delayText, testOne, testAll, selectNode, loadProxies, loadSubs, toast, back, sortNodes, setSortMode } from '../state'
 import Icon from '../components/Icon.vue'
+import IosSelect from '../components/IosSelect.vue'
 import qrcode from 'qrcode-generator'
 
 const q = ref('')
@@ -321,14 +322,12 @@ onMounted(async () => {
     <div role="button" tabindex="0" v-kb class="nav-right" @click="refresh" aria-label="nav-right">刷新</div>
   </div>
 
-  <div class="large-title">节点</div>
-
   <div class="search-wrap">
     <span class="search-icon"><Icon name="search" :size="16" /></span>
     <input class="search-input" v-model="q" placeholder="搜索节点" />
   </div>
 
-  <div class="section" style="margin-top:8px">
+  <div class="section">
     <div class="group">
       <div class="row no-icon">
         <div class="row-main"><div class="row-title">排序</div></div>
@@ -341,14 +340,14 @@ onMounted(async () => {
     </div>
   </div>
 
-  <div v-if="providers.length" class="section" style="margin-top:8px">
+  <div v-if="providers.length" class="section">
     <div class="group">
       <div class="row no-icon">
         <div class="row-main"><div class="row-title">来源</div></div>
-        <select v-model="provider" style="border:none;outline:none;font-size:14px;background:transparent;color:var(--secondary);max-width:150px">
+        <IosSelect v-model="provider" label="来源">
           <option value="">全部（{{ plainNodes.length }}）</option>
           <option v-for="p in providers" :key="p.key" :value="p.key">{{ p.name }}（{{ p.count }}）</option>
-        </select>
+        </IosSelect>
       </div>
     </div>
   </div>
@@ -441,8 +440,6 @@ onMounted(async () => {
     </div>
   </div>
 
-  <div class="sr-hint">右键（或长按）节点可连接、测速、拷贝链接、二维码、代理通过、复制配置、编辑、删除。</div>
-
   <!-- 节点右键菜单：连接 / 测试延迟 / 拷贝链接 / 二维码 / 复制节点 / 编辑 / 删除 -->
   <div v-if="nodeMenu" class="ctx-mask" role="button" tabindex="0" v-kb @click="nodeMenu = null" @contextmenu.prevent="nodeMenu = null" aria-label="关闭节点菜单">
     <div class="ctx-menu" :style="{ left: nodeMenu.x + 'px', top: nodeMenu.y + 'px' }">
@@ -465,10 +462,10 @@ onMounted(async () => {
       <div class="section-footer" style="text-align:left;margin:8px 0">选择流量先经过的中转节点（写入 mihomo dialer-proxy）；当前节点不能选择自身。</div>
       <div class="group" style="margin-top:8px">
         <div class="row no-icon"><div class="row-main"><div class="row-title">中转节点</div></div>
-          <select v-model="chainForm.via" aria-label="代理通过节点" style="max-width:190px;border:none;background:transparent;color:var(--secondary)">
+          <IosSelect v-model="chainForm.via" label="代理通过节点" inline>
             <option value="">不使用（取消代理通过）</option>
             <option v-for="n in plainNodes.filter((x:any)=>x.name!==chainForm!.name)" :key="n.name" :value="n.name">{{ n.name }}</option>
-          </select>
+          </IosSelect>
         </div>
       </div>
       <div class="sr-sheet-btns">

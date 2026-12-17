@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { ref, onMounted, onBeforeUnmount } from 'vue'
-import { S, toast, fmtBytes, go, switchTab } from '../state'
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import { S, toast, fmtBytes, fmtSpeed, go, switchTab } from '../state'
 import Icon from '../components/Icon.vue'
 
 const exporting = ref(false)
@@ -15,13 +15,35 @@ async function shareAll() {
 }
 let offMem: any = null
 
+// ── 流量统计（原版「数据」首屏：实时速率曲线 + 累计流量 + 内存/连接数）──
+const POINTS = 48
+const upHist = ref<number[]>(new Array(POINTS).fill(0))
+const downHist = ref<number[]>(new Array(POINTS).fill(0))
+let flowTimer: any = null
+function pushSample() {
+  upHist.value = [...upHist.value.slice(1), Number(S.traffic.up || 0)]
+  downHist.value = [...downHist.value.slice(1), Number(S.traffic.down || 0)]
+}
+const flowMax = computed(() => Math.max(1024, ...upHist.value, ...downHist.value))
+function linePoints(arr: number[]): string {
+  const w = 300, h = 92, n = arr.length
+  if (n < 2) return ''
+  const max = flowMax.value
+  const step = w / (n - 1)
+  return arr.map((v, i) => (i * step).toFixed(1) + ',' + (h - 4 - (Math.sqrt(v / max) * (h - 10))).toFixed(1)).join(' ')
+}
+const upLine = computed(() => linePoints(upHist.value))
+const downLine = computed(() => linePoints(downHist.value))
+
 onMounted(async () => {
   // 统计兜底：拉一次真实值（WebSocket 推送可能还没到）
   try { const s = await window.api.stats(); Object.assign(S.traffic, s) } catch {}
+  pushSample()
+  flowTimer = setInterval(pushSample, 1000)
   // 内存实时
   offMem = window.api.onMemory((m: any) => { S.traffic.memory = m.inuse || 0 })
 })
-onBeforeUnmount(() => { if (offMem) offMem() })
+onBeforeUnmount(() => { if (offMem) offMem(); if (flowTimer) clearInterval(flowTimer) })
 const confirmDelete = ref(false)
 
 async function patch(p: any) {
@@ -54,6 +76,32 @@ async function deleteAll() {
     <div class="nav-right"></div>
   </div>
 
+  <!-- 流量统计：实时上下行曲线 + 累计流量 + 内存 / 连接数 -->
+  <div class="section">
+    <div class="section-header">流量统计</div>
+    <div class="group">
+      <div class="flow-card">
+        <div class="flow-top">
+          <div class="flow-live">
+            <span class="fl-item up">↑ {{ fmtSpeed(S.traffic.up) }}</span>
+            <span class="fl-item down">↓ {{ fmtSpeed(S.traffic.down) }}</span>
+          </div>
+        </div>
+        <svg class="flow-chart" viewBox="0 0 300 92" preserveAspectRatio="none" aria-label="实时流量曲线">
+          <polyline :points="upLine" fill="none" stroke="var(--orange)" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" />
+          <polyline :points="downLine" fill="none" stroke="var(--blue)" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" />
+        </svg>
+        <div class="flow-legend"><span><i style="background:var(--orange)"></i>上传</span><span><i style="background:var(--blue)"></i>下载</span></div>
+        <div class="flow-stats">
+          <div class="fs"><div class="v">{{ fmtBytes(S.traffic.upTotal) }}</div><div class="l">累计上传</div></div>
+          <div class="fs"><div class="v">{{ fmtBytes(S.traffic.downTotal) }}</div><div class="l">累计下载</div></div>
+          <div class="fs"><div class="v">{{ fmtBytes(S.traffic.memory || 0) }}</div><div class="l">内存</div></div>
+          <div class="fs"><div class="v">{{ S.traffic.connections || 0 }}</div><div class="l">连接</div></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div class="section">
     <div class="section-header">DNS 查询</div>
     <div class="group">
@@ -67,7 +115,7 @@ async function deleteAll() {
     </div>
   </div>
 
-  <div class="section" style="margin-top:14px">
+  <div class="section">
     <div class="section-header">高级工具</div>
     <div class="group">
       <div role="button" tabindex="0" v-kb class="row clickable" @click="go('mitm')" aria-label="row clickable">
@@ -164,33 +212,11 @@ async function deleteAll() {
         <span class="chev"><Icon name="chevron-right" :size="18" /></span>
       </div>
       <div role="button" tabindex="0" v-kb class="row clickable" @click="deleteAll" aria-label="row clickable">
-        <div class="icon" style="background: var(--card);color:var(--red)"><Icon name="trash" :size="20" /></div>
+        <div class="icon danger"><Icon name="trash" :size="20" /></div>
         <div class="row-main"><div class="row-title">{{ confirmDelete ? '再点一次确认删除所有节点' : '删除所有节点' }}</div></div>
         <span class="chev"><Icon name="chevron-right" :size="18" /></span>
       </div>
     </div>
   </div>
 
-  <!-- 统计 -->
-  <div class="section">
-    <div class="section-header">统计</div>
-    <div class="group">
-      <div class="row no-icon">
-        <div class="row-main"><div class="row-title">累计上传</div></div>
-        <span class="row-value">{{ fmtBytes(S.traffic.upTotal) }}</span>
-      </div>
-      <div class="row no-icon">
-        <div class="row-main"><div class="row-title">累计下载</div></div>
-        <span class="row-value">{{ fmtBytes(S.traffic.downTotal) }}</span>
-      </div>
-      <div class="row no-icon">
-        <div class="row-main"><div class="row-title">活动连接</div></div>
-        <span class="row-value">{{ S.traffic.connections || 0 }}</span>
-      </div>
-      <div class="row no-icon">
-        <div class="row-main"><div class="row-title">内存占用</div></div>
-        <span class="row-value">{{ fmtBytes(S.traffic.memory || 0) }}</span>
-      </div>
-    </div>
-  </div>
 </template>

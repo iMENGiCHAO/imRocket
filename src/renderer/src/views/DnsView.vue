@@ -78,7 +78,7 @@ async function save() {
     <div role="button" tabindex="0" v-kb class="nav-right" @click="save" aria-label="nav-right">保存</div>
   </div>
 
-  <div class="section" style="margin-top:14px">
+  <div class="section">
     <div class="group">
       <div class="row">
         <div class="row-main"><div class="row-title">启用 DNS</div></div>
@@ -148,7 +148,7 @@ async function save() {
       </div>
       <div v-if="fallbackGeoip" class="row no-icon">
         <div class="row-main"><div class="row-title">国家代码</div></div>
-        <input v-model="fallbackCode" style="width:64px;text-align:right;border:none;outline:none;font-size:16px;color:var(--secondary);background:transparent" />
+        <input v-model="fallbackCode" class="sr-inline-input w64" aria-label="回落 DNS 编号" />
       </div>
     </div>
   </div>

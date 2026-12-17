@@ -7,7 +7,7 @@ import { writeWithBackup } from './atomic-file'
 import {startCore, stopCore, startCoreElevated, stopCoreElevated, apiGet, apiRequest, coreState, coreBin, configPath, validateConfig, validateConfigText, reloadConfig, ensureGeoData, setCoreExitHook, setCoreCrashHook, setTunLive, isElevatedRunning } from './core'
 import { loadSettings, saveSettings, DEFAULTS } from './store'
 import { loadSubs, saveSubContent, rebuildAll, fetchUrl, parseSubscriptionText, proxyMeta, checkSubContent, toNodeUri, applySubFilter } from './subscription'
-import { applyProxyAll, restoreServices, snapshotServices, saveSnapshot, detectForeignProxy } from './sysproxy'
+import { applyProxyAll, restoreServices, snapshotServices, saveSnapshot, detectForeignProxy, assertProxySafe } from './sysproxy'
 import { startHealthGuard, stopHealthGuard, getGuardStats } from './health-guard'
 import { formatRuleFile, parseRuleFile } from './rules-io'
 import { getActivityStore } from './activity'
@@ -19,7 +19,7 @@ import { startStreams, stopStreams, trafficState } from './streams'
 import { setDnsLogConfig, getDnsLogState, clearDnsLogs } from './dnslog'
 import {createTray, refreshTrayMenu, bindTrayActions, setTrayProxies, setTrayState } from './tray'
 import { setAutoStart, getAutoStart } from './autostart'
-import { parseSchemeUrl } from './url-scheme'
+import { parseSchemeUrl, isSchemeUrl, buildCallbackUrl, type SchemeAction } from './url-scheme'
 import { parseHosts, toMihomoHosts, formatHosts } from './hosts'
 import { setScripts, setModuleCAFromP12, clearModuleCA, caState } from './mitm'
 import { runScript, SCRIPT_TYPES, SCRIPT_ENGINES, nextCronDelay, runEventScript, makePersistentStore } from './script'
@@ -33,6 +33,7 @@ import os from 'node:os'
 import { evaluateRules } from './rule-test'
 import { loadProfileStore, saveProfileStore, createProfile, renameProfile, duplicateProfile, deleteProfile, setProfileInclude, mergeProfileConfs, resolveProfileChain, applyConfToSettings } from './profiles'
 import { syncSubGroupRefs, syncSettingsNodeRefs } from './node-refs'
+import { matchNetScene, withSceneMode, effectiveRouteMode, sceneApplyPlan, readNetworkContext, emptyNetContext, makeNetScene, type NetContext, type NetScene } from './net-scenes'
 
 let win: BrowserWindow | null = null
 // 内核退出时按设置自动清理日志（手册 §数据 > 日志 > 自动删除）
@@ -59,7 +60,7 @@ async function handleCoreCrash(): Promise<void> {
     await new Promise((r) => setTimeout(r, 1000))
     if (!coreState.running) continue
     try {
-      await applyProxyAll(proxyPort())
+      assertCoreReady(); await applyProxyAll(proxyPort())
       coreState.logs.push('[sysproxy] 内核已重启，系统代理已恢复')
     } catch (e: any) {
       coreState.logs.push('[sysproxy] 内核重启后恢复系统代理失败：' + String(e && e.message || e))
@@ -167,8 +168,74 @@ function createWindow(): void {
   })
 }
 
+// ---- 场景（手册 §376 / §346）：按当前网络连接类型自动切换路由模式 / 节点或分组 / 配置文件 ----
+let netCtx: NetContext = emptyNetContext()
+let netSceneSig = ''
+let netSceneTimer: any = null
+
+function detectNetContextNow(): NetContext {
+  return readNetworkContext((cmd, args) => execFileSync(cmd, args, { encoding: 'utf-8', timeout: 3000 }) as unknown as string)
+}
+
+/** 场景指定了配置文件时切换到该配置（与「配置 > 使用配置」同一路径：写设置 + 重建 + 重启内核） */
+async function applyProfileForScene(id: string): Promise<boolean> {
+  try {
+    const file = path.join(app.getPath('userData'), 'profiles.json')
+    const st = loadProfileStore(file, fs)
+    if (!st.profiles.some((p: any) => p.id === id)) return false
+    const conf = mergeProfileConfs(st, id)
+    const next = applyConfToSettings(loadSettings(), conf)
+    saveSettings(next)
+    st.activeId = id
+    saveProfileStore(file, fs, st)
+    await rebuildAndRestart()
+    return true
+  } catch (e: any) {
+    coreState.logs.push('[scene] 切换配置文件失败：' + String(e && e.message || e))
+    return false
+  }
+}
+
+/** 把命中场景应用到内核：PATCH mode +（可选）把 PROXY 组切到指定节点/分组 */
+async function applyNetScene(scene: NetScene | null): Promise<void> {
+  const s = loadSettings()
+  if (s.mode !== 'scene') return
+  if (scene && scene.profileId) await applyProfileForScene(scene.profileId)
+  const plan = sceneApplyPlan(scene)
+  try { await apiRequest('PATCH', '/configs', { mode: plan.mode }) } catch { /* 内核没启动：下次启动会读 config.yaml 里已解析的 mode */ }
+  if (plan.select) {
+    try { await apiRequest('PUT', '/proxies/' + encodeURIComponent(plan.select.group), { name: plan.select.name }) } catch { /* 节点/分组不存在时保持原选择 */ }
+  }
+  refreshTrayMenu(() => win)
+  if (win && !win.isDestroyed()) {
+    win.webContents.send('evt:net-scene', { sceneId: scene ? scene.id : '', name: scene ? scene.name : '', mode: plan.mode })
+  }
+}
+
+/** 重新识别当前网络并（scene 模式下）按需应用命中场景；网络/场景都没变时不重复下发 */
+async function refreshNetScene(apply: boolean): Promise<{ ctx: NetContext; scene: NetScene | null; effectiveMode: string }> {
+  const s = loadSettings()
+  netCtx = detectNetContextNow()
+  const scene = matchNetScene(s.netScenes, netCtx)
+  const effectiveMode = effectiveRouteMode(s.mode, s.netScenes, netCtx)
+  if (!apply || s.mode !== 'scene') { netSceneSig = ''; return { ctx: netCtx, scene, effectiveMode } }
+  const sig = [scene ? scene.id : '', effectiveMode, (scene && scene.targetType) || '', (scene && scene.targetName) || '', (scene && scene.profileId) || ''].join('|')
+  if (sig !== netSceneSig) {
+    netSceneSig = sig
+    await applyNetScene(scene)
+  }
+  return { ctx: netCtx, scene, effectiveMode }
+}
+
+/** 场景监测：每 10 秒识别一次当前网络（Wi-Fi 切换 / 断开），命中变化时自动应用 */
+function startNetSceneWatcher(): void {
+  if (netSceneTimer) clearInterval(netSceneTimer)
+  netSceneTimer = setInterval(() => { void refreshNetScene(true).catch(() => {}) }, 10000)
+}
+
 function writeConfig(): number {
-  const settings = loadSettings()
+  // mode='scene' 时按当前网络命中场景解析成 rule/global/direct（mihomo 只认这三种）
+  const settings = withSceneMode(loadSettings(), netCtx)
   const subs = loadSubs()
   const { config, proxyCount } = rebuildAll(subs, settings)
   fs.mkdirSync(path.dirname(configPath()), { recursive: true })
@@ -183,9 +250,19 @@ function writeConfig(): number {
   return proxyCount
 }
 
+/** 重写配置归一化：settings.rewrites 被写成数组或残缺对象时也返回完整 4 类结构（否则重写页读 .length 崩溃白屏） */
+function normalizeRewrites(rw: any): { urlRewrites: any[]; headerRewrites: any[]; bodyRewrites: any[]; mapLocals: any[] } {
+  return {
+    urlRewrites: Array.isArray(rw?.urlRewrites) ? rw.urlRewrites : [],
+    headerRewrites: Array.isArray(rw?.headerRewrites) ? rw.headerRewrites : [],
+    bodyRewrites: Array.isArray(rw?.bodyRewrites) ? rw.bodyRewrites : [],
+    mapLocals: Array.isArray(rw?.mapLocals) ? rw.mapLocals : []
+  }
+}
+
 /** 生效重写配置 = 启用模块的 4 类重写（高优先）+ 用户自建重写 */
 function buildEffectiveRewrites(settings: any): any {
-  const base = settings.rewrites || emptyRewrite()
+  const base = normalizeRewrites(settings.rewrites)
   const mod = parseModuleRewrites(moduleRewriteLines(Array.isArray(settings.modules) ? settings.modules : []))
   return {
     urlRewrites: [...mod.urlRewrites, ...((base && base.urlRewrites) || [])],
@@ -321,6 +398,34 @@ async function applyConfigHot(): Promise<number> {
   refreshTrayMenu(() => win)
   return count
 }
+/** 同步托盘状态：内核在跑且有节点 → 托盘 LOGO 变红；否则恢复原色。连接/断开后立即调用，另有 8s 轮询兜底。 */
+async function syncTrayState(): Promise<void> {
+  try {
+    const r = await apiGet('/proxies/PROXY')
+    if (r && r.all) {
+      setTrayProxies({ name: 'PROXY', now: r.now || '', type: r.type || '', members: r.all || [] })
+    } else {
+      setTrayProxies(null)
+    }
+    setTrayState({
+      running: coreState.running,
+      hasNode: !!(r && r.all && r.all.length),
+      up: trafficState.up || 0,
+      down: trafficState.down || 0,
+      tun: !!loadSettings().tun?.enable
+    })
+  } catch {
+    setTrayProxies(null)
+    setTrayState({
+      running: coreState.running,
+      hasNode: false,
+      up: 0,
+      down: 0,
+      tun: !!loadSettings().tun?.enable
+    })
+  }
+}
+
 async function rebuildAndRestart(): Promise<number> {
   const count = writeConfig()
   applyEffectiveMitmHostnames()
@@ -337,6 +442,7 @@ async function rebuildAndRestart(): Promise<number> {
   setDnsLogConfig(!!loadSettings().dnsLog, loadSettings().dns?.nameserver || [])
   startStreams()
   refreshTrayMenu(() => win)
+  void syncTrayState()
   return count
 }
 
@@ -406,6 +512,22 @@ function icmpDelay(name: string, timeoutMs = 3000): Promise<{ delay: number } | 
  * 菜单栏开关、渲染层开关、快捷键、崩溃恢复全部走这里，避免三处逻辑分叉。
  * 连接 = 内核在跑 + 系统代理指向本机端口；断开 = 还原系统代理 + 停内核。
  */
+/**
+ * 统一的「安全设代理」入口：先过护栏再真正改系统。
+ * 任何绕过这里直接调 applyProxyAll 的路径都是隐患。
+ */
+async function safeApplyProxy(port: number): Promise<void> {
+  const foreign = await detectForeignProxy(port)
+  assertProxySafe({ coreRunning: coreState.running, foreign })
+  await applyProxyAll(port)
+}
+
+/** 只要求内核就绪（用于代理指向自己已设端口的切换场景，如 MITM 端口切换） */
+function assertCoreReady(): void {
+  if (!coreState.running) {
+    throw new Error('内核尚未就绪，已拒绝修改系统代理（否则浏览器会断网）')
+  }
+}
 async function setCoreRunning(on: boolean): Promise<boolean> {
   const s = loadSettings()
   try {
@@ -417,6 +539,9 @@ async function setCoreRunning(on: boolean): Promise<boolean> {
         startStreams()
       }
       if (!s.sysProxyOn) {
+        // 安全护栏：内核没就绪、或用户已有别的代理在用系统代理时，都不接管
+        const foreign = await detectForeignProxy(proxyPort())
+        assertProxySafe({ coreRunning: coreState.running, foreign })
         saveSnapshot(await snapshotServices())
         await applyProxyAll(proxyPort())
         s.sysProxyOn = true
@@ -440,9 +565,159 @@ async function setCoreRunning(on: boolean): Promise<boolean> {
     return false
   } finally {
     refreshTrayMenu(() => win)
+    void syncTrayState()
     if (win && !win.isDestroyed()) win.webContents.send('evt:core-running', coreState.running)
   }
 }
+// ---- URL Scheme / IPC 共用动作实现 ----
+
+/** 订阅入库（IPC sub:add 与 URL Scheme add/* 共用） */
+async function addSubscriptionPayload(payload: { name: string; url?: string; content?: string }): Promise<{ ok: boolean; proxyCount: number }> {
+  let content = payload.content || ''
+  if (payload.url && !content) content = await fetchUrl(payload.url, loadSettings().subUserAgent)
+  const bad = checkSubContent(content)
+  if (bad) throw new Error(bad)
+  let parsed: any
+  try { parsed = parseSubscriptionText(content) } catch (e: any) {
+    throw new Error('无法解析订阅内容：' + (e.message || e) + '（内容开头：' + String(content).slice(0, 80).replace(/\s+/g, ' ') + '）')
+  }
+  if (!parsed.proxies.length) throw new Error('订阅解析后没有可用节点')
+  const subs = loadSubs()
+  const st = loadSettings()
+  const existing = subs.find((s) => payload.url && s.url === payload.url)
+  if (existing && !st.overwriteExisting) {
+    // 保留原内容：只更新节点数，不覆盖订阅内容
+    existing.nodeCount = parsed.proxies.length
+  } else if (existing) {
+    existing.content = content
+    existing.nodeCount = parsed.proxies.length
+    existing.updatedAt = new Date().toISOString()
+  } else {
+    // 默认用订阅域名作标题（与 Shadowrocket 一致），而不是整条 URL
+    let fallbackName = payload.url || '导入订阅'
+    if (payload.url) { try { fallbackName = new URL(payload.url).hostname || fallbackName } catch { /* 非法 URL 保留原串 */ } }
+    subs.push({
+      id: 'sub-' + Date.now(),
+      name: payload.name || fallbackName,
+      url: payload.url,
+      content,
+      nodeCount: parsed.proxies.length,
+      updatedAt: new Date().toISOString()
+    })
+  }
+  saveSubContent(subs)
+  const count = await applyConfigHot()
+  return { ok: true, proxyCount: count }
+}
+
+/** 更新全部远程订阅（IPC sub:updateAll 与 URL Scheme update-subs 共用） */
+async function updateAllSubscriptions(): Promise<{ ok: number; fail: number }> {
+  const subs = loadSubs()
+  let ok = 0, fail = 0
+  for (const s of subs) {
+    if (!s.url) continue
+    try {
+      const fresh = await fetchUrl(s.url, loadSettings().subUserAgent)
+      const bad = checkSubContent(fresh)
+      if (bad) throw new Error(bad)
+      const parsed = parseSubscriptionText(fresh)
+      s.content = fresh
+      s.nodeCount = (() => { try { return applySubFilter(parsed.proxies, s.filter).length } catch { return parsed.proxies.length } })()
+      s.updatedAt = new Date().toISOString()
+      ok++
+    } catch { fail++ }
+  }
+  saveSubContent(subs)
+  await applyConfigHot()
+  return { ok, fail }
+}
+
+/** 从远程地址安装模块并启用（URL Scheme install?module={url}） */
+async function installModuleFromUrl(url: string): Promise<{ ok: boolean; message?: string }> {
+  try {
+    const content = await fetchUrl(url)
+    const p = parseModule(content)
+    const cur = loadSettings()
+    const mods: any[] = Array.isArray(cur.modules) ? [...cur.modules] : []
+    const existing = mods.find((m: any) => m && m.url === url)
+    let name = p.name && p.name !== '未命名模块' ? p.name : '远程模块'
+    if (existing) {
+      existing.content = content
+      existing.desc = p.desc || existing.desc || ''
+      existing.enabled = true
+      name = existing.name || name
+    } else {
+      mods.push({ id: 'md' + Date.now(), name, desc: p.desc || '', url, content, enabled: true, order: mods.length, args: {} })
+    }
+    // 与 IPC modules:set 同一套落盘流程：预校验 → 脚本预下载 → 保存 → 刷新生效白名单 → 热重载
+    const s = { ...cur, modules: mods }
+    const err = prevalidateSettings(s)
+    if (err) throw new Error('模块规则校验失败：' + err)
+    try { await materializeModuleScripts(s.modules) } catch (e) { console.error('[module] 脚本预下载失败:', e) }
+    saveSettings(s)
+    applyEffectiveMitmHostnames()
+    await applyConfigHot()
+    return { ok: true, message: '已安装模块：' + name }
+  } catch (e: any) {
+    return { ok: false, message: '模块安装失败：' + String((e && e.message) || e) }
+  }
+}
+
+/** 从远程地址安装配置文件并启用（URL Scheme config/add/{url}） */
+async function installConfigFromUrl(url: string): Promise<{ ok: boolean; message?: string }> {
+  try {
+    const file = path.join(app.getPath('userData'), 'profiles.json')
+    const st = loadProfileStore(file, fs)
+    const content = await fetchUrl(url, loadSettings().subUserAgent)
+    const existing = st.profiles.find((p: any) => p.url === url)
+    let p: any
+    if (existing) {
+      existing.content = content
+      existing.updatedAt = new Date().toISOString()
+      p = existing
+    } else {
+      p = createProfile(st.profiles, { content, url })
+      st.profiles.push(p)
+    }
+    st.activeId = p.id
+    saveProfileStore(file, fs, st)
+    const conf = mergeProfileConfs(st, p.id)
+    saveSettings(applyConfToSettings(loadSettings(), conf))
+    await rebuildAndRestart()
+    return { ok: true, message: '已安装并启用配置：' + p.name }
+  } catch (e: any) {
+    return { ok: false, message: '配置安装失败：' + String((e && e.message) || e) }
+  }
+}
+
+/** 切换全局路由模式（IPC mode:set 与 URL Scheme route/{proxy|config|direct|scene} 共用） */
+async function applyRouteMode(mode: string): Promise<{ ok: boolean; message: string }> {
+  const s = loadSettings()
+  // 只接受内核支持的模式 + scene（场景：按当前网络自动切换），避免脏值写进配置
+  const m = mode === 'global' || mode === 'direct' || mode === 'scene' ? mode : 'rule'
+  s.mode = m
+  saveSettings(s)
+  const label = ({ rule: '配置', global: '代理', direct: '直连', scene: '场景' } as any)[m] || m
+  if (m === 'scene') {
+    const r = await refreshNetScene(true)
+    // 场景会自己 PATCH mode；兜底再同步一次（内核未启动时忽略）
+    let note = ''
+    try { await apiRequest('PATCH', '/configs', { mode: r.effectiveMode }) } catch { note = '（内核未运行，下次启动生效）' }
+    refreshTrayMenu(() => win)
+    try { notify('代理模式已切换', '场景：' + (r.scene ? r.scene.name : '默认（配置）'), !!s.notify) } catch { /* 通知失败不影响切换 */ }
+    return { ok: true, message: '已切换出站模式：' + label + note }
+  }
+  netSceneSig = ''
+  let note = ''
+  try { await apiRequest('PATCH', '/configs', { mode: m }) } catch (e: any) {
+    if (!coreState.running) note = '（内核未运行，下次启动生效）'
+    else return { ok: false, message: '模式切换失败：' + String((e && e.message) || e) }
+  }
+  refreshTrayMenu(() => win)
+  try { notify('代理模式已切换', label, !!s.notify) } catch { /* 通知失败不影响切换 */ }
+  return { ok: true, message: '已切换出站模式：' + label + note }
+}
+
 function registerIpc(): void {
   ipcMain.handle('core:status', () => ({
     ...coreState,
@@ -481,9 +756,11 @@ function registerIpc(): void {
         return g && g.now ? { group: 'PROXY', now: String(g.now) } : null
       },
       probeNode: async (name: string) => {
-        const u = loadSettings().delayTestUrl || 'https://www.gstatic.com/generate_204'
+        const st = loadSettings()
+        const u = st.delayTestUrl || 'https://www.gstatic.com/generate_204'
+        const tmo = Math.max(1, Number(st.delayTestTimeout) || 5) * 1000
         try {
-          const d = await apiGet('/proxies/' + encodeURIComponent(name) + '/delay?timeout=5000&url=' + encodeURIComponent(u), 8000)
+          const d = await apiGet('/proxies/' + encodeURIComponent(name) + '/delay?timeout=' + tmo + '&url=' + encodeURIComponent(u), Math.max(8000, tmo * 2))
           return d && typeof d.delay === 'number' ? d.delay : null
         } catch { return null }
       },
@@ -492,7 +769,7 @@ function registerIpc(): void {
       },
       isProxyOn: () => !!loadSettings().sysProxyOn,
       restoreProxy: async () => { await restoreServices() },
-      applyProxy: async () => { await applyProxyAll(proxyPort()) },
+      applyProxy: async () => { await safeApplyProxy(proxyPort()) },
       fallbackGroup: 'AUTO',
       intervalMs: 30000,
       failureThreshold: 2,
@@ -530,7 +807,7 @@ function registerIpc(): void {
       throw e
     }
     // 系统代理指向 MITM 端口
-    if (s.sysProxyOn) await applyProxyAll(proxyPort())
+    if (s.sysProxyOn) { assertCoreReady(); await applyProxyAll(proxyPort()) }
     return { ok: true, port: s.mitm.port }
   })
 
@@ -539,7 +816,7 @@ function registerIpc(): void {
     if (s.mitm) s.mitm.enable = false
     saveSettings(s)
     stopMitm()
-    if (s.sysProxyOn) await applyProxyAll(proxyPort())
+    if (s.sysProxyOn) { assertCoreReady(); await applyProxyAll(proxyPort()) }
     return { ok: true }
   })
 
@@ -580,16 +857,11 @@ function registerIpc(): void {
   })
 
   // ---- URL/头部/正文重写 + 本地映射 ----
-  ipcMain.handle('rewrite:get', () => loadSettings().rewrites || { urlRewrites: [], headerRewrites: [], bodyRewrites: [], mapLocals: [] })
+  ipcMain.handle('rewrite:get', () => normalizeRewrites(loadSettings().rewrites))
 
   ipcMain.handle('rewrite:set', async (_e, cfg: any) => {
     const s = loadSettings()
-    s.rewrites = {
-      urlRewrites: Array.isArray(cfg?.urlRewrites) ? cfg.urlRewrites : [],
-      headerRewrites: Array.isArray(cfg?.headerRewrites) ? cfg.headerRewrites : [],
-      bodyRewrites: Array.isArray(cfg?.bodyRewrites) ? cfg.bodyRewrites : [],
-      mapLocals: Array.isArray(cfg?.mapLocals) ? cfg.mapLocals : []
-    }
+    s.rewrites = normalizeRewrites(cfg)
     saveSettings(s)
     setRewriteConfig(buildEffectiveRewrites(s))
     return { ok: true }
@@ -742,43 +1014,7 @@ function registerIpc(): void {
     }
     return out
   })
-  ipcMain.handle('sub:add', async (_e, payload: { name: string; url?: string; content?: string }) => {
-    let content = payload.content || ''
-    if (payload.url && !content) content = await fetchUrl(payload.url, loadSettings().subUserAgent)
-    const bad = checkSubContent(content)
-    if (bad) throw new Error(bad)
-    let parsed: any
-    try { parsed = parseSubscriptionText(content) } catch (e: any) {
-      throw new Error('无法解析订阅内容：' + (e.message || e) + '（内容开头：' + String(content).slice(0, 80).replace(/\s+/g, ' ') + '）')
-    }
-    if (!parsed.proxies.length) throw new Error('订阅解析后没有可用节点')
-    const subs = loadSubs()
-    const st = loadSettings()
-    const existing = subs.find((s) => payload.url && s.url === payload.url)
-    if (existing && !st.overwriteExisting) {
-      // 保留原内容：只更新节点数，不覆盖订阅内容
-      existing.nodeCount = parsed.proxies.length
-    } else if (existing) {
-      existing.content = content
-      existing.nodeCount = parsed.proxies.length
-      existing.updatedAt = new Date().toISOString()
-    } else {
-      // 默认用订阅域名作标题（与 Shadowrocket 一致），而不是整条 URL
-      let fallbackName = payload.url || '导入订阅'
-      if (payload.url) { try { fallbackName = new URL(payload.url).hostname || fallbackName } catch { /* 非法 URL 保留原串 */ } }
-      subs.push({
-        id: 'sub-' + Date.now(),
-        name: payload.name || fallbackName,
-        url: payload.url,
-        content,
-        nodeCount: parsed.proxies.length,
-        updatedAt: new Date().toISOString()
-      })
-    }
-    saveSubContent(subs)
-    const count = await applyConfigHot()
-    return { ok: true, proxyCount: count }
-  })
+  ipcMain.handle('sub:add', async (_e, payload: { name: string; url?: string; content?: string }) => addSubscriptionPayload(payload))
   ipcMain.handle('sub:refresh', async (_e, id: string) => {
     const subs = loadSubs()
     const s = subs.find((x) => x.id === id)
@@ -804,26 +1040,7 @@ function registerIpc(): void {
     const count = await applyConfigHot()
     return { ok: true, proxyCount: count }
   })
-  ipcMain.handle('sub:updateAll', async () => {
-    const subs = loadSubs()
-    let ok = 0, fail = 0
-    for (const s of subs) {
-      if (!s.url) continue
-      try {
-        const fresh = await fetchUrl(s.url, loadSettings().subUserAgent)
-        const bad = checkSubContent(fresh)
-        if (bad) throw new Error(bad)
-        const parsed = parseSubscriptionText(fresh)
-        s.content = fresh
-        s.nodeCount = (() => { try { return applySubFilter(parsed.proxies, s.filter).length } catch { return parsed.proxies.length } })()
-        s.updatedAt = new Date().toISOString()
-        ok++
-      } catch { fail++ }
-    }
-    saveSubContent(subs)
-    await applyConfigHot()
-    return { ok, fail }
-  })
+  ipcMain.handle('sub:updateAll', async () => updateAllSubscriptions())
   ipcMain.handle('sub:remove', async (_e, id: string) => {
     saveSubContent(loadSubs().filter((s) => s.id !== id))
     const count = await applyConfigHot()
@@ -882,9 +1099,10 @@ function registerIpc(): void {
     const m = String(method || st.delayMethod || 'CONNECT').toUpperCase()
     if (m === 'ICMP') return (await icmpDelay(name)) || { delay: 0, timeout: true }
     // mihomo: expected=<连接数> 置 0 时为 TCP 探测；否则为 HTTP CONNECT 探测
+    const tmo = Math.max(1, Number(st.delayTestTimeout) || 5) * 1000
     const q = m === 'TCP'
-      ? 'timeout=5000&expected=0'
-      : 'timeout=5000&url=' + encodeURIComponent(u)
+      ? 'timeout=' + tmo + '&expected=0'
+      : 'timeout=' + tmo + '&url=' + encodeURIComponent(u)
     return apiGet('/proxies/' + encodeURIComponent(name) + '/delay?' + q)
   })
   ipcMain.handle('proxy:providers', () => apiGet('/providers/proxies'))
@@ -913,16 +1131,20 @@ function registerIpc(): void {
   })
   // 组测速并返回结果
   ipcMain.handle('groups:test', async (_e, group: string) => {
-    const u = loadSettings().delayTestUrl || 'https://www.gstatic.com/generate_204'
+    const st = loadSettings()
+    const u = st.delayTestUrl || 'https://www.gstatic.com/generate_204'
+    const tmo = Math.max(1, Number(st.delayTestTimeout) || 5) * 1000
     try {
-      return await apiGet('/group/' + encodeURIComponent(group) + '/delay?timeout=5000&url=' + encodeURIComponent(u), 60000)
+      return await apiGet('/group/' + encodeURIComponent(group) + '/delay?timeout=' + tmo + '&url=' + encodeURIComponent(u), Math.max(60000, tmo * 4))
     } catch (e: any) { return { message: String(e.message || e) } }
   })
   // 自动选择组内延迟最低的节点
   ipcMain.handle('groups:autoBest', async (_e, group: string) => {
-    const u = loadSettings().delayTestUrl || 'https://www.gstatic.com/generate_204'
+    const st = loadSettings()
+    const u = st.delayTestUrl || 'https://www.gstatic.com/generate_204'
+    const tmo = Math.max(1, Number(st.delayTestTimeout) || 5) * 1000
     try {
-      const res = await apiGet('/group/' + encodeURIComponent(group) + '/delay?timeout=5000&url=' + encodeURIComponent(u), 60000)
+      const res = await apiGet('/group/' + encodeURIComponent(group) + '/delay?timeout=' + tmo + '&url=' + encodeURIComponent(u), Math.max(60000, tmo * 4))
       if (!res || typeof res !== 'object' || res.message) return { ok: false, message: '测速失败' }
       let best = '', bestDelay = Infinity
       for (const [name, d] of Object.entries(res)) {
@@ -936,7 +1158,9 @@ function registerIpc(): void {
   // 立即对所有自动组做一次测速选优
   // 对所有自动组真正执行一次测速选优（并发受限，避免打满资源）
   ipcMain.handle('groups:autoBestAll', async () => {
-    const u = loadSettings().delayTestUrl || 'https://www.gstatic.com/generate_204'
+    const st = loadSettings()
+    const u = st.delayTestUrl || 'https://www.gstatic.com/generate_204'
+    const tmo = Math.max(1, Number(st.delayTestTimeout) || 5) * 1000
     try {
       const all = await apiGet('/proxies')
       const autoGroups = Object.entries(all.proxies || {}).filter(([, g]: any) =>
@@ -945,7 +1169,7 @@ function registerIpc(): void {
       // 每组串行，避免并发压垮内核
       for (const [name, g] of autoGroups as any[]) {
         try {
-          const res = await apiGet('/group/' + encodeURIComponent(name) + '/delay?timeout=5000&url=' + encodeURIComponent(u), 60000)
+          const res = await apiGet('/group/' + encodeURIComponent(name) + '/delay?timeout=' + tmo + '&url=' + encodeURIComponent(u), Math.max(60000, tmo * 4))
           let best = '', bestDelay = Infinity
           for (const [n, d] of Object.entries(res || {})) {
             if (typeof d === 'number' && d < bestDelay) { best = n; bestDelay = d }
@@ -976,26 +1200,50 @@ function registerIpc(): void {
     return { ok: true, scene: sc, mode: s.mode }
   })
   ipcMain.handle('mode:set', async (_e, mode: string) => {
-    const s = loadSettings()
-    // 只接受内核支持的模式，避免脏值写进配置
-    const m = mode === 'global' || mode === 'direct' ? mode : 'rule'
-    s.mode = m
-    saveSettings(s)
-    await apiRequest('PATCH', '/configs', { mode })
-    refreshTrayMenu(() => win)
-    try { notify('代理模式已切换', ({ rule: '规则分流', global: '全局代理', direct: '直接连接' } as any)[mode] || mode, !!s.notify) } catch { /* 通知失败不影响切换 */ }
+    const r = await applyRouteMode(mode)
+    if (!r.ok) throw new Error(r.message)
     return true
+  })
+
+  // ---- 场景（手册 §376）：当前网络状态 + 命中场景 ----
+  ipcMain.handle('netscenes:state', async () => {
+    const r = await refreshNetScene(false)
+    const s = loadSettings()
+    return { ok: true, ctx: r.ctx, activeSceneId: r.scene ? r.scene.id : '', activeSceneName: r.scene ? r.scene.name : '', effectiveMode: r.effectiveMode, mode: s.mode }
+  })
+  ipcMain.handle('netscenes:refresh', async () => {
+    netSceneSig = ''
+    const r = await refreshNetScene(true)
+    return { ok: true, ctx: r.ctx, activeSceneId: r.scene ? r.scene.id : '', activeSceneName: r.scene ? r.scene.name : '', effectiveMode: r.effectiveMode }
+  })
+  ipcMain.handle('netscenes:save', (_e, input: any) => {
+    const s = loadSettings()
+    const existing = Array.isArray(s.netScenes) ? s.netScenes : []
+    const r = makeNetScene(input || {}, existing)
+    if (!r.ok) return r
+    const next = existing.some((x: any) => x.id === r.scene.id)
+      ? existing.map((x: any) => (x.id === r.scene.id ? r.scene : x))
+      : [...existing, r.scene]
+    s.netScenes = next
+    saveSettings(s)
+    return { ok: true, scene: r.scene, scenes: next }
+  })
+
+  // URL Scheme：渲染层完成节点/订阅导入或连通性测试后的回执（配对 schemeRunInRenderer）
+  ipcMain.handle('scheme:done', (_e, payload: any) => {
+    const finish = schemePending.get(Number(payload && payload.reqId))
+    if (finish) finish({ ok: !!(payload && payload.ok), message: payload && payload.message ? String(payload.message) : '' })
+    return { ok: true }
   })
 
   ipcMain.handle('sysproxy:set', async (_e, on: boolean) => {
     const s = loadSettings()
     const port = proxyPort()
     if (on) {
-      // 冲突检测：别的代理软件（v2rayN 等）已在用系统代理时，明确告知，避免两个 VPN 互抢
+      // 安全护栏：别的代理软件（v2rayN 等）已在用系统代理时硬拒绝接管，不再「记日志后照样抢」——
+      // 抢过来会让用户浏览器断网。同时要求内核已就绪，避免代理指向没人监听的端口。
       const foreign = await detectForeignProxy(port)
-      if (foreign) {
-        coreState.logs.push(`[sysproxy] 检测到 ${foreign.service} 的 ${foreign.proto} 代理已被占用（127.0.0.1:${foreign.port}），两者不能同时使用`)
-      }
+      assertProxySafe({ coreRunning: coreState.running, foreign })
       // 先快照原设置，关闭时精确还原（不再把用户的 v2rayN 设置清成 off）
       saveSnapshot(await snapshotServices())
       await applyProxyAll(port)
@@ -1211,6 +1459,35 @@ function registerIpc(): void {
     // 触发内核强制更新该规则集（mihomo providers API）
     const raw = await apiRequestRaw('PUT', '/providers/rules/' + encodeURIComponent(name), '', 'application/json')
     return { ok: true, raw }
+  })
+
+  // 预览规则集（手册 §预览规则集）：优先读内核落盘的规则集缓存，没有缓存再按 URL 拉一次
+  ipcMain.handle('ruleProviders:preview', async (_e, name: string) => {
+    const nm = String(name || '').trim()
+    const p = (loadSettings().ruleProviders || []).find((x: any) => x.name === nm)
+    if (!p) throw new Error('规则集不存在')
+    let text = ''
+    let source = 'cache'
+    const cacheFile = path.join(path.dirname(configPath()), 'ruleset', nm + '.yaml')
+    try { if (fs.existsSync(cacheFile)) text = fs.readFileSync(cacheFile, 'utf-8') } catch { /* 无缓存走网络 */ }
+    if (!text.trim()) {
+      source = 'network'
+      const res = await fetch(p.url, { headers: { 'User-Agent': 'clash-verge/1.6.6' }, signal: AbortSignal.timeout(10000) })
+      if (!res.ok) throw new Error('下载失败 HTTP ' + res.status)
+      text = await res.text()
+    }
+    let entries: string[] = []
+    try {
+      const doc: any = yaml.load(text)
+      if (Array.isArray(doc)) entries = doc
+      else if (doc && Array.isArray(doc.payload)) entries = doc.payload
+      else if (typeof doc === 'string') entries = doc.split(/\r?\n/)
+    } catch {
+      entries = String(text || '').split(/\r?\n/)
+    }
+    entries = entries.map((x: any) => (typeof x === 'string' ? x.trim() : JSON.stringify(x))).filter((x: string) => x && !x.startsWith('#'))
+    const total = entries.length
+    return { ok: true, name: nm, behavior: p.behavior || 'classical', source, total, entries: entries.slice(0, 300) }
   })
   ipcMain.handle('activity:get', async () => {
     const list = getActivityStore().readAll()
@@ -1731,8 +2008,7 @@ function registerIpc(): void {
 }
 
 
-// ---- URL Scheme：shadowrocket:// ----
-const SCHEME_RE = /^shadowrocket:\/\//i
+// ---- URL Scheme：shadowrocket:// 与 sub://（手册《URL-Schemes》全量动作）----
 // 单例锁：第二次唤起（scheme 打开）把链接交给已在跑的实例处理
   // 调试/截图模式不占单实例锁：已有实例在跑时 requestSingleInstanceLock 会一直等，App 永远起不来。
   // Electron 会把 --xhj-shot 当 Chromium 参数处理，所以命令行与环境变量两条路都认。
@@ -1742,21 +2018,125 @@ if (!gotLock) {
   app.quit()
 }
 
-function handleSchemeUrl(raw: string): void {
-  const action = parseSchemeUrl(raw)
-  if (!action) return
-  // 交给渲染层确认后入库（避免在主进程里做解析/网络请求）
-  if (win && !win.isDestroyed()) {
-    if (win.isMinimized()) win.restore()
-    try { win.setBackgroundColor('#F7F7F8') } catch { /* ignore */ }
+/** 把主窗口亮出来（scheme 唤起 / 失败提示用） */
+function schemeShowWindow(): void {
+  if (!win || win.isDestroyed()) return
+  if (win.isMinimized()) win.restore()
+  try { win.setBackgroundColor('#F7F7F8') } catch { /* ignore */ }
   win.show()
-    win.focus()
-    win.webContents.send('evt:scheme-url', { kind: action.kind, value: action.value })
+  win.focus()
+}
+
+let schemeSeq = 0
+const schemePending = new Map<number, (r: { ok: boolean; message?: string }) => void>()
+
+/** 需要渲染层执行的动作（节点/订阅导入、连通性测试）：派发 evt:scheme-url 并等 scheme:done 回执 */
+function schemeRunInRenderer(payload: { kind: 'node' | 'sub' | 'connectivity-test'; value?: string }): Promise<{ ok: boolean; message?: string }> {
+  return new Promise((resolve) => {
+    if (!win || win.isDestroyed() || !win.webContents) { resolve({ ok: false, message: '主窗口不可用' }); return }
+    const reqId = ++schemeSeq
+    let settled = false
+    const finish = (r: { ok?: boolean; message?: string }): void => {
+      if (settled) return
+      settled = true
+      schemePending.delete(reqId)
+      clearTimeout(timer)
+      resolve({ ok: !!r.ok, message: r.message })
+    }
+    const timer = setTimeout(() => finish({ ok: false, message: '操作超时' }), 180000)
+    schemePending.set(reqId, finish)
+    win.webContents.send('evt:scheme-url', { ...payload, reqId })
+  })
+}
+
+/** 执行手册里的 URL Scheme 动作（穷尽 switch；新增动作时编译器会强制补齐） */
+async function executeSchemeAction(action: SchemeAction): Promise<{ ok: boolean; message?: string; code?: string }> {
+  switch (action.kind) {
+    case 'connect': {
+      const ok = await setCoreRunning(true)
+      return ok ? { ok: true, message: '已连接' } : { ok: false, code: 'connect-failed', message: coreState.lastError || '连接失败' }
+    }
+    case 'disconnect': {
+      const ok = await setCoreRunning(false)
+      return ok ? { ok: true, message: '已断开' } : { ok: false, code: 'disconnect-failed', message: coreState.lastError || '断开失败' }
+    }
+    case 'toggle': {
+      const want = !coreState.running
+      const ok = await setCoreRunning(want)
+      return ok ? { ok: true, message: want ? '已连接' : '已断开' } : { ok: false, code: 'toggle-failed', message: coreState.lastError || '切换连接状态失败' }
+    }
+    case 'route': {
+      const mode = action.route === 'proxy' ? 'global' : action.route === 'config' ? 'rule' : action.route
+      return await applyRouteMode(mode)
+    }
+    case 'select': {
+      if (!coreState.running) return { ok: false, code: 'core-stopped', message: '内核未运行，无法切换节点' }
+      try {
+        // mihomo 的 PUT /proxies 对不存在的节点名只回 4xx JSON，apiRequest 不抛错 —— 先查组内列表再切
+        const g = await apiGet('/proxies/PROXY')
+        const all: string[] = Array.isArray(g && g.all) ? g.all : []
+        if (!all.includes(action.name)) return { ok: false, code: 'no-node', message: '找不到节点或分组：' + action.name }
+        await apiRequest('PUT', '/proxies/PROXY', { name: action.name })
+        return { ok: true, message: '已切换到节点：' + action.name }
+      } catch (e: any) {
+        return { ok: false, code: 'select-failed', message: '切换节点失败：' + String((e && e.message) || e) }
+      }
+    }
+    case 'update-subs': {
+      const r = await updateAllSubscriptions()
+      if (!r.ok && !r.fail) return { ok: false, code: 'no-subs', message: '没有可更新的远程订阅' }
+      if (r.fail) return { ok: false, code: 'partial', message: '订阅更新完成：成功 ' + r.ok + ' 个，失败 ' + r.fail + ' 个' }
+      return { ok: true, message: '订阅已更新：' + r.ok + ' 个' }
+    }
+    case 'config-add': {
+      const r = await installConfigFromUrl(action.url)
+      return r.ok ? { ok: true, message: r.message } : { ok: false, code: 'config-failed', message: r.message || '配置安装失败' }
+    }
+    case 'module-install': {
+      const r = await installModuleFromUrl(action.url)
+      return r.ok ? { ok: true, message: r.message } : { ok: false, code: 'module-failed', message: r.message || '模块安装失败' }
+    }
+    case 'color':
+      return { ok: false, code: 'unsupported', message: '配色固定跟随系统外观，未使用自定义配色' }
+    case 'node':
+    case 'sub':
+      return await schemeRunInRenderer({ kind: action.kind, value: action.value })
+    case 'connectivity-test':
+      return await schemeRunInRenderer({ kind: 'connectivity-test' })
+    default: {
+      const neverAction: never = action
+      return { ok: false, code: 'unknown', message: '无法识别的链接动作：' + String((neverAction as any)?.kind || '') }
+    }
   }
 }
 
+/** 收尾：失败亮窗 + 界面提示；X-callback-url 回跳；autoclose 仅成功时收起窗口（失败保留窗口显示原因） */
+async function finishScheme(action: SchemeAction, result: { ok: boolean; message?: string; code?: string }): Promise<void> {
+  if (!result.ok) schemeShowWindow()
+  if (win && !win.isDestroyed()) {
+    win.webContents.send('evt:scheme-result', { kind: action.kind, ok: !!result.ok, message: result.message || '' })
+  }
+  const cb = buildCallbackUrl(action, { ok: result.ok, code: result.code, message: result.message })
+  if (cb) {
+    try { await shell.openExternal(cb) } catch { /* 回调地址打不开不影响动作结果 */ }
+  }
+  if (result.ok && action.autoclose) {
+    if (win && !win.isDestroyed()) win.hide()
+  }
+}
+
+function handleSchemeUrl(raw: string): void {
+  const action = parseSchemeUrl(raw)
+  if (!action) return
+  // 需要界面参与的动作先亮窗；其余动作后台执行，只有失败时才亮窗提示原因
+  if (action.kind === 'node' || action.kind === 'sub' || action.kind === 'connectivity-test') schemeShowWindow()
+  void executeSchemeAction(action)
+    .then((r) => finishScheme(action, r))
+    .catch((e: any) => finishScheme(action, { ok: false, code: 'exception', message: String((e && e.message) || e) }))
+}
+
 app.on('second-instance', (_e, argv) => {
-  const url = (argv || []).find(a => SCHEME_RE.test(a))
+  const url = (argv || []).find(a => isSchemeUrl(a))
   if (url) handleSchemeUrl(url)
   if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus() }
 })
@@ -1764,6 +2144,7 @@ app.on('second-instance', (_e, argv) => {
 app.on('open-url', (e, url) => { e.preventDefault(); handleSchemeUrl(url) })
 
 try { app.setAsDefaultProtocolClient('shadowrocket') } catch { /* dev 环境可能不支持 */ }
+try { app.setAsDefaultProtocolClient('sub') } catch { /* dev 环境可能不支持 */ }
 
 app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion')
 app.commandLine.appendSwitch('js-flags', '--max-old-space-size=512')
@@ -1825,19 +2206,30 @@ app.whenReady().then(async () => {
   }
   createTray(() => win)
   refreshTrayMenu(() => win)
+  void syncTrayState()
   startAutoUpdateTimer()
+  // 场景（手册 §376）：启动时先识别当前网络并按需应用命中场景，之后每 10 秒监测网络切换
+  void refreshNetScene(true).catch(() => {})
+  startNetSceneWatcher()
   // 冷启动时 scheme 链接可能在 argv 里（open-url 在 ready 前已触发时）
-  const bootUrl = (process.argv || []).find(a => SCHEME_RE.test(a))
+  const bootUrl = (process.argv || []).find(a => isSchemeUrl(a))
   if (bootUrl) setTimeout(() => handleSchemeUrl(bootUrl), 1500)
   bindTrayActions(async (m) => {
-    const s = loadSettings(); s.mode = m as any; saveSettings(s)
-    try { await apiRequest('PATCH', '/configs', { mode: m }) } catch { /* ignore */ }
-    refreshTrayMenu(() => win)
+    // 复用全局路由切换：支持 配置/代理/直连/场景（场景走 net-scenes 解析，兜底 PATCH 生效模式）
+    await applyRouteMode(m)
     if (win) win.webContents.send('evt:mode', m)
   }, async () => {
     const s = loadSettings()
     try {
-      if (s.sysProxyOn) { await restoreServices() } else { saveSnapshot(await snapshotServices()); await applyProxyAll(proxyPort()) }
+      if (s.sysProxyOn) {
+        await restoreServices()
+      } else {
+        // 护栏：内核没就绪或用户已有别的代理在用，都不接管
+        const foreign = await detectForeignProxy(proxyPort())
+        assertProxySafe({ coreRunning: coreState.running, foreign })
+        saveSnapshot(await snapshotServices())
+        await applyProxyAll(proxyPort())
+      }
       s.sysProxyOn = !s.sysProxyOn; saveSettings(s)
     } catch { /* ignore */ }
     refreshTrayMenu(() => win)
@@ -1883,22 +2275,22 @@ app.whenReady().then(async () => {
     }
   })
   // 托盘节点快照：定时抓 PROXY 组，供右键菜单选节点
-  const trayPoll = setInterval(async () => {
-    try {
-      const r = await apiGet('/proxies/PROXY')
-      if (!r || !r.all) { setTrayProxies(null); return }
-      setTrayProxies({ name: 'PROXY', now: r.now || '', type: r.type || '', members: r.all || [] })
-      refreshTrayMenu(() => win)
-      try { setTrayState({ running: coreState.running, up: trafficState.up || 0, down: trafficState.down || 0, tun: !!loadSettings().tun?.enable }) } catch { /* ignore */ }
-    } catch { setTrayProxies(null) }
-  }, 8000)
+  setInterval(() => { void syncTrayState() }, 8000)
     // 全局快捷键：⌘⇧C 切换连接，⌘⇧L 打开日志，⌘⇧D 打开数据页
   try {
     const { globalShortcut } = require('electron')
     globalShortcut.register('CommandOrControl+Shift+C', () => {
       const s = loadSettings()
       const want = !s.sysProxyOn
-      const p = (want ? Promise.all([snapshotServices().then(snap => { saveSnapshot(snap) }), applyProxyAll(proxyPort())]) : restoreServices());
+      const p = (want
+      ? (async () => {
+          const foreign = await detectForeignProxy(proxyPort())
+          assertProxySafe({ coreRunning: coreState.running, foreign })
+          const snap = await snapshotServices()
+          saveSnapshot(snap)
+          await applyProxyAll(proxyPort())
+        })()
+      : restoreServices());
       p.then(() => {
         s.sysProxyOn = want
         saveSettings(s)

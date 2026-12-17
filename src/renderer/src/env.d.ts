@@ -13,7 +13,7 @@ declare global {
       resetSettings: () => Promise<boolean>
       listSubs: () => Promise<any[]>
       subNodes: () => Promise<Record<string, any[]>>
-      addSub: (p: { name: string; url?: string; content?: string }) => Promise<any>
+      addSub: (p: { name?: string; url?: string; content?: string }) => Promise<any>
       refreshSub: (id: string) => Promise<any>
       updateAllSubs: () => Promise<any>
       removeSub: (id: string) => Promise<any>
@@ -32,6 +32,10 @@ declare global {
       autoBestAll: () => Promise<any>
       applyScene: (id: string) => Promise<any>
       setMode: (mode: string) => Promise<any>
+      netScenesState: () => Promise<any>
+      saveNetScene: (input: any) => Promise<any>
+      refreshNetScenes: () => Promise<any>
+      onNetScene: (cb: (d: any) => void) => () => void
       setSysProxy: (on: boolean) => Promise<any>
       getSysProxy: () => Promise<boolean>
   guardStats: () => Promise<{ running: boolean; ticks: number; coreRestarts: number; nodeSwitches: number; proxyRestores: number; lastCheckAt: number; lastAction: string; lastError: string | null }>
@@ -52,6 +56,7 @@ declare global {
       addRuleProvider: (p: any) => Promise<any>
       removeRuleProvider: (name: string) => Promise<any>
       updateRuleProvider: (name: string) => Promise<any>
+      previewRuleProvider: (name: string) => Promise<any>
       checkCoreUpdate: () => Promise<any>
   updateCore: () => Promise<any>
   rollbackCore: () => Promise<any>
@@ -104,6 +109,8 @@ declare global {
       onMemory: (cb: (d: any) => void) => () => void
       onMode: (cb: (m: string) => void) => () => void
       onSchemeUrl: (cb: (d: any) => void) => () => void
+      schemeDone: (payload: any) => Promise<any>
+      onSchemeResult: (cb: (d: any) => void) => () => void
       mitmStatus: () => Promise<any>
       mitmStart: () => Promise<any>
       mitmStop: () => Promise<any>

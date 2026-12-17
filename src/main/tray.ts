@@ -1,39 +1,49 @@
 import { app, Menu, Tray, nativeImage, BrowserWindow } from 'electron'
+import { trayIconPng, type TrayStatus } from './tray-icon'
 import { loadSettings, saveSettings } from './store'
 
 let tray: Tray | null = null
 
 /** 菜单栏实时状态：连接状态 + 上下行速率 */
-let trayState: { running: boolean; up: number; down: number; tun: boolean } = { running: false, up: 0, down: 0, tun: false }
+let trayState: { running: boolean; hasNode: boolean; up: number; down: number; tun: boolean } = { running: false, hasNode: false, up: 0, down: 0, tun: false }
 
 /** 更新菜单栏状态（由主进程在流量/状态变化时调用） */
 export function setTrayState(st: Partial<typeof trayState>): void {
   trayState = { ...trayState, ...st }
+  applyTrayImage()
   refreshTrayMenu(getWinRef)
 }
 
 /** 菜单栏点击动作绑定 */
 let getWinRef: () => BrowserWindow | null = () => null
 
-function makeIcon(): Electron.NativeImage {
-  // 16x16 黑色圆角方块作为模板图标（macOS 会自适应深浅色）
-  const png = Buffer.from(
-    'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAP0lEQVR4nO3NMQ6AIAyF4b9H6J1cHNzY3JzdmdzYHBzdmdzZ3NzcHBzdmdzZ3JzcHNzdmdzZ3JzcHNzdmdzZ3JzcHPwB1H0bFkzC0l0AAAAASUVORK5CYII=',
-    'base64'
+function trayIcon(status: TrayStatus): Electron.NativeImage {
+  // 32px 位图 + scaleFactor 2 → 16pt Retina 清晰
+  return nativeImage.createFromBuffer(trayIconPng(status, 32), { scaleFactor: 2 })
+}
+function currentTrayStatus(): TrayStatus {
+  // 通了 = 内核在跑 且 有可用节点（大爷口径：有节点有网络）→ 整个 LOGO 变红；否则保持原色
+  return trayState.running && trayState.hasNode ? 'connected' : 'disconnected'
+}
+function applyTrayImage(): void {
+  if (!tray) return
+  const st = currentTrayStatus()
+  tray.setImage(trayIcon(st))
+  tray.setToolTip(
+    st === 'connected' ? '小火箭 · 已连接'
+      : trayState.tun ? '小火箭 · TUN 模式（未连接）'
+        : '小火箭 · 未连接'
   )
-  return nativeImage.createFromBuffer(png)
 }
 
 export function createTray(getWin: () => BrowserWindow | null): Tray {
   getWinRef = getWin
   if (tray) return tray
-  tray = new Tray(makeIcon())
-  tray.setToolTip('小火箭 Desktop')
+  tray = new Tray(trayIcon('disconnected'))
+  applyTrayImage()
   refreshTrayMenu(getWin)
-  tray.on('click', () => {
-    const w = getWin()
-    if (w) { w.show(); w.focus() }
-  })
+  // 左键点击也弹出快捷菜单（macOS 标准行为），窗口显示放进菜单项
+  tray.on('click', () => { try { tray?.popUpContextMenu() } catch { /* ignore */ } })
   return tray
 }
 
@@ -56,28 +66,19 @@ export function refreshTrayMenu(getWin: () => BrowserWindow | null): void {
     return (v / 1024 / 1024).toFixed(1) + ' MB/s'
   }
   const menu = Menu.buildFromTemplate([
+    /* ── 快捷操作区（最常用置顶）── */
     {
       label: trayState.running ? '断开连接' : '连接',
       click: () => { if (connToggle) connToggle() }
     },
-    {
-      label: 'TUN 模式',
-      type: 'checkbox',
-      checked: trayState.tun,
-      click: () => { if (tunToggle) tunToggle() }
-    },
-    { label: '↑ ' + fmtRate(trayState.up) + '   ↓ ' + fmtRate(trayState.down), enabled: false },
-    { type: 'separator' },
-    { label: '显示主窗口', click: () => { const w = getWin(); if (w) { w.show(); w.focus() } } },
-    { type: 'separator' },
     nodeMenu,
-    { type: 'separator' },
     {
-      label: '出站模式',
+      label: '全局路由',
       submenu: [
-        { label: '规则', type: 'radio', checked: s.mode === 'rule', click: () => setMode('rule') },
-        { label: '全局', type: 'radio', checked: s.mode === 'global', click: () => setMode('global') },
-        { label: '直连', type: 'radio', checked: s.mode === 'direct', click: () => setMode('direct') }
+        { label: '配置', type: 'radio', checked: s.mode === 'rule', click: () => setMode('rule') },
+        { label: '代理', type: 'radio', checked: s.mode === 'global', click: () => setMode('global') },
+        { label: '直连', type: 'radio', checked: s.mode === 'direct', click: () => setMode('direct') },
+        { label: '场景', type: 'radio', checked: s.mode === 'scene', click: () => setMode('scene') }
       ]
     },
     {
@@ -86,6 +87,19 @@ export function refreshTrayMenu(getWin: () => BrowserWindow | null): void {
       checked: s.sysProxyOn,
       click: () => toggleSysProxy()
     },
+    {
+      label: 'TUN 模式',
+      type: 'checkbox',
+      checked: trayState.tun,
+      click: () => { if (tunToggle) tunToggle() }
+    },
+    { type: 'separator' },
+    /* ── 状态区 ── */
+    { label: '↑ ' + fmtRate(trayState.up) + '   ↓ ' + fmtRate(trayState.down), enabled: false },
+    { label: trayState.running && trayState.hasNode ? '状态：已连接' : (trayState.running ? '状态：内核运行（无节点）' : '状态：未连接'), enabled: false },
+    { type: 'separator' },
+    /* ── 窗口区 ── */
+    { label: '显示主窗口', click: () => { const w = getWin(); if (w) { w.show(); w.focus() } } },
     { type: 'separator' },
     { label: '退出小火箭', click: () => app.quit() }
   ])

@@ -12,7 +12,7 @@ const currentGate = computed(() => {
   if (g.now === 'AUTO' || g.now === '低延迟优选') return p[g.now]?.now || g.now
   return g.now
 })
-const routeLabel = computed(() => ({ rule: '配置', global: '代理', direct: '直连' } as any)[S.settings?.mode] || '配置')
+const routeLabel = computed(() => ({ rule: '配置', global: '代理', direct: '直连', scene: '场景' } as any)[S.settings?.mode] || '配置')
 
 /** 快速开始：按当前状态给下一步直达入口（状态驱动，非花哨教程；全部就绪后自动消失） */
 const nodeCount = computed(() => {
@@ -37,7 +37,6 @@ function guideGo() {
 const expanded = ref<Record<string, boolean>>({})
 const subNodes = ref<Record<string, any[]>>({})
 const testing = ref(false)
-const testResult = ref<{ ok: number; fail: number } | null>(null)
 const testingNode = ref('')
 const detail = ref<any | null>(null)
 const subMenu = ref<any | null>(null)
@@ -198,10 +197,21 @@ async function refreshSub(id: string) {
   testing.value = false
 }
 
+// 首页灰带刷新按钮：更新全部订阅（秒表测速复用 state.testAll）
+async function refreshAll() {
+  if (testing.value) return
+  testing.value = true
+  try {
+    const r = await window.api.updateAllSubs()
+    await loadSubs(); subNodes.value = await window.api.subNodes(); await loadProxies()
+    toast('订阅已更新：成功 ' + (r?.ok ?? 0) + ' 个' + (r?.fail ? '，失败 ' + r.fail + ' 个' : ''))
+  } catch (e: any) { toast('更新失败：' + (e.message || e), true) }
+  testing.value = false
+}
+
 async function connectivityTest() {
   if (testing.value) return
   testing.value = true
-  testResult.value = null
   try {
     await loadProxies()
     const g = S.proxies?.proxies?.['PROXY']
@@ -215,7 +225,6 @@ async function connectivityTest() {
         else { S.delays[n.name] = 'timeout'; fail++ }
       } catch { S.delays[n.name] = 'timeout'; fail++ }
     }))
-    testResult.value = { ok, fail }
     toast('连通性测试：' + ok + ' 个可用，' + fail + ' 个超时')
   } catch { toast('测试失败', true) }
   testing.value = false
@@ -286,77 +295,118 @@ async function copyShare() {
   catch { toast('复制失败，请手动选择文本', true) }
 }
 
+function fmtSubTime(t: any): string {
+  if (!t) return ''
+  const d = new Date(t)
+  if (isNaN(d.getTime())) return ''
+  const p = (n: number) => String(n).padStart(2, '0')
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds())
+}
+
+/** 左上角扫码：跳到订阅页并自动打开二维码图片选择 */
+function openScan() {
+  go('subs')
+  setTimeout(() => window.dispatchEvent(new CustomEvent('xhj-scan-qr')), 60)
+}
+
 async function toggleConnection() { await toggleConnect() }
 </script>
 
 <template>
   <div class="navbar">
-    <div class="nav-left"></div>
+    <div class="nav-left">
+      <button class="nav-iconbtn" @click="openScan" aria-label="扫码导入"><Icon name="scan" :size="22" /></button>
+    </div>
     <div class="nav-title">Shadowrocket</div>
-    <div class="nav-right"></div>
+    <div class="nav-right">
+      <button class="nav-iconbtn" @click="go('subs')" aria-label="添加订阅或节点"><Icon name="plus" :size="23" /></button>
+    </div>
   </div>
 
-  <!-- ===== Shadowrocket 原版首页 ===== -->
+  <!-- ===== 顶部状态卡：未连接 / 全局路由 / 连通性测试 ===== -->
   <div class="sr-top-card">
     <div class="sr-top-row">
-      <div class="sr-top-name">{{ currentGate || '未选择节点' }}</div>
-      <div class="sr-top-sub">{{ nodeCount }} 个节点</div>
+      <Icon name="rocket" :size="22" class="sr-ic" />
+      <div class="sr-top-name">{{ running ? '已连接' : '未连接' }}</div>
+      <span v-if="running && currentGate && currentGate !== '—'" class="sr-top-sub">{{ currentGate }}</span>
       <button class="sr-switch" :class="{ on: running }" @click.stop="toggleConnection" :aria-label="running ? '断开连接' : '连接'"></button>
     </div>
     <div role="button" tabindex="0" v-kb class="sr-top-row" @click="go('route')" aria-label="全局路由">
-      <Icon name="compass" :size="19" class="sr-ic" />
+      <Icon name="compass" :size="20" class="sr-ic" />
       <span class="sr-top-label">全局路由</span>
       <span class="sr-top-val">{{ routeLabel }}</span>
       <Icon name="chevron-right" :size="14" class="sr-arrow" />
     </div>
     <div role="button" tabindex="0" v-kb class="sr-top-row" @click="connectivityTest" aria-label="连通性测试">
-      <Icon name="gauge" :size="19" class="sr-ic" />
+      <Icon name="gauge" :size="20" class="sr-ic" />
       <span class="sr-top-label">连通性测试</span>
-      <span class="sr-top-val">{{ testing ? '测试中…' : testResult ? (testResult.ok + '/' + (testResult.ok + testResult.fail) + ' 可用') : '点击开始' }}</span>
-      <Icon name="info" :size="17" class="sr-ic sr-ic-blue" />
-    </div>
-    <div class="sr-top-tools">
-      <span role="button" tabindex="0" v-kb class="sr-tool" @click="testAll" aria-label="全部节点测速"><Icon name="timer" :size="17" /></span>
-      <span role="button" tabindex="0" v-kb class="sr-tool" @click="reloadHome" aria-label="刷新"><Icon name="refresh" :size="17" /></span>
-      <span role="button" tabindex="0" v-kb class="sr-tool" @click="showMore = true" aria-label="排序与更多"><Icon name="ellipsis" :size="17" /></span>
+      <span class="sr-ct-icons" :class="{ testing }">
+        <span class="sr-ct-tower"><Icon name="tower" :size="20" /></span>
+        <span class="sr-ct-target"><Icon name="target" :size="20" /></span>
+      </span>
     </div>
   </div>
-  <!-- 订阅卡片：可展开节点列表 -->
-  <div class="sr-subwrap" v-for="(s, si) in S.subs" :key="s.id">
-    <div class="sr-subcard" @contextmenu.prevent="subMenu = subMenu?.id === s.id ? null : s">
-      <button class="sr-expand" @click="toggleExpand(s.id)" aria-label="展开或折叠订阅节点">
-        <span :style="{ transform: expanded[s.id] ? 'rotate(90deg)' : 'none', display: 'flex', transition: 'transform .18s' }"><Icon name="chevron-right" :size="18" /></span>
-      </button>
-      <div class="sr-sub-badge" :class="'tone' + (si % 4)"><Icon name="folder" :size="17" /></div>
-      <div role="button" tabindex="0" v-kb class="sr-sub-main" @click="toggleExpand(s.id)" aria-label="sr-sub-main">
-        <div class="sr-sub-name">{{ s.name }}</div>
-        <div class="sr-sub-time">{{ (subNodes[s.id] || []).length }} 个节点 · {{ s.updatedAt ? new Date(s.updatedAt).toLocaleString() : '' }}</div>
-      </div>
-      <button class="sr-iconbtn" @click.stop="refreshSub(s.id)" aria-label="刷新"><Icon name="refresh" :size="16" /></button>
-      <button class="sr-iconbtn" @click.stop="subMenu = subMenu?.id === s.id ? null : s" aria-label="更多"><Icon name="ellipsis" :size="16" /></button>
-      <button class="sr-iconbtn" @click.stop="go('subs')" aria-label="详情"><Icon name="info" :size="17" /></button>
-    </div>
 
-    <div v-if="subMenu?.id === s.id" class="sr-menu">
-      <div role="button" tabindex="0" v-kb class="sr-menu-item" @click="refreshSub(s.id); subMenu = null" aria-label="sr-menu-item"><Icon name="refresh" :size="16" />更新订阅</div>
-      <div role="button" tabindex="0" v-kb class="sr-menu-item" @click="testSub(s.id); subMenu = null" aria-label="sr-menu-item"><Icon name="gauge" :size="16" />测试延迟</div>
-      <div role="button" tabindex="0" v-kb class="sr-menu-item" @click="copySubUrl(s); subMenu = null" aria-label="sr-menu-item"><Icon name="doc" :size="16" />复制链接</div>
-      <div role="button" tabindex="0" v-kb class="sr-menu-item" @click="removeSub(s.id); subMenu = null" aria-label="sr-menu-item"><Icon name="trash" :size="16" />删除订阅</div>
-    </div>
+  <!-- ===== 灰带工具区（右对齐：测速 / 更新订阅 / 更多） ===== -->
+  <div class="home-tools">
+    <button class="home-tool" :disabled="testing || S.testingAll" @click="testAll" aria-label="测试全部节点延迟"><Icon name="timer" :size="22" /></button>
+    <button class="home-tool" :disabled="testing" @click="refreshAll" aria-label="更新全部订阅"><Icon name="refresh" :size="20" /></button>
+    <button class="home-tool" @click="showMore = true" aria-label="更多操作"><Icon name="ellipsis" :size="22" /></button>
+  </div>
 
-    <div v-if="expanded[s.id]" class="sr-nodelist">
-      <div role="button" tabindex="0" type="button" v-for="n in visibleNodes(s.id)" :key="n.name" class="sr-node" :class="{ active: currentGate === n.name }" @click="pickNode(n.name)" @keydown.enter.prevent="pickNode(n.name)" @keydown.space.prevent="pickNode(n.name)" aria-label="操作">
-        <span class="sr-node-flag">{{ flagOf(n.name) }}</span>
-        <div class="sr-node-main">
-          <div class="sr-node-name">{{ n.name }}</div>
-          <div class="sr-node-proto">{{ protoLine(n) }}</div>
+  <!-- ===== 服务器分组：所有订阅 + 节点在同一个分组列表里 ===== -->
+  <div class="section" v-if="S.subs.length">
+    <div class="srv-header">
+      <span class="srv-title">服务器</span>
+      <button class="cg-iconbtn" @click="showMore = true" aria-label="排序与更多"><Icon name="ellipsis" :size="18" /></button>
+    </div>
+    <div class="group">
+      <template v-for="s in S.subs" :key="s.id">
+        <div class="row sub-head-row" @contextmenu.prevent="subMenu = subMenu?.id === s.id ? null : s">
+          <button class="sub-expand" :class="{ open: expanded[s.id] }" @click="toggleExpand(s.id)" aria-label="展开或折叠订阅节点">
+            <span class="rot"><Icon name="chevron-right" :size="16" /></span>
+          </button>
+          <div role="button" tabindex="0" v-kb class="sub-head-main" @click="toggleExpand(s.id)" aria-label="展开订阅">
+            <div class="sub-head-name">{{ s.name }}</div>
+            <div class="sub-head-time">{{ fmtSubTime(s.updatedAt) }}</div>
+          </div>
+          <button class="row-act" @click.stop="refreshSub(s.id)" aria-label="刷新订阅"><Icon name="refresh" :size="17" /></button>
+          <button class="row-act" @click.stop="subMenu = subMenu?.id === s.id ? null : s" aria-label="订阅详情"><Icon name="info" :size="18" /></button>
         </div>
-        <span v-if="delayOf(n.name)" role="button" tabindex="0" v-kb class="sr-delay" :class="delayCls(n.name)" @click.stop="singleTest(n.name)" aria-label="测试该节点延迟">{{ testingNode === n.name ? '…' : delayOf(n.name) }}</span>
-        <button class="sr-iconbtn" @click.stop="openDetail(n)" aria-label="详情"><Icon name="info" :size="16" /></button>
+
+        <template v-if="expanded[s.id]">
+          <div role="button" tabindex="0" type="button" v-for="n in visibleNodes(s.id)" :key="n.name" class="row node-item" :class="{ active: currentGate === n.name }" @click="pickNode(n.name)" @keydown.enter.prevent="pickNode(n.name)" @keydown.space.prevent="pickNode(n.name)" aria-label="连接节点">
+            <span v-if="currentGate === n.name" class="node-sel"></span>
+            <span class="node-item-flag">{{ flagOf(n.name) }}</span>
+            <div class="node-item-main">
+              <div class="node-item-name">{{ n.name }}</div>
+              <div class="node-item-proto">{{ protoLine(n) }}</div>
+            </div>
+            <span class="node-delay" :class="delayCls(n.name)" role="button" tabindex="0" v-kb @click.stop="singleTest(n.name)" aria-label="测试该节点延迟">{{ testingNode === n.name ? '…' : (delayOf(n.name) || '—') }}</span>
+            <button class="row-act" @click.stop="openDetail(n)" aria-label="节点详情"><Icon name="info" :size="18" /></button>
+          </div>
+          <div v-if="(subNodes[s.id] || []).length > (nodeLimit[s.id] || 40)" class="row load-more"
+            @click="loadMoreNodes(s.id, (subNodes[s.id] || []).length)">
+            显示更多（还有 {{ (subNodes[s.id] || []).length - (nodeLimit[s.id] || 40) }} 个）
+          </div>
+        </template>
+      </template>
+    </div>
+  </div>
+
+  <!-- 订阅右键 / 点 ⓘ / 点 ⋯ 的菜单 -->
+  <div v-if="subMenu" class="sr-sheet-mask" @click="subMenu = null">
+    <div class="sr-sheet" @click.stop>
+      <div class="sr-sheet-title">{{ subMenu.name }}</div>
+      <div class="sr-sheet-rows">
+        <div role="button" tabindex="0" v-kb class="sr-sheet-row" @click="refreshSub(subMenu.id); subMenu = null" aria-label="更新订阅"><span>更新订阅</span></div>
+        <div role="button" tabindex="0" v-kb class="sr-sheet-row" @click="testSub(subMenu.id); subMenu = null" aria-label="测试延迟"><span>测试延迟</span></div>
+        <div role="button" tabindex="0" v-kb class="sr-sheet-row" @click="copySubUrl(subMenu); subMenu = null" aria-label="复制链接"><span>复制链接</span></div>
+        <div role="button" tabindex="0" v-kb class="sr-sheet-row" @click="go('subs'); subMenu = null" aria-label="管理订阅"><span>管理订阅</span></div>
+        <div role="button" tabindex="0" v-kb class="sr-sheet-row" @click="removeSub(subMenu.id); subMenu = null" aria-label="删除订阅"><span style="color:var(--red)">删除订阅</span></div>
       </div>
-      <div v-if="(subNodes[s.id] || []).length > (nodeLimit[s.id] || 40)" class="sr-loadmore"
-        @click="loadMoreNodes(s.id, (subNodes[s.id] || []).length)">
-        显示更多（还有 {{ (subNodes[s.id] || []).length - (nodeLimit[s.id] || 40) }} 个）
+      <div class="sr-sheet-btns">
+        <button class="sr-sheet-btn" @click="subMenu = null" aria-label="取消">取消</button>
       </div>
     </div>
   </div>
@@ -366,9 +416,8 @@ async function toggleConnection() { await toggleConnect() }
     <div class="home-empty-title">还没有订阅或节点</div>
     <div class="home-empty-sub">点击右上角 + 添加订阅链接、节点链接或扫码导入</div>
   </div>
-  <div v-if="S.subs.length" class="sr-hint">点击订阅可展开子节点，点击节点即可切换</div>
 
-  <!-- 排序与更多（对应工具带「•••」按钮） -->
+  <!-- 排序与更多（对应「服务器」右侧 ⋯） -->
   <div v-if="showMore" class="sr-sheet-mask" @click="showMore = false">
     <div class="sr-sheet" @click.stop>
       <div class="sr-sheet-title">排序方式</div>
@@ -379,6 +428,7 @@ async function toggleConnection() { await toggleConnect() }
       </div>
       <div class="sr-sheet-btns">
         <button class="sr-sheet-btn" @click="showMore = false; testAll()" aria-label="全部节点测速">全部节点测速</button>
+        <button class="sr-sheet-btn" @click="showMore = false; reloadHome()" aria-label="刷新">刷新</button>
         <button class="sr-sheet-btn primary" @click="showMore = false" aria-label="关闭">完成</button>
       </div>
     </div>

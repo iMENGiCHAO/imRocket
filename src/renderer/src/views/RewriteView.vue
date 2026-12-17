@@ -2,6 +2,8 @@
 import { ref, onMounted } from 'vue'
 import { toast, back } from '../state'
 import Icon from '../components/Icon.vue'
+import IosSelect from '../components/IosSelect.vue'
+import IosCheck from '../components/IosCheck.vue'
 
 const cfg = ref<any>({ urlRewrites: [], headerRewrites: [], bodyRewrites: [], mapLocals: [] })
 const tab = ref<'url' | 'header' | 'body' | 'local'>('url')
@@ -12,7 +14,17 @@ const hDir = ref<'http-request' | 'http-response'>('http-request'); const hActio
 const bDir = ref<'http-request' | 'http-response'>('http-response'); const bPattern = ref(''); const bSearch = ref(''); const bRepl = ref(''); const bRegex = ref(false)
 const mPattern = ref(''); const mType = ref<'text' | 'base64' | 'tiny-gif' | 'file'>('text'); const mData = ref('')
 
-async function load() { try { cfg.value = await window.api.rewriteGet() } catch (e: any) { toast('读取失败：' + (e.message || e), true) } }
+async function load() {
+  try {
+    const d: any = await window.api.rewriteGet()
+    cfg.value = {
+      urlRewrites: Array.isArray(d?.urlRewrites) ? d.urlRewrites : [],
+      headerRewrites: Array.isArray(d?.headerRewrites) ? d.headerRewrites : [],
+      bodyRewrites: Array.isArray(d?.bodyRewrites) ? d.bodyRewrites : [],
+      mapLocals: Array.isArray(d?.mapLocals) ? d.mapLocals : []
+    }
+  } catch (e: any) { toast('读取失败：' + (e.message || e), true) }
+}
 async function save() {
   try { await window.api.rewriteSet(cfg.value); toast('重写规则已保存') }
   catch (e: any) { toast('保存失败：' + (e.message || e), true) }
@@ -54,7 +66,7 @@ onMounted(load)
     <div class="nav-title">重写</div>
   </div>
 
-  <div class="section" style="margin-top:14px">
+  <div class="section">
     <div class="segmented">
       <button aria-label="操作" :class="{ active: tab === 'url' }" @click="tab = 'url'">URL</button>
       <button aria-label="操作" :class="{ active: tab === 'header' }" @click="tab = 'header'">头部</button>
@@ -68,7 +80,7 @@ onMounted(load)
       <div class="section-header">新增 URL 重写</div>
       <div class="field-box">
         <input class="field" v-model="uPattern" placeholder="URL 正则，如 ^https?://a.com/.*" />
-        <select class="field" v-model="uType"><option value="302">302 重定向</option><option value="307">307 重定向</option><option value="REJECT">REJECT 拒绝</option></select>
+        <IosSelect v-model="uType" label="重定向类型"><option value="302">302 重定向</option><option value="307">307 重定向</option><option value="REJECT">REJECT 拒绝</option></IosSelect>
         <input class="field" v-model="uRepl" placeholder="重定向目标 URL（REJECT 时留空）" />
       </div>
       <button class="btn primary" style="width:100%;margin-top:8px" @click="addUrl" aria-label="添加">添加</button>
@@ -90,8 +102,8 @@ onMounted(load)
     <div class="section">
       <div class="section-header">新增头部重写</div>
       <div class="field-box">
-        <select class="field" v-model="hDir"><option value="http-request">请求头</option><option value="http-response">响应头</option></select>
-        <select class="field" v-model="hAction"><option value="header-add">添加</option><option value="header-replace">替换值</option><option value="header-replace-regex">正则替换</option><option value="header-del">删除</option></select>
+        <IosSelect v-model="hDir" label="头部方向"><option value="http-request">请求头</option><option value="http-response">响应头</option></IosSelect>
+        <IosSelect v-model="hAction" label="头部动作"><option value="header-add">添加</option><option value="header-replace">替换值</option><option value="header-replace-regex">正则替换</option><option value="header-del">删除</option></IosSelect>
         <input class="field" v-model="hName" placeholder="头部名，如 User-Agent" />
         <input class="field" v-model="hValue" placeholder="值 / 正则替换表达式" />
         <input class="field" v-model="hPattern" placeholder="URL 匹配表达式（留空=全部）" />
@@ -115,11 +127,11 @@ onMounted(load)
     <div class="section">
       <div class="section-header">新增正文重写</div>
       <div class="field-box">
-        <select class="field" v-model="bDir"><option value="http-request">请求体</option><option value="http-response">响应体</option></select>
+        <IosSelect v-model="bDir" label="正文方向"><option value="http-request">请求体</option><option value="http-response">响应体</option></IosSelect>
         <input class="field" v-model="bPattern" placeholder="URL 匹配表达式（留空=全部）" />
         <input class="field" v-model="bSearch" placeholder="要替换的内容" />
         <input class="field" v-model="bRepl" placeholder="替换为" />
-        <label style="display:flex;gap:8px;padding:8px 0"><input type="checkbox" v-model="bRegex" /> 正则模式</label>
+        <div class="ios-check-row"><IosCheck v-model="bRegex" label="正则模式" /><span>正则模式</span></div>
       </div>
       <button class="btn primary" style="width:100%;margin-top:8px" @click="addBody" aria-label="添加">添加</button>
     </div>
@@ -141,7 +153,7 @@ onMounted(load)
       <div class="section-header">新增本地映射</div>
       <div class="field-box">
         <input class="field" v-model="mPattern" placeholder="URL 匹配表达式" />
-        <select class="field" v-model="mType"><option value="text">text 文本</option><option value="base64">base64</option><option value="tiny-gif">tiny-gif 1px GIF</option><option value="file">file 文件内容</option></select>
+        <IosSelect v-model="mType" label="本地映射类型"><option value="text">text 文本</option><option value="base64">base64</option><option value="tiny-gif">tiny-gif 1px GIF</option><option value="file">file 文件内容</option></IosSelect>
         <textarea class="field" v-model="mData" rows="3" placeholder="返回的数据"></textarea>
       </div>
       <button class="btn primary" style="width:100%;margin-top:8px" @click="addLocal" aria-label="添加">添加</button>

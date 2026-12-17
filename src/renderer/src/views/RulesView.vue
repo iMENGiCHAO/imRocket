@@ -2,6 +2,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { S, loadRules, toast, go, switchTab, back } from '../state'
 import Icon from '../components/Icon.vue'
+import IosSelect from '../components/IosSelect.vue'
 
 const tab = ref<'custom' | 'all' | 'providers'>('custom')
 const newRule = ref('')
@@ -185,10 +186,99 @@ function hours(n: number): string {
   return Math.round(s / 3600) + ' 小时'
 }
 
+// ---- 替换策略（手册 §替换策略）----
+const replacements = ref<{ id?: string; from: string; to: string }[]>([])
+const repOpen = ref(false)
+const repFrom = ref('PROXY')
+const repTo = ref('')
+const repBusy = ref(false)
+// 当前配置里可选的策略：内置策略 + 代理分组 + 节点（来自内核 /proxies）
+const policyChoices = computed<string[]>(() => {
+  const names = new Set<string>(['PROXY', 'AUTO', 'DIRECT', 'REJECT', 'REJECT-DROP'])
+  const px = S.proxies?.proxies || {}
+  for (const [k, v] of Object.entries<any>(px)) {
+    if (k === 'GLOBAL') continue
+    const t = String(v?.type || '')
+    if (['Direct', 'Reject', 'RejectDrop', 'Compatible', 'Pass'].includes(t)) continue
+    names.add(k)
+  }
+  const gs = Array.isArray(S.settings?.groups) ? S.settings.groups : []
+  for (const g of gs) if (g?.name) names.add(g.name)
+  return [...names]
+})
+
+async function loadReplacements() {
+  try {
+    const st: any = await window.api.getSettings()
+    replacements.value = Array.isArray(st?.policyReplacements) ? st.policyReplacements : []
+  } catch { /* 保留当前列表 */ }
+}
+
+async function saveReplacements(next: { id?: string; from: string; to: string }[], msg = '替换策略已保存并生效') {
+  repBusy.value = true
+  try {
+    await window.api.setSettings({ policyReplacements: next })
+    await window.api.applySettings()
+    replacements.value = next
+    await loadRules()
+    toast(msg)
+  } catch (e: any) {
+    toast('保存失败：' + errText(e), true)
+  } finally { repBusy.value = false }
+}
+
+async function addReplacement() {
+  const f = String(repFrom.value || '').trim()
+  const t = String(repTo.value || '').trim()
+  if (!f || !t) { toast('查找策略和替换策略都要选', true); return }
+  if (f === t) { toast('查找策略与替换策略不能相同', true); return }
+  if (replacements.value.some((x) => x.from === f && x.to === t)) { toast('这条替换已存在', true); return }
+  await saveReplacements([...replacements.value, { id: 'pr' + Date.now(), from: f, to: t }])
+}
+
+async function removeReplacement(i: number) {
+  await saveReplacements(replacements.value.filter((_, idx) => idx !== i), '已删除替换策略')
+}
+
+// ---- 规则集预览（手册 §预览规则集）----
+const previewOpen = ref(false)
+const previewBusy = ref('')
+const previewData = ref<any>(null)
+async function previewProvider(name: string) {
+  previewBusy.value = name
+  try {
+    const r = await window.api.previewRuleProvider(name)
+    previewData.value = r
+    previewOpen.value = true
+  } catch (e: any) { toast('预览失败：' + errText(e), true) }
+  previewBusy.value = ''
+}
+
+// 规则命中策略可选：内置策略 + 策略组 / 节点
+const extraTargets = computed<string[]>(() => {
+  // 内核内置项（AUTO/COMPATIBLE/PASS/PASS-RULE 等）不属于分组或节点，不放进动态候选
+  const builtin = new Set([...RULE_TARGETS.map((t) => t.v), 'AUTO', 'COMPATIBLE', 'PASS', 'PASS-RULE', 'GLOBAL'])
+  const px = S.proxies?.proxies || {}
+  const out: string[] = []
+  const seen = new Set<string>(builtin)
+  for (const [k, v] of Object.entries<any>(px)) {
+    if (seen.has(k)) continue
+    const t = String(v?.type || '')
+    if (['Direct', 'Reject', 'RejectDrop', 'Compatible', 'Pass'].includes(t)) continue
+    seen.add(k); out.push(k)
+  }
+  const gs = Array.isArray(S.settings?.groups) ? S.settings.groups : []
+  for (const g of gs) {
+    if (g?.name && !seen.has(g.name)) { seen.add(g.name); out.push(g.name) }
+  }
+  return out
+})
+
 onMounted(async () => {
   custom.value = await window.api.getCustomRules()
   await loadRules()
   await loadProviders()
+  await loadReplacements()
 })
 </script>
 
@@ -198,7 +288,7 @@ onMounted(async () => {
     <div class="nav-title">分流规则</div>
   </div>
 
-  <div class="section" style="margin-top:14px">
+  <div class="section">
     <div class="segmented">
       <button :class="{ active: tab === 'custom' }" @click="tab = 'custom'" aria-label="自定义规则">自定义 ({{ custom.length }})</button>
       <button :class="{ active: tab === 'all' }" @click="tab = 'all'; loadRules()" aria-label="全部规则">全部 ({{ allRules.length }})</button>
@@ -210,19 +300,22 @@ onMounted(async () => {
     <div class="section">
       <div class="section-header">新增规则</div>
       <div class="field-box">
-        <div style="display:flex;gap:8px;padding:8px 0">
-          <select class="field" v-model="ruleType" aria-label="规则类型" style="flex:1.2">
+        <div class="form-row">
+          <IosSelect v-model="ruleType" label="规则类型" class="grow-12">
             <option v-for="t in RULE_TYPES" :key="t.v" :value="t.v">{{ t.label }}</option>
-          </select>
-          <select class="field" v-model="ruleTarget" aria-label="命中策略" style="flex:1">
+          </IosSelect>
+          <IosSelect v-model="ruleTarget" label="命中策略" class="grow-1">
             <option v-for="p in RULE_TARGETS" :key="p.v" :value="p.v">{{ p.label }}</option>
-          </select>
+            <optgroup v-if="extraTargets.length" label="策略组 / 订阅节点">
+              <option v-for="n in extraTargets" :key="n" :value="n">{{ n }}</option>
+            </optgroup>
+          </IosSelect>
         </div>
         <input class="field" v-model="rulePayload" :placeholder="ruleMeta.ph" :disabled="ruleType === 'MATCH'" aria-label="规则内容" />
-        <input class="field" v-model="newRule" placeholder="或直接手写整条：DOMAIN-SUFFIX,example.com,PROXY" aria-label="规则输入" style="margin-top:8px" />
+        <input class="field" v-model="newRule" placeholder="或手写整条，如 MATCH,PROXY" aria-label="规则输入" style="margin-top:8px" />
       </div>
       <div class="section-footer">{{ ruleMeta.hint }}<br />预览：<code>{{ rulePreview }}</code></div>
-      <div class="section-footer">支持 DOMAIN / DOMAIN-SUFFIX / DOMAIN-KEYWORD / DOMAIN-WILDCARD / DOMAIN-REGEX / GEOSITE / GEOIP / IP-CIDR / IP-ASN / DST-PORT / SRC-PORT / AND / OR / NOT / PROCESS-NAME / IN-TYPE / MATCH；USER-AGENT / URL-REGEX / REJECT-IMG 等由 MITM 层等效生效，不会写进内核配置。写在所有规则之前优先生效。</div>
+      <details class="rule-help"><summary>支持 20 余种规则类型（点开查看）</summary><p>DOMAIN / DOMAIN-SUFFIX / DOMAIN-KEYWORD / DOMAIN-WILDCARD / DOMAIN-REGEX / GEOSITE / GEOIP / IP-CIDR / IP-ASN / DST-PORT / SRC-PORT / AND / OR / NOT / PROCESS-NAME / IN-TYPE / MATCH；USER-AGENT / URL-REGEX / REJECT-IMG 等由 MITM 层等效生效，不会写进内核配置。写在所有规则之前优先生效。</p></details>
       <button class="btn primary" style="width:100%;margin-top:10px" :disabled="busy" @click="addRule" aria-label="添加规则">添加规则</button>
     </div>
 
@@ -242,13 +335,51 @@ onMounted(async () => {
 
   <template v-else-if="tab === 'all'">
     <div class="section">
+      <div class="section-header">替换策略</div>
+      <div class="group">
+        <div role="button" tabindex="0" v-kb class="row clickable" @click="repOpen = !repOpen" aria-label="展开替换策略">
+          <div class="icon blue"><Icon name="swap" :size="18" /></div>
+          <div class="row-main">
+            <div class="row-title">查找与替换策略</div>
+            <div class="row-sub">把规则里的命中策略批量改成另一个策略组，立即生效{{ replacements.length ? ' · 已设 ' + replacements.length + ' 条' : '' }}</div>
+          </div>
+          <span class="chev"><Icon name="chevron-right" :size="18" /></span>
+        </div>
+      </div>
+      <template v-if="repOpen">
+        <div class="group" style="margin-top:12px">
+          <div class="row no-icon">
+            <div class="row-main"><div class="row-title">查找策略</div></div>
+            <IosSelect v-model="repFrom" label="查找策略" inline>
+              <option v-for="n in policyChoices" :key="n" :value="n">{{ n }}</option>
+            </IosSelect>
+          </div>
+          <div class="row no-icon">
+            <div class="row-main"><div class="row-title">替换为</div></div>
+            <IosSelect v-model="repTo" label="替换为" inline>
+              <option value="" disabled>选择策略</option>
+              <option v-for="n in policyChoices" :key="n" :value="n">{{ n }}</option>
+            </IosSelect>
+          </div>
+        </div>
+        <button class="btn primary" style="width:100%;margin-top:10px" :disabled="repBusy" @click="addReplacement" aria-label="添加替换策略">添加替换</button>
+        <div v-if="replacements.length" class="group" style="margin-top:12px">
+          <div v-for="(rp, i) in replacements" :key="rp.id || i" class="row">
+            <div class="row-main"><div class="rule-line">{{ rp.from }} → {{ rp.to }}</div></div>
+            <button class="btn btn-sm danger" :disabled="repBusy" @click="removeReplacement(i)" aria-label="删除替换策略">删除</button>
+          </div>
+        </div>
+        <div class="section-footer">按顺序应用；替换目标必须是当前配置里存在的策略，否则该条自动跳过，避免内核启动失败。</div>
+      </template>
+    </div>
+    <div class="section">
       <div class="section-header">当前生效规则（来自内核）</div>
       <div class="group">
         <div v-if="!allRules.length" class="empty">无规则数据</div>
         <div v-for="(r, i) in allRules" :key="i" class="row">
           <div class="row-main">
             <div class="rule-line"><span class="rule-tag">{{ r.type }}</span>{{ r.payload }}</div>
-            <div class="row-sub">→ {{ r.proxy }}  {{ r.size ? '· ' + r.size + ' 条' : '' }}</div>
+            <div class="row-sub">→ {{ r.proxy }}  {{ r.size > 0 ? '· ' + r.size + ' 条' : '' }}</div>
           </div>
         </div>
       </div>
@@ -261,19 +392,19 @@ onMounted(async () => {
       <div class="field-box">
         <input class="field" v-model="rpName" placeholder="名称（如 my-rules）" aria-label="规则集名称" />
         <input class="field" v-model="rpUrl" placeholder="https://example.com/rules.yaml" aria-label="规则集地址" />
-        <div style="display:flex;gap:8px;padding:8px 0">
-          <select class="field" v-model="rpBehavior" aria-label="规则类型">
+        <div class="form-row">
+          <IosSelect v-model="rpBehavior" label="规则类型" class="grow-15">
             <option value="classical">classical（含类型前缀）</option>
             <option value="domain">domain（纯域名）</option>
             <option value="ipcidr">ipcidr（纯 IP 段）</option>
-          </select>
-          <select class="field" v-model="rpTarget" aria-label="命中策略">
-            <option value="PROXY">命中走 PROXY</option>
-            <option value="DIRECT">命中走 DIRECT</option>
-            <option value="REJECT">命中拦截 REJECT</option>
-          </select>
-          <input class="field" v-model.number="rpInterval" type="number" placeholder="更新间隔(秒)" aria-label="更新间隔" />
+          </IosSelect>
+          <input class="field grow-1" v-model.number="rpInterval" type="number" placeholder="更新间隔(秒)" aria-label="更新间隔" />
         </div>
+        <IosSelect v-model="rpTarget" label="命中策略" class="block-select">
+          <option value="PROXY">命中走 PROXY</option>
+          <option value="DIRECT">命中走 DIRECT</option>
+          <option value="REJECT">命中拦截 REJECT</option>
+        </IosSelect>
       </div>
       <div class="section-footer">规则集由内核按间隔自动拉取，格式为 Clash 的 payload 列表；添加后立即热重载生效。</div>
       <button class="btn primary" style="width:100%;margin-top:10px" :disabled="rpBusy" @click="addProvider" aria-label="添加规则集">添加规则集</button>
@@ -289,10 +420,26 @@ onMounted(async () => {
             <div class="row-sub" style="word-break:break-all">{{ p.url }}</div>
             <div class="row-sub">{{ p.behavior }} · 命中走 {{ p.target || 'PROXY' }} · 每 {{ hours(p.interval) }}更新</div>
           </div>
+          <button class="btn btn-sm" :disabled="previewBusy === p.name" @click="previewProvider(p.name)" aria-label="预览规则集">{{ previewBusy === p.name ? '…' : '预览' }}</button>
           <button class="btn btn-sm" @click="updateProvider(p.name)" aria-label="更新规则集">更新</button>
           <button class="btn btn-sm danger" @click="removeProvider(p.name)" aria-label="删除规则集">删除</button>
         </div>
       </div>
     </div>
   </template>
+
+  <div v-if="previewOpen" class="sr-sheet-mask" @click="previewOpen = false">
+    <div class="sr-sheet" @click.stop>
+      <div class="sr-sheet-title">{{ previewData?.name }} · {{ previewData?.total }} 条</div>
+      <div class="row-sub" style="text-align:center;margin-bottom:6px">{{ previewData?.behavior }} · 来源：{{ previewData?.source === 'cache' ? '本地缓存' : '在线拉取' }}</div>
+      <div class="sr-sheet-rows">
+        <div v-if="!previewData?.entries?.length" class="empty">规则集内容为空</div>
+        <div v-for="(e, i) in (previewData?.entries || [])" :key="i" class="rule-line" style="padding:7px 4px;word-break:break-all">{{ e }}</div>
+        <div v-if="previewData?.total > (previewData?.entries?.length || 0)" class="section-footer">仅显示前 {{ previewData.entries.length }} 条</div>
+      </div>
+      <div class="sr-sheet-btns">
+        <button class="sr-sheet-btn primary" @click="previewOpen = false" aria-label="关闭预览">关闭</button>
+      </div>
+    </div>
+  </div>
 </template>

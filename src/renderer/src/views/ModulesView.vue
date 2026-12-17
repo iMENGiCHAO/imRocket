@@ -2,6 +2,7 @@
 import { ref, onMounted } from 'vue'
 import { toast, back } from '../state'
 import Icon from '../components/Icon.vue'
+import IosCheck from '../components/IosCheck.vue'
 
 const list = ref<any[]>([])
 const editing = ref<any | null>(null)
@@ -103,13 +104,13 @@ onMounted(load)
   <div class="navbar">
     <div role="button" tabindex="0" v-kb class="nav-left" @click="back()" aria-label="nav-left"><span class="chevron-back"><Icon name="chevron-left" :size="20" /></span>返回</div>
     <div class="nav-title">模块</div>
-    <div style="display:flex;gap:10px">
-      <div role="button" tabindex="0" v-kb class="nav-right" @click="toggleEditMode" :aria-label="editMode ? '完成编辑' : '编辑模式'">{{ editMode ? '完成' : '编辑' }}</div>
-      <div role="button" tabindex="0" v-kb class="nav-right" @click="addNew" aria-label="nav-right">新增</div>
+    <div class="nav-right" style="gap:14px">
+      <span role="button" tabindex="0" v-kb @click="toggleEditMode" :aria-label="editMode ? '完成编辑' : '编辑模式'" style="cursor:pointer">{{ editMode ? '完成' : '编辑' }}</span>
+      <span role="button" tabindex="0" v-kb @click="addNew" aria-label="新增模块" style="cursor:pointer">新增</span>
     </div>
   </div>
 
-  <div v-if="editMode" class="section" style="margin-top:14px">
+  <div v-if="editMode" class="section">
     <div class="group" style="display:flex;gap:8px;padding:10px;flex-wrap:wrap">
       <button class="btn btn-sm" @click="selectAll" aria-label="全选或取消全选">{{ selected.length === list.length && list.length ? '取消全选' : '全选' }}</button>
       <button class="btn btn-sm" @click="batchSet(true)" aria-label="批量启用">启用所选 ({{ selected.length }})</button>
@@ -118,12 +119,12 @@ onMounted(load)
     </div>
   </div>
 
-  <div class="section" style="margin-top:14px">
+  <div class="section">
     <div class="section-header">模块 ({{ list.length }})</div>
     <div class="group">
       <div v-if="!list.length" class="empty">还没有模块。模块是含 [MITM]/[Rule]/[Rewrite]/[Script]/[Host] 等字段的配置文件，优先级高于配置。</div>
       <div v-for="(m, idx) in list" :key="m.id" class="row">
-        <input v-if="editMode" type="checkbox" :checked="isSel(m)" @change="toggleSel(m)" aria-label="选择模块" style="margin-right:6px" />
+        <IosCheck v-if="editMode" :model-value="isSel(m)" label="选择模块" @update:model-value="toggleSel(m)" />
         <div class="row-main">
           <div class="row-title">{{ m.name }}</div>
           <div class="row-sub">{{ m.desc || m.url || '本地模块' }}</div>
@@ -149,7 +150,7 @@ onMounted(load)
       </div>
       <textarea class="field" v-model="content" rows="12" placeholder="#!name=模块名&#10;[MITM]&#10;hostname = %APPEND% example.com" aria-label="模块内容"></textarea>
     </div>
-    <div v-if="parsed && parsed.arguments && Object.keys(parsed.arguments).length" class="section" style="margin-top:10px">
+    <div v-if="parsed && parsed.arguments && Object.keys(parsed.arguments).length" class="section">
       <div class="section-header">模块参数</div>
       <div class="field-box">
         <div v-for="(dv, k) in parsed.arguments" :key="k" style="display:flex;align-items:center;gap:8px">
@@ -157,7 +158,7 @@ onMounted(load)
           <input class="field" :value="(editing.args && editing.args[k] !== undefined) ? editing.args[k] : dv"
             @input="(e:any) => { editing.args = { ...(editing.args || {}), [k]: e.target.value } }" :placeholder="String(dv)" :aria-label="'参数 ' + k" />
         </div>
-        <div style="font-size:11px;color:#8e8e93">内容中的三花括号参数占位符会替换为这里的值；未填写时对应行视为未启用。</div>
+        <div class="sr-hint">内容中的三花括号参数占位符会替换为这里的值；未填写时对应行视为未启用。</div>
         <button class="btn btn-sm" @click="parseNow" aria-label="应用参数">应用参数并重新解析</button>
       </div>
     </div>
@@ -171,10 +172,10 @@ onMounted(load)
 
   <div v-if="merged" class="section">
     <div class="section-header">合并结果</div>
-    <div v-if="merged.mitmEnable && !merged.mitmEnabled" style="margin:0 0 8px;padding:10px 12px;border-radius:10px;background:#fff4d6;color:#8a5a00;font-size:13px" role="alert">
+    <div v-if="merged.mitmEnable && !merged.mitmEnabled" class="sr-alert warn" role="alert">
       ⚠️ MITM 解密：模块要求开启 / 当前未开启（需要到首页开启 HTTPS 解密，模块内重写/脚本才会生效）
     </div>
-    <div v-else-if="merged.mitmEnable && merged.mitmEnabled" style="margin:0 0 8px;padding:8px 12px;border-radius:10px;background:#e7f6ea;color:#1c6b2d;font-size:13px">
+    <div v-else-if="merged.mitmEnable && merged.mitmEnabled" class="sr-alert ok">
       MITM 解密：模块要求开启 / 当前已开启
     </div>
     <div class="group">

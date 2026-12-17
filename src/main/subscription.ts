@@ -224,19 +224,84 @@ export const LAN_DIRECT_RULES = [
   'GEOIP,LAN,DIRECT,no-resolve'
 ]
 
+/** 规则按「顶层逗号」拆 token：AND/OR/NOT 的逻辑括号内可以含逗号（如 AND,((DOMAIN,a.com),(DST-PORT,443)),PROXY） */
+export function splitRuleTokens(line: string): string[] {
+  const out: string[] = []
+  let cur = ''
+  let depth = 0
+  for (const ch of String(line || '')) {
+    if (ch === '(') depth++
+    else if (ch === ')') depth = Math.max(0, depth - 1)
+    if (ch === ',' && depth === 0) { out.push(cur); cur = '' } else cur += ch
+  }
+  out.push(cur)
+  return out
+}
+
+/** 单条规则替换命中策略（手册 §替换策略）：末位策略精确等于 from 才替换；保留 no-resolve 与原始空白风格 */
+export function replaceRulePolicy(line: string, from: string, to: string): string {
+  const f = String(from || '').trim()
+  const t = String(to || '').trim()
+  const src = String(line || '')
+  if (!f || !t || f === t) return src
+  const toks = splitRuleTokens(src)
+  if (toks.length < 2) return src
+  const type = toks[0].trim().toUpperCase()
+  let idx: number
+  if (type === 'MATCH') {
+    if (toks.length < 2) return src
+    idx = 1
+  } else {
+    let last = toks.length - 1
+    if (toks[last].trim().toLowerCase() === 'no-resolve') last--
+    // 合法非 MATCH 规则至少 3 段：类型,内容,策略（如 GEOIP,CN,DIRECT）；不足视为非法行原样返回
+    if (last < 2) return src
+    idx = last
+  }
+  if (idx <= 0 || idx >= toks.length) return src
+  if (toks[idx].trim() !== f) return src
+  const raw = toks[idx]
+  const lead = raw.match(/^\s*/)?.[0] || ''
+  const trail = raw.match(/\s*$/)?.[0] || ''
+  toks[idx] = lead + t + trail
+  return toks.join(',')
+}
+
+/** 批量替换策略：按顺序应用；传入 validPolicies 时，to 不在其中则跳过该条（防改成不存在的策略导致 mihomo 起不来） */
+export function applyPolicyReplacements(rules: string[], reps: any, validPolicies?: Set<string> | string[]): string[] {
+  if (!Array.isArray(rules)) return rules
+  if (!Array.isArray(reps) || !reps.length) return rules
+  const valid: Set<string> | null = validPolicies
+    ? (validPolicies instanceof Set ? validPolicies : new Set(validPolicies))
+    : null
+  let out = [...rules]
+  for (const rep of reps) {
+    const f = String(rep?.from || '').trim()
+    const t = String(rep?.to || '').trim()
+    if (!f || !t || f === t) continue
+    if (valid && !valid.has(t)) continue
+    out = out.map((r) => replaceRulePolicy(r, f, t))
+  }
+  return out
+}
+
 export function buildConfig(allProxies: any[], subRules: string[], settings: any, importedGroups: any[] = []): string {
   const seen = new Map<string, number>()
   const autoRename = settings.autoRename !== false
   const validProxies = allProxies.filter(isValidProxy)
+  /** 每条订阅最终落进 config 的节点名（含去重改名），供代理分组「订阅」开关筛范围 */
+  const subNames: Record<string, string[]> = {}
   const proxies = validProxies.map(normalizeCipher).map((p) => {
+    const sid = p.__subId
+    let out = p
     const n = seen.get(p.name)
     if (n !== undefined) {
       seen.set(p.name, n + 1)
-      if (!autoRename) return p
-      return { ...p, name: p.name + '-' + (n + 1) }
-    }
-    seen.set(p.name, 0)
-    return p
+      if (autoRename) out = { ...p, name: p.name + '-' + (n + 1) }
+    } else seen.set(p.name, 0)
+    if (sid) (subNames[sid] || (subNames[sid] = [])).push(out.name)
+    delete out.__subId
+    return out
   })
   const dnsIn = settings.dns || {}
   // Hosts 自定义解析（[Host] 语法）
@@ -365,7 +430,7 @@ export function buildConfig(allProxies: any[], subRules: string[], settings: any
   // GEOIP,CN,DIRECT 统一放到链尾（这里先剔除，末尾只追加一次，避免出现两条一样的规则）
   const custom = Array.from(new Set([...stunRules, ...modPart, ...LAN_DIRECT_RULES, ...DIRECT_SERVICE_RULES, ...restPart.filter((r) => r !== 'GEOIP,CN,DIRECT')]))
   if (!names.length) {
-    cfg.rules = [...custom, 'MATCH,DIRECT']
+    cfg.rules = applyPolicyReplacements([...custom, 'MATCH,DIRECT'], (settings as any).policyReplacements, ['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'COMPATIBLE'])
     return yaml.dump(cfg, { lineWidth: -1 })
   }
 
@@ -373,15 +438,31 @@ export function buildConfig(allProxies: any[], subRules: string[], settings: any
   const userGroups = Array.isArray(settings.groups) ? settings.groups : []
   const builtinNames = new Set(['PROXY', 'AUTO'])
   const customGroups: any[] = []
+  const testInterval = Number(settings.delayTestInterval) > 0 ? Math.round(Number(settings.delayTestInterval)) : 300
+  const testTolerance = Number.isFinite(Number(settings.delayTestTolerance)) ? Number(settings.delayTestTolerance) : 50
   for (const g of userGroups) {
     if (!g || !g.name || builtinNames.has(g.name)) continue
-    let members = Array.isArray(g.members) && g.members.length ? g.members.filter((m: string) => nameSet.has(m)) : names
+    // 手册 §913 代理分组「订阅」开关：先把范围限定到所选订阅的节点
+    let scope: string[] = names
+    if (g.subId && subNames[g.subId] && subNames[g.subId].length) {
+      const inSub = subNames[g.subId].filter((n) => nameSet.has(n))
+      if (inSub.length) scope = inSub
+    }
+    let members = Array.isArray(g.members) && g.members.length ? g.members.filter((m: string) => nameSet.has(m)) : scope
+    // 手册 §913 分组参数 policy-regex-filter：按正则筛节点名（非法正则忽略，不打断配置生成）
+    if (typeof g.regex === 'string' && g.regex.trim()) {
+      try {
+        const re = new RegExp(g.regex.trim())
+        members = members.filter((m: string) => re.test(m))
+      } catch { /* 非法正则忽略 */ }
+    }
+    if (!members.length) members = (Array.isArray(g.regex) || g.subId) && scope.length ? scope : names
     if (!members.length) members = names
     const gg: any = { name: g.name, type: g.type || 'select', proxies: members }
     if (g.type === 'url-test' || g.type === 'fallback' || g.type === 'load-balance') {
       gg.url = g.url || testUrl
-      gg.interval = g.interval || 300
-      gg.tolerance = g.tolerance || 50
+      gg.interval = g.interval || testInterval
+      gg.tolerance = typeof g.tolerance === 'number' ? g.tolerance : testTolerance
       gg.lazy = g.lazy !== false
     }
     customGroups.push(gg)
@@ -405,7 +486,7 @@ export function buildConfig(allProxies: any[], subRules: string[], settings: any
     : { name: 'PROXY', type: 'select', proxies: ['AUTO', ...proxyGroupNames, ...names] }
   cfg['proxy-groups'] = [
     proxyGroup,
-    ...(simpleMode ? [] : [{ name: 'AUTO', type: settings.enableFallback ? 'fallback' : 'url-test', proxies: names, url: testUrl, interval: 300, tolerance: 50, lazy: false }]),
+    ...(simpleMode ? [] : [{ name: 'AUTO', type: settings.enableFallback ? 'fallback' : 'url-test', proxies: names, url: testUrl, interval: testInterval, tolerance: testTolerance, lazy: false }]),
     ...customGroups,
     ...extraGroups
   ]
@@ -428,6 +509,8 @@ export function buildConfig(allProxies: any[], subRules: string[], settings: any
   // 模块规则必须排在 LAN 直连之前（Shadowrocket 契约：模块规则优先级最高，测试 P0-3① 锁定 rules[0]）。
   const subNative = splitRulesForMihomo(subRules || []).native.filter(ruleOk)
   cfg.rules = [...custom, ...subNative, 'GEOIP,CN,DIRECT', sceneMatch || explicitMatch || 'MATCH,PROXY']
+  // 替换策略（手册 §替换策略）：只在目标策略确实存在于当前配置时替换；保留上面字面量组装，便于 MATCH 兜底门禁校验
+  cfg.rules = applyPolicyReplacements(cfg.rules, (settings as any).policyReplacements, new Set([...allowedPolicies, ...names]))
   return yaml.dump(cfg, { lineWidth: -1 })
 }
 
@@ -511,7 +594,8 @@ export function rebuildAll(subs: any[], settings: any): { config: string; proxyC
     if (!s.content) continue;
     try {
       const parsed = parseSubscriptionText(s.content);
-      allProxies = allProxies.concat(applySubFilter(parsed.proxies, s.filter));
+      // 打上来源订阅 id（buildConfig 用完即删，不会写进 config.yaml）
+      allProxies = allProxies.concat(applySubFilter(parsed.proxies, s.filter).map((p: any) => ({ ...p, __subId: s.id })));
       allRules.push(...parsed.rules);
       allGroups.push(...parsed.groups || []);
     } catch {

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, onBeforeUnmount, watch, computed } from 'vue'
-import { S, loadSettings, loadCore, loadProxies, loadSubs, switchTab, go, toast } from './state'
+import { S, loadSettings, loadCore, loadProxies, loadSubs, switchTab, go, toast, testAll } from './state'
 import Icon from './components/Icon.vue'
 import HomeView from './views/HomeView.vue'
 import NodesView from './views/NodesView.vue'
@@ -14,6 +14,7 @@ import GroupsView from './views/GroupsView.vue'
 import ConfigView from './views/ConfigView.vue'
 import DataView from './views/DataView.vue'
 import RouteView from './views/RouteView.vue'
+import ScenesView from './views/ScenesView.vue'
 import MitmView from './views/MitmView.vue'
 import RewriteView from './views/RewriteView.vue'
 import HostsView from './views/HostsView.vue'
@@ -23,14 +24,14 @@ import ModulesView from './views/ModulesView.vue'
 const tabs = [
   { id: 'home', label: '首页', icon: 'home' },
   { id: 'config', label: '配置', icon: 'folder' },
-  { id: 'data', label: '数据', icon: 'chart' },
+  { id: 'data', label: '数据', icon: 'activity' },
   { id: 'settings', label: '设置', icon: 'gear' }
 ]
 
 // 二级页高亮所属 Tab（按页面归属固定，不随跳转来源变化）
 const rootOf: Record<string, string> = {
   nodes: 'home', subs: 'settings', rules: 'config', conns: 'data', logs: 'data',
-  dns: 'config', groups: 'config', route: 'home', mitm: 'data', rewrite: 'data', hosts: 'data', scripts: 'data', modules: 'data'
+  dns: 'config', groups: 'config', route: 'home', scenes: 'home', mitm: 'data', rewrite: 'data', hosts: 'data', scripts: 'data', modules: 'data'
 }
 
 // 主题：固定跟随系统（用户要求浅深自动适配，不提供手动切换与自定义配色）
@@ -94,17 +95,48 @@ onMounted(async () => {
     scheduleFlush()
   }))
   offs.push(window.api.onMode((m) => { S.settings.mode = m }))
+  // 场景（手册 §376）：网络变化触发场景切换时提示当前场景
+  offs.push(window.api.onNetScene((d: any) => { if (d && d.name) toast('已自动切换场景：' + d.name) }))
   offs.push(window.api.onNavigate((p: string) => { switchTab(p) }))
   offs.push(window.api.onSysProxy((on) => { S.settings.sysProxyOn = on }))
-  // URL Scheme（shadowrocket://）唤起：节点链接 → 走 addSub 入库；订阅链接 → 同样走 addSub(url)
+  // URL Scheme（shadowrocket:// / sub://）唤起：节点/订阅导入、连通性测试由渲染层执行，
+  // 完成后 schemeDone 回执主进程（主进程据此决定 autoclose 与 X-callback-url 回调）
   offs.push(window.api.onSchemeUrl(async (d: any) => {
+    const reqId = d && typeof d.reqId === 'number' ? d.reqId : null
+    const done = async (ok: boolean, message: string): Promise<void> => {
+      if (reqId == null) return
+      try { await window.api.schemeDone({ reqId, ok, message }) } catch { /* 主进程已超时，忽略 */ }
+    }
     try {
-      if (!d || !d.value) return
+      if (!d) return
+      if (d.kind === 'connectivity-test') {
+        switchTab('nodes')
+        await testAll()
+        await done(true, '连通性测试完成')
+        return
+      }
+      if (!d.value) return
       const r = await window.api.addSub(d.kind === 'sub' ? { name: 'URL Scheme 订阅', url: d.value } : { name: 'URL Scheme 节点', content: d.value })
       toast('已通过链接导入，共 ' + (r?.proxyCount || 0) + ' 个节点')
       await loadSubs()
       await loadProxies()
-    } catch (e: any) { toast('链接导入失败：' + (e.message || e), true) }
+      await done(true, '已导入 ' + (r?.proxyCount || 0) + ' 个节点')
+    } catch (e: any) {
+      toast('链接导入失败：' + (e.message || e), true)
+      await done(false, String((e && e.message) || e))
+    }
+  }))
+  // 主进程执行完 scheme 动作（连接/断开/路由/选节点/更新订阅/安装配置或模块等）后的结果：失败弹原因，成功同步界面状态
+  offs.push(window.api.onSchemeResult(async (d: any) => {
+    if (!d) return
+    if (!d.ok) toast(d.message || '链接动作执行失败', true)
+    else if (d.message) toast(d.message)
+    try {
+      await loadSettings()
+      await loadCore()
+      if (S.core?.running) await loadProxies()
+      if (d.kind === 'node' || d.kind === 'sub' || d.kind === 'update-subs') await loadSubs()
+    } catch { /* 同步状态失败不影响动作结果 */ }
   }))
   try { const t = await window.api.traffic(); S.traffic = t } catch {}
   poll = setInterval(async () => {
@@ -137,6 +169,7 @@ onBeforeUnmount(() => { offs.forEach((f) => f()); if (poll) clearInterval(poll) 
         <LogsView v-else-if="S.page === 'logs'" />
         <GroupsView v-else-if="S.page === 'groups'" />
         <RouteView v-else-if="S.page === 'route'" />
+        <ScenesView v-else-if="S.page === 'scenes'" />
         <MitmView v-else-if="S.page === 'mitm'" />
         <RewriteView v-else-if="S.page === 'rewrite'" />
         <HostsView v-else-if="S.page === 'hosts'" />

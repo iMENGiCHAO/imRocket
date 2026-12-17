@@ -12,7 +12,7 @@ echo "[scan] 检查 $(echo "$FILES" | wc -l | tr -d ' ') 个待提交文本文�
 
 # 1) 真实节点凭据：协议://<base64或uuid>@host:port#name
 HIT=$(echo "$FILES" | xargs grep -InE '(vmess|vless|trojan|ss|ssr|hysteria2|hy2|tuic|anytls)://[A-Za-z0-9+/_=-]{16,}@[A-Za-z0-9.-]+:[0-9]+' 2>/dev/null \
-  | grep -vE 'example\.test|example\.com|example\.net|127\.0\.0\.1|0\.0\.0\.0|localhost|QR%20TEST|RT-|TMP-' | head -20)
+  | grep -vE 'example\.test|example\.com|example\.net|127\.0\.0\.1|0\.0\.0\.0|localhost|QR%20TEST|RT-|TMP-|@1\.2\.3\.4:|@5\.6\.7\.8:|@192\.0\.2\.|@198\.51\.100\.|@203\.0\.113\.' | head -20)
 if [ -n "$HIT" ]; then echo "[FAIL] 发现真实节点凭据:"; echo "$HIT"; FAIL=1; else echo "[ok] 无真实节点凭据"; fi
 
 # 2) 用户数据文件
@@ -29,7 +29,9 @@ if echo "$FILES" | xargs grep -InE 'shadowsharing|ermao\.net' 2>/dev/null | grep
 else echo "[ok] 无真实订阅域名"; fi
 
 # 5) 真实订阅链接（带 query 的 http(s) 订阅地址）
-if echo "$FILES" | xargs grep -InE 'https?://[^[:space:]"'\''"<>]+\?(token|auth|key|sub|uid|secret|passwd|password)=' 2>/dev/null | head -5 | grep -q .; then
+H5=$(echo "$FILES" | xargs grep -InE 'https?://[^[:space:]"'\''"<>]+\?(token|auth|key|sub|uid|secret|passwd|password)=' 2>/dev/null | grep -vE 'example\.(com|test|net)|localhost|127\.0\.0\.1|placeholder|dummy|<your|\.test/' | head -5)
+if [ -n "$H5" ]; then
+  echo "$H5"
   echo "[FAIL] 发现疑似带凭据的订阅链接"; FAIL=1
 else echo "[ok] 无带凭据订阅链接"; fi
 
