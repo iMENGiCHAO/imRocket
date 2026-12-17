@@ -1,0 +1,2 @@
+resources/bin/* filter=lfs diff=lfs merge=lfs -text
+resources/geo/* filter=lfs diff=lfs merge=lfs -text

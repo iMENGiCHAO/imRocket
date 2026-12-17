@@ -1,0 +1,622 @@
+/* 源码不变量门禁：固化结构性 bug，防止回归
+ * 运行: node tests/source-invariants.test.cjs
+ */
+const fs = require('node:fs')
+const path = require('node:path')
+
+const base = path.resolve(__dirname, '..')
+const SRC = path.join(base, 'src')
+
+let pass = 0, fail = 0
+const failures = []
+function test(name, fn) {
+  try { fn(); pass++; console.log('  PASS ' + name) }
+  catch (e) { fail++; failures.push(name + ': ' + e.message); console.log('  FAIL ' + name + ' -> ' + e.message) }
+}
+function ok(v, msg) { if (!v) throw new Error(msg || 'expected truthy') }
+
+function walk(dir, out = []) {
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, e.name)
+    if (e.isDirectory()) walk(p, out)
+    else if (/\.(vue|ts)$/.test(e.name)) out.push(p)
+  }
+  return out
+}
+const files = walk(SRC)
+
+console.log('\n== A. IPC 契约双向一致 ==')
+const pre = fs.readFileSync(path.join(SRC, 'preload/index.ts'), 'utf-8')
+const mainIdx = fs.readFileSync(path.join(SRC, 'main/index.ts'), 'utf-8')
+const preChans = new Set([...pre.matchAll(/ipcRenderer\.invoke\(\s*'([^']+)'/g)].map(m => m[1]))
+const handlers = new Set([...mainIdx.matchAll(/ipcMain\.handle\(\s*'([^']+)'/g)].map(m => m[1]))
+test('preload 暴露的通道主进程都有实现', () => {
+  const missing = [...preChans].filter(c => !handlers.has(c))
+  ok(missing.length === 0, 'missing handlers: ' + missing.join(','))
+})
+test('主进程实现的通道 preload 都暴露了', () => {
+  const orphan = [...handlers].filter(c => !preChans.has(c))
+  ok(orphan.length === 0, 'orphan handlers: ' + orphan.join(','))
+})
+test('渲染层调用的 api 方法都在 preload 声明', () => {
+  const declared = new Set([...pre.matchAll(/^\s{2}(\w+):\s*\(/gm)].map(m => m[1]))
+  const used = new Set()
+  for (const f of files) {
+    if (!f.includes(path.join('renderer', 'src'))) continue
+    const c = fs.readFileSync(f, 'utf-8')
+    for (const m of c.matchAll(/window\.api\.(\w+)/g)) used.add(m[1])
+  }
+  const undef = [...used].filter(u => !declared.has(u))
+  ok(undef.length === 0, 'undefined api: ' + undef.join(','))
+})
+
+console.log('\n== B. 无死接口（preload 声明但渲染层从不调用） ==')
+test('没有渲染层调不到的 IPC 方法', () => {
+  const declared = new Set([...pre.matchAll(/^\s{2}(\w+):\s*\(/gm)].map(m => m[1]))
+  const used = new Set()
+  for (const f of files) {
+    if (!f.includes(path.join('renderer', 'src'))) continue
+    const c = fs.readFileSync(f, 'utf-8')
+    for (const m of c.matchAll(/window\.api\.(\w+)/g)) used.add(m[1])
+  }
+  const dead = [...declared].filter(d => !used.has(d))
+  ok(dead.length === 0, 'dead api methods: ' + dead.join(','))
+})
+
+console.log('\n== C. 托盘刷新必须传 getWin（本轮真实 crash） ==')
+test('refreshTrayMenu 所有调用都带 getWin 回调', () => {
+  const bad = []
+  for (const f of files) {
+    const c = fs.readFileSync(f, 'utf-8')
+    c.split('\n').forEach((l, i) => {
+      if (/refreshTrayMenu\(\s*\)/.test(l)) bad.push(path.relative(base, f) + ':' + (i + 1))
+    })
+  }
+  ok(bad.length === 0, 'missing getWin at: ' + bad.join(','))
+})
+
+console.log('\n== D. 渲染层不得出现假反馈文案 ==')
+test('没有「开发中/敬请期待/暂不支持」类 toast', () => {
+  const bad = []
+  const re = /toast\([^)]*(开发中|敬请期待|暂不支持|未实现|待实现|TODO)/
+  for (const f of files) {
+    if (!f.includes(path.join('renderer', 'src'))) continue
+    const c = fs.readFileSync(f, 'utf-8')
+    c.split('\n').forEach((l, i) => { if (re.test(l)) bad.push(path.relative(base, f) + ':' + (i + 1)) })
+  }
+  ok(bad.length === 0, 'fake toast at: ' + bad.join(','))
+})
+test('没有空 @click 处理器', () => {
+  const bad = []
+  for (const f of files) {
+    if (!f.endsWith('.vue')) continue
+    const c = fs.readFileSync(f, 'utf-8')
+    c.split('\n').forEach((l, i) => {
+      if (/@click(\.stop)?="(\{\}|)"/.test(l)) bad.push(path.relative(base, f) + ':' + (i + 1))
+    })
+  }
+  ok(bad.length === 0, 'empty click at: ' + bad.join(','))
+})
+
+console.log('\n== E. 死代码清理 ==')
+test('没有 TODO/FIXME 标记残留', () => {
+  const bad = []
+  for (const f of files) {
+    const c = fs.readFileSync(f, 'utf-8')
+    c.split('\n').forEach((l, i) => {
+      if (/\b(TODO|FIXME)\b/.test(l) && !/^\s*(\/\/|\*)/.test(l)) bad.push(path.relative(base, f) + ':' + (i + 1))
+    })
+  }
+  ok(bad.length === 0, 'TODO at: ' + bad.join(','))
+})
+
+console.log('\n== D. preload <-> env.d.ts 三层契约 ==')
+const envSrc = fs.readFileSync(path.join(SRC, 'renderer/src/env.d.ts'), 'utf-8')
+// env.d.ts 里的 api 接口成员（缩进 2~6 空格）
+const envMembers = new Set([...envSrc.matchAll(/^\s{2,6}(\w+):/gm)].map(m => m[1]))
+envMembers.delete('api')
+// preload 的方法名（2 空格缩进）
+const preMethods = new Set([...pre.matchAll(/^\s{2}(\w+):/gm)].map(m => m[1]))
+test('preload 每个方法都在 env.d.ts 有声明', () => {
+  const miss = [...preMethods].filter(x => !envMembers.has(x))
+  ok(miss.length === 0, 'env.d.ts 缺: ' + miss.join(', '))
+})
+test('env.d.ts 没有死声明（preload 未实现）', () => {
+  const dead = [...envMembers].filter(x => !preMethods.has(x))
+  ok(dead.length === 0, 'env.d.ts 死声明: ' + dead.join(', '))
+})
+test('env.d.ts 没有渲染层从未调用的声明', () => {
+  const used = new Set()
+  for (const f of files) {
+    const c = fs.readFileSync(f, 'utf-8')
+    for (const m of c.matchAll(/window\.api\.(\w+)/g)) used.add(m[1])
+  }
+  const dead = [...envMembers].filter(x => !used.has(x))
+  ok(dead.length === 0, '声明了但没人用: ' + dead.join(', '))
+})
+test('渲染层调用的 api 都有声明', () => {
+  const used = new Set()
+  for (const f of files) {
+    const c = fs.readFileSync(f, 'utf-8')
+    for (const m of c.matchAll(/window\.api\.(\w+)/g)) used.add(m[1])
+  }
+  const miss = [...used].filter(x => !envMembers.has(x))
+  ok(miss.length === 0, '未声明: ' + miss.join(', '))
+})
+
+console.log('\n== E. 页面栈导航一致性 ==')
+const stateSrc = fs.readFileSync(path.join(SRC, 'renderer/src/state.ts'), 'utf-8')
+test('state.ts 导出 go/back/switchTab', () => {
+  ok(/export function go\(/.test(stateSrc), '缺 go')
+  ok(/export function back\(/.test(stateSrc), '缺 back')
+  ok(/export function switchTab\(/.test(stateSrc), '缺 switchTab')
+})
+test('二级页返回键用 back() 而非硬编码', () => {
+  const bad = []
+  for (const f of fs.readdirSync(path.join(SRC, 'renderer/src/views'))) {
+    if (!f.endsWith('.vue')) continue
+    const c = fs.readFileSync(path.join(SRC, 'renderer/src/views', f), 'utf-8')
+    if (/nav-left[^>]*@click="switchTab/.test(c)) bad.push(f)
+  }
+  ok(bad.length === 0, '硬编码返回: ' + bad.join(', '))
+})
+test('所有 view 的 S.page 直接赋值已清除', () => {
+  const bad = []
+  for (const f of fs.readdirSync(path.join(SRC, 'renderer/src/views'))) {
+    if (!f.endsWith('.vue')) continue
+    const c = fs.readFileSync(path.join(SRC, 'renderer/src/views', f), 'utf-8')
+    if (/S\.page\s*=\s*'/.test(c)) bad.push(f)
+  }
+  ok(bad.length === 0, '直接赋值 S.page: ' + bad.join(', '))
+})
+
+console.log('\n== F. Vue API 导入完整性（白屏根因门禁） ==')
+const VUE_APIS = ['ref', 'reactive', 'computed', 'watch', 'watchEffect', 'onMounted', 'onBeforeUnmount', 'onUnmounted', 'onActivated', 'onDeactivated', 'nextTick', 'defineProps', 'defineEmits', 'defineExpose', 'shallowRef', 'toRef', 'toRefs']
+test('用到的 Vue API 都已导入', () => {
+  const bad = []
+  for (const f of fs.readdirSync(path.join(SRC, 'renderer/src/views'))) {
+    if (!f.endsWith('.vue')) continue
+    const p = path.join(SRC, 'renderer/src/views', f)
+    const c = fs.readFileSync(p, 'utf-8')
+    const script = c.slice(c.indexOf('<script'), c.indexOf('</script>'))
+    const imported = new Set()
+    for (const m of script.matchAll(/import\s*\{([^}]+)\}\s*from\s*'vue'/g)) {
+      for (const n of m[1].split(',')) imported.add(n.trim().split(/\s+as\s+/).pop().trim())
+    }
+    for (const api of VUE_APIS) {
+      // 只在 script 主体里裸调用才算用到（排除 import 行、字符串、属性名）
+      const body = script.replace(/import\s*\{[^}]+\}\s*from\s*'vue'/g, '')
+      const re = new RegExp('(?<![.\\w])' + api + '\\s*\\(')
+      if (re.test(body) && !imported.has(api)) bad.push(f + ' 缺 ' + api)
+    }
+  }
+  ok(bad.length === 0, bad.join(' | '))
+})
+test('所有 view 的 script 标签成对', () => {
+  const bad = []
+  for (const f of fs.readdirSync(path.join(SRC, 'renderer/src/views'))) {
+    if (!f.endsWith('.vue')) continue
+    const c = fs.readFileSync(path.join(SRC, 'renderer/src/views', f), 'utf-8')
+    if ((c.match(/<script/g) || []).length !== (c.match(/<\/script>/g) || []).length) bad.push(f)
+  }
+  ok(bad.length === 0, bad.join(', '))
+})
+
+console.log('\n== G. 可访问性与暗色模式 ==')
+test('所有 button 都有 aria-label', () => {
+  const bad = []
+  for (const f of files) {
+    const c = fs.readFileSync(f, 'utf-8')
+    for (const m of c.matchAll(/<button\b[^>]*>/g)) {
+      if (!m[0].includes('aria-label')) bad.push(f.replace(SRC + '/', '') + ' :: ' + m[0].slice(0, 50))
+    }
+  }
+  ok(bad.length === 0, bad.join(' | '))
+})
+test('定义了 :focus-visible 焦点样式', () => {
+  const css = fs.readFileSync(path.join(SRC, 'renderer/src/style.css'), 'utf-8')
+  ok(css.includes(':focus-visible'), '缺 focus-visible')
+})
+test('支持暗色模式（prefers-color-scheme）', () => {
+  const css = fs.readFileSync(path.join(SRC, 'renderer/src/style.css'), 'utf-8')
+  ok(css.includes('prefers-color-scheme: dark'), '缺暗色模式')
+})
+test('关键颜色用 CSS 变量（便于暗色切换）', () => {
+  const css = fs.readFileSync(path.join(SRC, 'renderer/src/style.css'), 'utf-8')
+  ok(css.includes('--bg:') && css.includes('--card:') && css.includes('--label:'), '缺核心变量')
+})
+
+console.log('\n== H. 语义化与键盘可达（暴力测试回归门禁） ==')
+test('模板区不得出现 window.*（Vue 会解析成 _ctx.window 导致 undefined.api）', () => {
+  const bad = []
+  for (const f of files) {
+    const c = fs.readFileSync(f, 'utf-8')
+    const ti = c.indexOf('<template>')
+    const te = c.lastIndexOf('</template>')
+    if (ti < 0 || te < 0) continue
+    const tpl = c.slice(ti, te)
+    const hit = tpl.split('\n').find(l => /\bwindow\./.test(l))
+    if (hit) bad.push(f.replace(SRC + '/', '') + ' :: ' + hit.trim().slice(0, 60))
+  }
+  ok(bad.length === 0, bad.join(' | '))
+})
+test('button 内不得含 div（违反 HTML 内容模型，会导致布局错乱）', () => {
+  const bad = []
+  for (const f of files) {
+    const c = fs.readFileSync(f, 'utf-8')
+    const re = /<button\b[^>]*>|<\/button>|<div\b[^>]*>|<\/div>/g
+    let m, stack = []
+    while ((m = re.exec(c))) {
+      if (m[0].startsWith('</')) { stack.pop(); continue }
+      const isBtn = /^<button/.test(m[0])
+      const isDiv = /^<div/.test(m[0])
+      for (const s of stack) {
+        if (s.isBtn && (isBtn || isDiv)) { bad.push(f.replace(SRC + '/', '') + ' button 内含 ' + m[0].slice(0, 34)); break }
+      }
+      stack.push({ isBtn })
+    }
+  }
+  ok(bad.length === 0, bad.slice(0, 4).join(' | '))
+})
+test('button 内不得嵌套 button', () => {
+  const bad = []
+  for (const f of files) {
+    const c = fs.readFileSync(f, 'utf-8')
+    const re = /<button\b[^>]*>|<\/button>/g
+    let m, depth = 0
+    while ((m = re.exec(c))) {
+      if (m[0].startsWith('</')) depth--
+      else { if (depth > 0) bad.push(f.replace(SRC + '/', '') + ' :: ' + m[0].slice(0, 40)); depth++ }
+    }
+  }
+  ok(bad.length === 0, bad.join(' | '))
+})
+test('可点击的非 button 元素必须有 role=button + tabindex', () => {
+  const bad = []
+  for (const f of files) {
+    const c = fs.readFileSync(f, 'utf-8')
+    for (const m of c.matchAll(/<(div|span)\b([^>]*@click[^>]*)>/g)) {
+      const attrs = m[2]
+      if (/role="button"/.test(attrs) && /tabindex="0"/.test(attrs)) continue
+      if (/sr-sheet/.test(attrs)) continue
+      bad.push(f.replace(SRC + '/', '') + ' :: ' + m[0].slice(0, 60))
+    }
+  }
+  ok(bad.length === 0, bad.slice(0, 4).join(' | '))
+})
+test('role=button 的元素必须可聚焦（tabindex=0）且有 aria-label', () => {
+  const bad = []
+  for (const f of files) {
+    const c = fs.readFileSync(f, 'utf-8')
+    for (const m of c.matchAll(/<div\b([^>]*role="button"[^>]*)>/g)) {
+      if (!/tabindex="0"/.test(m[1])) bad.push(f.replace(SRC + '/', '') + ' 缺 tabindex')
+      if (!/aria-label=/.test(m[1])) bad.push(f.replace(SRC + '/', '') + ' 缺 aria-label')
+    }
+  }
+  ok(bad.length === 0, bad.slice(0, 4).join(' | '))
+})
+test('注册了 v-kb 键盘可达指令', () => {
+  const m = fs.readFileSync(path.join(SRC, 'renderer/src/main.ts'), 'utf-8')
+  ok(m.includes("directive('kb'"), 'main.ts 未注册 v-kb 指令')
+})
+console.log('\n== I. 管理员授权弹窗回归门禁 ==')
+test('stopCoreElevated 必须有 isElevatedRunning 守卫（否则普通重启也弹管理员授权）', () => {
+  const c = fs.readFileSync(path.join(SRC, 'main/core.ts'), 'utf-8')
+  const seg = c.slice(c.indexOf('export async function stopCoreElevated'))
+  const body = seg.slice(0, seg.indexOf('\n}'))
+  ok(body.includes('isElevatedRunning()'), 'stopCoreElevated 缺少 isElevatedRunning 守卫')
+})
+test('订阅更新走热重载 applyConfigHot，不走提权重启', () => {
+  const c = fs.readFileSync(path.join(SRC, 'main/index.ts'), 'utf-8')
+  for (const h of ['sub:refresh', 'sub:updateAll', 'sub:remove']) {
+    const start = c.indexOf("ipcMain.handle('" + h + "'")
+    ok(start >= 0, '缺 handler ' + h)
+    const end = c.indexOf("ipcMain.handle('", start + 10)
+    const seg = c.slice(start, end < 0 ? start + 2000 : end)
+    ok(!seg.includes('rebuildAndRestart()'), h + ' 仍在提权重启路径上')
+  }
+})
+test('提供热重载 reloadConfig 且用 mihomo 的 JSON 信封格式', () => {
+  const c = fs.readFileSync(path.join(SRC, 'main/core.ts'), 'utf-8')
+  ok(c.includes('export async function reloadConfig'), '缺 reloadConfig')
+  ok(c.includes('/configs?force=true'), '缺 force=true 热重载端点')
+  ok(/reloadConfig[\s\S]{0,400}JSON\.stringify\(\{ path: configPath\(\) \}\)/.test(c), 'reloadConfig 未用 {path} 信封')
+})
+test('osascript 提权调用会写日志（可实证是否弹过管理员授权）', () => {
+  const c = fs.readFileSync(path.join(SRC, 'main/core.ts'), 'utf-8')
+  const i = c.indexOf('function osaRun')
+  ok(i >= 0, '缺 osaRun')
+  const seg = c.slice(i, i + 500)
+  ok(seg.includes('pushLog') && seg.includes('[auth]'), 'osaRun 未记录 [auth] 日志')
+})
+console.log('\n== J. macOS 窗口控件避让门禁 ==')
+test('导航左侧按钮避让 macOS 窗口控件（红绿灯 x≈13..65）', () => {
+  const css = fs.readFileSync(path.join(SRC, 'renderer/src/style.css'), 'utf-8')
+  const m = css.match(/\.navbar \.nav-left\s*\{[^}]*left:\s*([^;]+);/)
+  ok(m, '未找到 .navbar .nav-left 的 left 声明')
+  const v = m[1].trim()
+  if (v.startsWith('var(')) {
+    const vm = css.match(/--mac-ctl-safe:\s*(\d+)px/)
+    ok(vm, 'nav-left 用了变量但未定义 --mac-ctl-safe')
+    ok(Number(vm[1]) >= 70, '--mac-ctl-safe 必须 >= 70px，实际 ' + vm[1])
+  } else {
+    const n = parseInt(v)
+    ok(Number.isFinite(n) && n >= 70, 'nav-left left 必须 >= 70px，实际 ' + v)
+  }
+})
+test('除导航栏外无 top:0 的 sticky 元素（避免滚进窗口控件区）', () => {
+  const css = fs.readFileSync(path.join(SRC, 'renderer/src/style.css'), 'utf-8')
+  const lines = css.split('\n')
+  const bad = []
+  lines.forEach((l, i) => {
+    if (/position:\s*sticky/.test(l) && /top:\s*0/.test(l)) {
+      let sel = '?'
+      for (let j = i; j >= 0; j--) { if (lines[j].includes('{') && !lines[j].trim().startsWith('@')) { sel = lines[j].split('{')[0].trim(); break } }
+      if (!/\.navbar\b/.test(sel)) bad.push(sel + ' (行 ' + (i + 1) + ')')
+    }
+  })
+  ok(bad.length === 0, '存在会滚进标题栏的 sticky 元素: ' + bad.join(', '))
+})
+console.log('\n== K. 规则导入导出门禁 ==')
+test('rules-io 模块导出 parseRuleFile / formatRuleFile', () => {
+  const c = fs.readFileSync(path.join(SRC, 'main/rules-io.ts'), 'utf-8')
+  ok(c.includes('export function parseRuleFile'), '缺 parseRuleFile')
+  ok(c.includes('export function formatRuleFile'), '缺 formatRuleFile')
+  ok(c.includes('export function isValidRule'), '缺 isValidRule')
+})
+test('主进程注册 rules:export / rules:import', () => {
+  const c = fs.readFileSync(path.join(SRC, 'main/index.ts'), 'utf-8')
+  ok(c.includes("ipcMain.handle('rules:export'"), '缺 rules:export')
+  ok(c.includes("ipcMain.handle('rules:import'"), '缺 rules:import')
+})
+test('preload 暴露 exportRules / importRules', () => {
+  const c = fs.readFileSync(path.join(SRC, 'preload/index.ts'), 'utf-8')
+  ok(c.includes('exportRules'), '缺 exportRules')
+  ok(c.includes('importRules'), '缺 importRules')
+})
+test('RulesView 有导入导出入口', () => {
+  const c = fs.readFileSync(path.join(SRC, 'renderer/src/views/RulesView.vue'), 'utf-8')
+  ok(c.includes('doImport') && c.includes('doExport'), '缺 doImport/doExport')
+  ok(c.includes('aria-label="导入规则"') && c.includes('aria-label="导出规则"'), '缺 aria-label')
+})
+
+console.log('\n== L. 场景模式门禁 ==')
+test('store 定义 Scene 模型与内置场景', () => {
+  const c = fs.readFileSync(path.join(SRC, 'main/store.ts'), 'utf-8')
+  ok(c.includes('export interface Scene'), '缺 Scene 接口')
+  ok(c.includes('scenes: Scene[]'), 'Settings 缺 scenes')
+  ok(c.includes('currentScene'), 'Settings 缺 currentScene')
+  ok(/id:\s*'daily'/.test(c) && /id:\s*'global'/.test(c) && /id:\s*'dev'/.test(c), '内置场景不全')
+})
+test('buildConfig 规则优先级正确且 MATCH 兜底最后', () => {
+  const c = fs.readFileSync(path.join(SRC, 'main/subscription.ts'), 'utf-8')
+  ok(c.includes('ruleSetRules'), '缺 ruleSetRules（规则集未生成 RULE-SET 引用规则）')
+  ok(c.includes('ruleSetRules'), '缺 ruleSetRules（规则集未生成 RULE-SET 规则）')
+  ok(c.includes('RULE-SET,'), '未生成 RULE-SET 引用规则')
+  ok(c.includes('nativeUserRules, ...ruleSetRules, ...sceneBody'), '规则优先级错误')
+  ok(c.includes('const allUserRules = [...modRules, ...userRules]'), '模块规则未优先于用户规则')
+  ok(c.includes('isMatchRule'), '缺 MATCH 摘出逻辑')
+})
+test('场景切换走热重载而非重启内核', () => {
+  const c = fs.readFileSync(path.join(SRC, 'main/index.ts'), 'utf-8')
+  const i = c.indexOf("ipcMain.handle('scene:apply'")
+  ok(i >= 0, '缺 scene:apply')
+  const end = c.indexOf("ipcMain.handle('", i + 10)
+  const seg = c.slice(i, end < 0 ? i + 1500 : end)
+  ok(seg.includes('applyConfigHot()'), '场景切换未走热重载')
+  ok(!seg.includes('rebuildAndRestart()'), '场景切换仍走重启路径')
+})
+test('RouteView 有场景选择 UI', () => {
+  const c = fs.readFileSync(path.join(SRC, 'renderer/src/views/RouteView.vue'), 'utf-8')
+  ok(c.includes('applyScene'), '缺 applyScene')
+  ok(c.includes('scenes'), '缺场景列表')
+})
+test('规则导入必须落库并热重载生效（不是只解析）', () => {
+  const c = fs.readFileSync(path.join(SRC, 'main/index.ts'), 'utf-8')
+  const i = c.indexOf("ipcMain.handle('rules:import'")
+  ok(i >= 0, '缺 rules:import')
+  const end = c.indexOf("ipcMain.handle('", i + 10)
+  const seg = c.slice(i, end < 0 ? i + 1800 : end)
+  ok(seg.includes('saveSettings'), '导入未落库')
+  ok(seg.includes('applyConfigHot()'), '导入未热重载生效')
+  ok(!seg.includes('rebuildAndRestart()'), '导入仍走重启路径')
+})
+console.log('\n== M. 活动记录门禁 ==')
+test('activity 模块存在并导出存储与纯函数', () => {
+  const c = fs.readFileSync(path.join(SRC, 'main/activity.ts'), 'utf-8')
+  ok(c.includes('export class ActivityStore'), '缺 ActivityStore')
+  ok(c.includes('export function getActivityStore'), '缺 getActivityStore')
+  ok(c.includes('export function parseLines'), '缺 parseLines')
+  ok(c.includes('export function capRecords'), '缺 capRecords')
+  ok(c.includes('export function extractHost'), '缺 extractHost')
+})
+test('主进程注册 activity:get / activity:clear', () => {
+  const c = fs.readFileSync(path.join(SRC, 'main/index.ts'), 'utf-8')
+  ok(c.includes("ipcMain.handle('activity:get'"), '缺 activity:get')
+  ok(c.includes("ipcMain.handle('activity:clear'"), '缺 activity:clear')
+})
+test('采集链把连接与流量写入活动记录', () => {
+  const c = fs.readFileSync(path.join(SRC, 'main/streams.ts'), 'utf-8')
+  ok(c.includes('recordVisit'), '未记录域名访问')
+  ok(c.includes('recordTraffic'), '未记录流量')
+  ok(c.includes('extractHost'), '未提取主机名')
+  ok(/60000/.test(c), '流量采样间隔不是 60 秒')
+})
+test('活动记录能力并入连接页（历史记录分段，不再保留独立活动页）', () => {
+  const c = fs.readFileSync(path.join(SRC, 'renderer/src/views/ConnectionsView.vue'), 'utf-8')
+  ok(c.includes('getActivity') && c.includes("tab === 'history'"), '连接页应含历史记录分段')
+  const a = fs.readFileSync(path.join(SRC, 'renderer/src/App.vue'), 'utf-8')
+  ok(!a.includes('ActivityView'), 'App.vue 不应再引入独立活动记录页')
+})
+test('采集依赖必须真正 import（防 replace 静默失效）', () => {
+  const c = fs.readFileSync(path.join(SRC, 'main/streams.ts'), 'utf-8')
+  ok(/from '\.\/activity'/.test(c), 'streams.ts 未 import activity —— 采集会 ReferenceError')
+  ok(/import \{[^}]*getActivityStore[^}]*\} from '\.\/activity'/.test(c), 'import 未包含 getActivityStore')
+  ok(/import \{[^}]*extractHost[^}]*\} from '\.\/activity'/.test(c), 'import 未包含 extractHost')
+})
+test('采集异常不得静默吞掉（必须落日志可查）', () => {
+  const c = fs.readFileSync(path.join(SRC, 'main/streams.ts'), 'utf-8')
+  const catches = (c.match(/catch\s*\{[^}]*\}/g) || [])
+  ok(catches.length === 0, 'streams.ts 仍有裸 catch {}，异常会被静默吞掉: ' + catches.join(' | '))
+  ok(c.includes('console.error'), '采集失败未落日志')
+})
+console.log('\n== N. 规则集管理门禁 ==')
+test('store 定义 RuleProvider 模型', () => {
+  const c = fs.readFileSync(path.join(SRC, 'main/store.ts'), 'utf-8')
+  ok(c.includes('export interface RuleProvider'), '缺 RuleProvider 接口')
+  ok(c.includes('ruleProviders: RuleProvider[]'), 'Settings 缺 ruleProviders')
+})
+test('buildConfig 注入 rule-providers', () => {
+  const c = fs.readFileSync(path.join(SRC, 'main/subscription.ts'), 'utf-8')
+  ok(c.includes("cfg['rule-providers']"), '未注入 rule-providers')
+  ok(c.includes("type: 'http'"), '未用 http 类型')
+  ok(c.includes("behavior:"), '未设 behavior')
+  ok(c.includes("path: './ruleset/'"), '未设 path')
+})
+test('规则集增删走热重载，删除可生效', () => {
+  const c = fs.readFileSync(path.join(SRC, 'main/index.ts'), 'utf-8')
+  ok(c.includes("ipcMain.handle('ruleProviders:add'"), '缺 add')
+  ok(c.includes("ipcMain.handle('ruleProviders:remove'"), '缺 remove')
+  ok(c.includes("ipcMain.handle('ruleProviders:update'"), '缺 update')
+  const seg = c.slice(c.indexOf("ipcMain.handle('ruleProviders:add'"), c.indexOf("ipcMain.handle('activity:get'"))
+  ok(seg.includes('applyConfigHot()'), '增删未走热重载')
+  ok(!seg.includes('rebuildAndRestart()'), '增删走了重启路径')
+})
+test('规则集 UI 接入 RulesView', () => {
+  const c = fs.readFileSync(path.join(SRC, 'renderer/src/views/RulesView.vue'), 'utf-8')
+  ok(c.includes('listRuleProviders'), '缺列表读取')
+  ok(c.includes('addRuleProvider'), '缺添加')
+  ok(c.includes('removeRuleProvider'), '缺删除')
+  ok(c.includes('updateRuleProvider'), '缺更新')
+  ok(c.includes('规则集'), '缺规则集 UI')
+})
+test('MATCH 必须最后兜底（否则吃掉规则集）', () => {
+  const c = fs.readFileSync(path.join(SRC, 'main/subscription.ts'), 'utf-8')
+  const m = c.match(/cfg\.rules\s*=\s*\[\.\.\.custom,[^\]]*?(MATCH[^\]]*)\]/)
+  ok(m, '未找到最终 cfg.rules 组装')
+  const tail = m[1]
+  ok(/MATCH/.test(tail), '最终规则链没有 MATCH 兜底')
+  ok(!/^RULE-SET/.test(tail.trim()), 'MATCH 之前不该插 RULE-SET')
+  ok(c.includes("sceneMatch || explicitMatch || 'MATCH,PROXY'"), 'MATCH 兜底来源不正确')
+})
+test('规则集拉取必须走 DIRECT（防被 MATCH,PROXY 打进代理）', () => {
+  const c = fs.readFileSync(path.join(SRC, 'main/subscription.ts'), 'utf-8')
+  ok(/proxy:\s*'DIRECT'/.test(c), 'rule-providers 未指定 proxy: DIRECT —— 内核拉取会走 MATCH,PROXY 导致 EOF')
+})
+console.log('\n== O. 主题切换门禁 ==')
+test('store 定义 theme 设置且默认 system', () => {
+  const c = fs.readFileSync(path.join(SRC, 'main/store.ts'), 'utf-8')
+  ok(c.includes("theme: 'system' | 'light' | 'dark'"), '缺 theme 类型')
+  ok(c.includes("theme: 'system'"), '缺默认值')
+})
+test('CSS 用 data-theme 强制覆盖系统偏好', () => {
+  const c = fs.readFileSync(path.join(SRC, 'renderer/src/style.css'), 'utf-8')
+  ok(c.includes(':root[data-theme="dark"]'), '缺 dark 覆盖')
+  ok(c.includes(':root[data-theme="light"]'), '缺 light 覆盖')
+})
+test('App.vue 把 theme 写到 documentElement', () => {
+  const c = fs.readFileSync(path.join(SRC, 'renderer/src/App.vue'), 'utf-8')
+  ok(c.includes("setAttribute('data-theme'"), '未写 data-theme')
+  ok(c.includes('S.settings?.theme'), '未监听 theme 设置')
+})
+test('主题固定跟随系统（用户要求：不做手动浅深切换）', () => {
+  const c = fs.readFileSync(path.join(SRC, 'renderer/src/views/SettingsView.vue'), 'utf-8')
+  const q = String.fromCharCode(34)
+  ok(!c.includes('aria-label=' + q + '浅色主题' + q), '设置页不应有手动浅色切换')
+  ok(!c.includes('aria-label=' + q + '深色主题' + q), '设置页不应有手动深色切换')
+  const a = fs.readFileSync(path.join(SRC, 'renderer/src/App.vue'), 'utf-8')
+  ok(a.includes('data-theme') && a.includes('system'), 'App.vue 应固定跟随系统')
+})
+test('打包配置声明 shadowrocket URL scheme（Info.plist CFBundleURLTypes 前置）', () => {
+  const c = fs.readFileSync(path.join(base, 'electron-builder.yml'), 'utf-8')
+  ok(/protocols:/.test(c), 'electron-builder.yml 缺 protocols 段')
+  ok(/schemes:\s*\n\s*-\s*shadowrocket/.test(c), 'protocols 未声明 shadowrocket scheme')
+})
+console.log('\n== P. 导出函数死代码门禁（P2-1 / P2-4 加固） ==')
+// P2-4：统计引用前先剥掉注释与字符串，避免「注释里提到同名 export」被当成真实引用（文本匹配假阴性）
+function stripCommentsAndStrings(src) {
+  const NL = String.fromCharCode(10)
+  const ESC = String.fromCharCode(92)
+  let out = ''
+  let state = 'code'
+  let i = 0
+  const n = src.length
+  while (i < n) {
+    const c = src[i]
+    const d = src[i + 1]
+    if (state === 'code') {
+      if (c === '/' && d === '/') { state = 'line'; out += '  '; i += 2; continue }
+      if (c === '/' && d === '*') { state = 'block'; out += '  '; i += 2; continue }
+      if (c === "'") { state = 'sq'; out += ' '; i++; continue }
+      if (c === '"') { state = 'dq'; out += ' '; i++; continue }
+      if (c === '`') { state = 'tpl'; out += ' '; i++; continue }
+      out += c; i++; continue
+    }
+    if (state === 'line') {
+      if (c === NL) { state = 'code'; out += NL } else { out += ' ' }
+      i++; continue
+    }
+    if (state === 'block') {
+      if (c === '*' && d === '/') { state = 'code'; out += '  '; i += 2 } else { out += c === NL ? NL : ' '; i++ }
+      continue
+    }
+    if (c === ESC) { out += '  '; i += 2; continue }
+    if ((state === 'sq' && c === "'") || (state === 'dq' && c === '"') || (state === 'tpl' && c === '`')) { state = 'code'; out += ' '; i++; continue }
+    out += c === NL ? NL : ' '; i++; continue
+  }
+  return out
+}
+function collectDeadExports(corpus, declFiles) {
+  const stripped = new Map()
+  for (const [k, v] of corpus) stripped.set(k, stripCommentsAndStrings(v))
+  const dead = []
+  for (const f of declFiles) {
+    const txt = stripped.get('main/' + f) || ''
+    for (const m of txt.matchAll(/export\s+(?:async\s+)?function\s+(\w+)/g)) {
+      const name = m[1]
+      const re = new RegExp('\\b' + name + '\\b', 'g')
+      let refs = 0
+      for (const [key, val] of stripped) {
+        let c = (val.match(re) || []).length
+        if (key === 'main/' + f) c -= 1 // 减去声明处自身
+        refs += c
+      }
+      if (refs <= 0) dead.push(f + ':' + name)
+    }
+  }
+  return dead
+}
+test('src/main 中 export function 必须被其它模块 / 测试引用（无死导出）', () => {
+  const mainDir = path.join(SRC, 'main')
+  const files = fs.readdirSync(mainDir).filter(f => f.endsWith('.ts'))
+  const corpus = new Map()
+  for (const f of files) corpus.set('main/' + f, fs.readFileSync(path.join(mainDir, f), 'utf-8'))
+  const testsDir = path.join(base, 'tests')
+  for (const f of fs.readdirSync(testsDir).filter(f => f.endsWith('.cjs'))) corpus.set('tests/' + f, fs.readFileSync(path.join(testsDir, f), 'utf-8'))
+  const preloadDir = path.join(SRC, 'preload')
+  if (fs.existsSync(preloadDir)) for (const f of fs.readdirSync(preloadDir).filter(f => f.endsWith('.ts'))) corpus.set('preload/' + f, fs.readFileSync(path.join(preloadDir, f), 'utf-8'))
+  const dead = collectDeadExports(corpus, files)
+  ok(dead.length === 0, '疑似死导出（无任何引用）: ' + dead.join(', '))
+})
+test('死导出门禁：注释 / 字符串里提到 export 名不算引用（防注释绕过）', () => {
+  const decl = 'export function __redteamGateProbe() { return 1 }\n'
+  const commentOnly = collectDeadExports(new Map([
+    ['main/probe.ts', decl],
+    ['main/other.ts', '// __redteamGateProbe 已在别处实现\n/* __redteamGateProbe */\n']
+  ]), ['probe.ts'])
+  ok(commentOnly.includes('probe.ts:__redteamGateProbe'), '注释里的同名 export 被当成真实引用（门禁可被注释绕过）')
+  const stringOnly = collectDeadExports(new Map([
+    ['main/probe.ts', decl],
+    ['main/other.ts', 'const label = "__redteamGateProbe"\n']
+  ]), ['probe.ts'])
+  ok(stringOnly.includes('probe.ts:__redteamGateProbe'), '字符串里的同名 export 被当成真实引用')
+  const reallyUsed = collectDeadExports(new Map([
+    ['main/probe.ts', decl],
+    ['main/other.ts', 'export function use() { return __redteamGateProbe() }\n']
+  ]), ['probe.ts'])
+  ok(!reallyUsed.includes('probe.ts:__redteamGateProbe'), '真实调用被误判成死导出（误报）')
+})
+
+console.log('\n==============================')
+console.log('PASS=' + pass + ' FAIL=' + fail)
+if (fail) { console.log('\n失败明细:'); failures.forEach(f => console.log(' - ' + f)); process.exit(1) }

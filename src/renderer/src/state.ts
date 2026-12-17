@@ -1,0 +1,275 @@
+import { reactive } from 'vue'
+
+export interface AppState {
+  page: string
+  settings: any
+  core: any
+  proxies: any
+  traffic: any
+  delays: Record<string, number | 'timeout'>
+  conns: any[]
+  connsTotal: any
+  logs: any[]
+  subs: any[]
+  rules: any[]
+  toast: string
+  toastErr: boolean
+  testingAll: boolean
+  testing: boolean
+  loaded: boolean
+  sortMode: 'default' | 'delay' | 'name'
+}
+
+/** 页面栈：保证二级页能「返回上一级」，而不是乱跳 */
+export const pageStack: string[] = []
+
+export function go(page: string): void {
+  if (S.page === page) return
+  pageStack.push(S.page)
+  S.page = page
+}
+
+export function back(): void {
+  const prev = pageStack.pop()
+  S.page = prev || 'home'
+}
+
+export function switchTab(page: string): void {
+  pageStack.length = 0
+  S.page = page
+}
+
+export const S = reactive<AppState>({
+  page: 'home',
+  settings: null,
+  core: null,
+  proxies: null,
+  traffic: { up: 0, down: 0, upTotal: 0, downTotal: 0, memory: 0, connections: 0 },
+  delays: {},
+  conns: [],
+  connsTotal: { upload: 0, download: 0 },
+  logs: [],
+  subs: [],
+  rules: [],
+  toast: '',
+  toastErr: false,
+  testingAll: false,
+  testing: false,
+  loaded: false,
+  sortMode: 'default'
+})
+
+/** 延迟值：未测/超时排最后 */
+export function delayRank(name: string): number {
+  const v = S.delays[name]
+  if (typeof v === 'number') return v
+  if (v === 'timeout') return Number.MAX_SAFE_INTEGER
+  // 重启后 S.delays 为空：回退到 mihomo /proxies 里保留的上次延迟历史，保证「根据 Ping 排序」立即生效
+  const p: any = S.proxies?.proxies?.[name]
+  const h = p?.history
+  const d = Array.isArray(h) && h.length ? h[h.length - 1]?.delay : undefined
+  if (typeof d === 'number' && d > 0) return d
+  return Number.MAX_SAFE_INTEGER
+}
+
+/** 按当前排序模式排节点（SSOT：首页与节点页共用） */
+export function sortNodes<T extends { name: string }>(list: T[]): T[] {
+  const out = [...list]
+  const mode = S.settings?.sortByPing ? 'delay' : S.sortMode
+  if (mode === 'delay') out.sort((a, b) => delayRank(a.name) - delayRank(b.name))
+  else if (mode === 'name') out.sort((a, b) => (a.name || '').localeCompare(b.name || ''))
+  return out
+}
+
+let toastTimer: any = null
+export function toast(t: string, err = false): void {
+  S.toast = t
+  S.toastErr = err
+  if (toastTimer) clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => { S.toast = '' }, 3500)
+}
+
+export async function loadSettings(): Promise<void> {
+  S.settings = await window.api.getSettings()
+  const st: any = S.settings || {}
+  S.sortMode = st.sortByPing ? 'delay' : (st.sortMode === 'name' ? 'name' : st.sortMode === 'delay' ? 'delay' : 'default')
+}
+
+/** 切换排序模式并持久化（小火箭设置 > 订阅 > 根据 Ping 排序 与之联动） */
+export async function setSortMode(mode: 'default' | 'delay' | 'name'): Promise<void> {
+  S.sortMode = mode
+  try {
+    S.settings = await window.api.setSettings({ sortMode: mode, sortByPing: mode === 'delay' })
+  } catch { /* 内存态已切换，落盘失败不阻断 */ }
+}
+
+/** 设置 > 订阅 > 根据 Ping 排序 开关：开=按延迟升序(超时最后)，关=恢复默认顺序 */
+export async function toggleSortByPing(): Promise<void> {
+  const next = !S.settings?.sortByPing
+  const mode: 'default' | 'delay' | 'name' = next ? 'delay' : (S.settings?.sortMode === 'name' ? 'name' : 'default')
+  try {
+    S.settings = await window.api.setSettings({ sortByPing: next, sortMode: mode })
+    S.sortMode = mode
+    toast(next ? '已开启：根据 Ping 排序' : '已关闭：根据 Ping 排序')
+  } catch (e: any) { toast('保存失败：' + (e.message || e), true) }
+}
+
+export async function loadCore(): Promise<void> {
+  S.core = await window.api.coreStatus()
+}
+
+export async function loadProxies(): Promise<void> {
+  try { S.proxies = await window.api.listProxies() } catch { S.proxies = null }
+}
+
+export async function loadSubs(): Promise<void> {
+  S.subs = await window.api.listSubs()
+}
+
+export async function loadRules(): Promise<void> {
+  try { const r = await window.api.listRules(); S.rules = r?.rules || [] } catch { S.rules = [] }
+}
+
+export function group(): any {
+  return S.proxies?.proxies?.['PROXY'] || null
+}
+
+export function nodeList(): any[] {
+  const g = group()
+  if (!g) return []
+  const all = S.proxies?.proxies || {}
+  return (g.all || []).filter((n: string) => n !== 'AUTO').map((n: string) => all[n]).filter(Boolean)
+}
+
+export function currentNode(): string {
+  return group()?.now || ''
+}
+
+export function delayClass(name: string): string {
+  const d = S.delays[name]
+  if (d === undefined) return 'none'
+  if (d === 'timeout') return 'slow'
+  if (d <= 200) return 'fast'
+  if (d <= 500) return 'mid'
+  return 'slow'
+}
+
+export function delayText(name: string): string {
+  const d = S.delays[name]
+  if (d === undefined) return ''
+  if (d === 'timeout') return '超时'
+  return d + ' ms'
+}
+
+export async function testOne(name: string, method?: 'CONNECT' | 'TCP' | 'ICMP'): Promise<void> {
+  S.testing = true
+  try {
+    const r = await window.api.testDelay(name, method)
+    S.delays[name] = (r && typeof r.delay === 'number' && r.delay > 0) ? r.delay : 'timeout'
+  } catch { S.delays[name] = 'timeout' }
+  S.testing = false
+}
+
+// 测速并发上限：300 个节点同时发请求会打满 CPU/网络/文件描述符
+const TEST_CONCURRENCY = 16
+
+export async function testAll(): Promise<void> {
+  if (S.testingAll) return
+  S.testingAll = true
+  const list = nodeList()
+  try {
+    // 分批并发测速：每批 16 个，避免瞬时打满资源
+    for (let i = 0; i < list.length; i += TEST_CONCURRENCY) {
+      const batch = list.slice(i, i + TEST_CONCURRENCY)
+      await Promise.all(batch.map(async (n: any) => {
+        try {
+          const r = await window.api.testDelay(n.name)
+          S.delays[n.name] = typeof r?.delay === 'number' ? r.delay : 'timeout'
+        } catch { S.delays[n.name] = 'timeout' }
+      }))
+      // 让出主线程，保持界面响应
+      await new Promise((r) => setTimeout(r, 0))
+    }
+    const okCount = Object.values(S.delays).filter((d) => typeof d === 'number').length
+    // 测速完自动按延迟从低到高重排（未测/超时排最后）—— 与 iOS 小火箭一致
+    if (S.sortMode !== 'name') S.sortMode = 'delay'
+    toast(okCount ? '测速完成：' + okCount + ' 个节点可用' : '全部节点测速失败', !okCount)
+  } catch { toast('测速失败', true) }
+  S.testingAll = false
+}
+
+export async function selectNode(name: string): Promise<void> {
+  try {
+    await window.api.selectProxy('PROXY', name)
+    await loadProxies()
+    toast('已切换节点：' + name)
+  } catch (e: any) { toast('切换失败：' + (e.message || e), true) }
+}
+
+export async function setMode(m: string): Promise<void> {
+  try {
+    await window.api.setMode(m)
+    S.settings.mode = m
+    toast('出站模式：' + ({ rule: '规则', global: '全局', direct: '直连' } as any)[m])
+  } catch (e: any) { toast('模式切换失败：' + (e.message || e), true) }
+}
+
+export async function toggleSysProxy(): Promise<void> {
+  try {
+    const next = !S.settings.sysProxyOn
+    const r = await window.api.setSysProxy(next)
+    S.settings.sysProxyOn = next
+    toast(next ? '系统代理已开启（' + (r.service || '') + '）' : '系统代理已关闭')
+  } catch (e: any) { toast('系统代理设置失败：' + (e.message || e), true) }
+}
+
+export async function toggleTun(): Promise<void> {
+  const next = !S.settings.tun?.enable
+  try {
+    const r = await window.api.setTun(next)
+    S.settings.tun = r
+    await loadCore()
+    toast(next ? 'TUN 模式已开启' : 'TUN 模式已关闭')
+  } catch (e: any) { toast('TUN 切换失败：' + (e.message || e), true) }
+}
+
+export async function toggleConnect(): Promise<void> {
+  try {
+    if (S.core?.running) {
+      await window.api.coreStop()
+      toast('已断开连接')
+    } else {
+      await window.api.coreStart()
+      toast('已连接')
+    }
+    await loadCore()
+    await loadProxies()
+  } catch (e: any) {
+    toast('操作失败：' + (e.message || e), true)
+  }
+}
+
+export async function restartCore(): Promise<void> {
+  try { await window.api.coreRestart(); await loadCore(); await loadProxies(); toast('内核已重启') }
+  catch (e: any) { toast('内核重启失败：' + (e.message || e), true) }
+}
+
+export function fmtBytes(n: number): string {
+  if (!n) return '0 B'
+  if (n < 1024) return n + ' B'
+  if (n < 1048576) return (n / 1024).toFixed(1) + ' KB'
+  if (n < 1073741824) return (n / 1048576).toFixed(1) + ' MB'
+  return (n / 1073741824).toFixed(2) + ' GB'
+}
+
+export function fmtSpeed(n: number): string {
+  if (!n) return '0 B/s'
+  if (n < 1024) return n + ' B/s'
+  if (n < 1048576) return (n / 1024).toFixed(1) + ' KB/s'
+  return (n / 1048576).toFixed(2) + ' MB/s'
+}
+
+// 调试用：供主进程自动截图脚本切换页面（仅开发构建使用，不影响正常使用）
+if (typeof window !== 'undefined') {
+  ;(window as any).__xhjGo = (p: string) => go(p)
+}

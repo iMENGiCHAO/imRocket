@@ -1,0 +1,29 @@
+node_modules/
+out/
+dist/
+.DS_Store
+*.log
+
+# 备份目录（历史快照，不入库）
+docs/.bak-*
+docs/*.bak-*
+docs/.*.bak-*
+
+# 运行时与用户数据（绝不入库，含真实订阅/节点）
+*.yaml.bak
+*.json.bak
+config.yaml
+subscriptions.json
+nodes-export.json
+settings.json
+activity.jsonl
+.config/
+
+# 内核日志
+core-tun.log
+*.mmdb
+geosite.dat
+
+# 构建中间物
+*.tsbuildinfo
+.planning/

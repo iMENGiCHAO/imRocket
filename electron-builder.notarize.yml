@@ -1,0 +1,46 @@
+# macOS 签名与公证配置（按需启用）
+#
+# 为什么单独放：没有 Apple Developer ID 时，普通打包必须照常能出包；
+# 只有在拿到证书、且要发布给别人的时候，才用：
+#   npx electron-builder --mac dmg --config electron-builder.notarize.yml
+#
+# 需要的环境变量（别写进仓库）：
+#   APPLE_ID            你的 Apple ID
+#   APPLE_APP_SPECIFIC_PASSWORD  App 专用密码（不是登录密码）
+#   APPLE_TEAM_ID       开发者团队 ID
+appId: com.xiaohuojian.desktop
+productName: 小火箭
+directories:
+  output: dist
+  buildResources: build
+files:
+  - out/**
+  - package.json
+extraResources:
+  - from: resources/bin
+    to: bin
+  - from: resources/geo
+    to: geo
+asar: true
+mac:
+  category: public.app-category.utilities
+  icon: build/icon.icns
+  # 公证必须开 hardened runtime，否则 Apple 拒绝
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  notarize:
+    teamId: ${env.APPLE_TEAM_ID}
+    appleId: ${env.APPLE_ID}
+    appleIdPassword: ${env.APPLE_APP_SPECIFIC_PASSWORD}
+  target:
+    - target: dmg
+      arch:
+        - x64
+dmg:
+  contents:
+    - x: 130
+      y: 220
+    - x: 410
+      y: 220
+      type: link
+      path: /Applications

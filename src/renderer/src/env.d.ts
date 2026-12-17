@@ -1,0 +1,134 @@
+export {}
+
+declare global {
+  interface Window {
+    api: {
+      coreStatus: () => Promise<any>
+      coreRestart: () => Promise<boolean>
+      coreStart: () => Promise<boolean>
+      coreStop: () => Promise<boolean>
+      getSettings: () => Promise<any>
+      setSettings: (patch: Record<string, unknown>) => Promise<any>
+      applySettings: () => Promise<boolean>
+      resetSettings: () => Promise<boolean>
+      listSubs: () => Promise<any[]>
+      subNodes: () => Promise<Record<string, any[]>>
+      addSub: (p: { name: string; url?: string; content?: string }) => Promise<any>
+      refreshSub: (id: string) => Promise<any>
+      updateAllSubs: () => Promise<any>
+      removeSub: (id: string) => Promise<any>
+      updateSubMeta: (p: { id: string; name?: string; url?: string }) => Promise<any>
+      setSubFilter: (p: { id: string; filter?: string }) => Promise<any>
+      listProxies: () => Promise<any>
+      selectProxy: (group: string, name: string) => Promise<any>
+      testDelay: (name: string, method?: 'CONNECT' | 'TCP' | 'ICMP') => Promise<any>
+      proxyProviders: () => Promise<any>
+      getCustomGroups: () => Promise<any[]>
+      addGroup: (g: any) => Promise<any>
+      removeGroup: (id: string) => Promise<any>
+      selectGroup: (group: string, name: string) => Promise<any>
+      testGroup: (group: string) => Promise<any>
+      autoBestGroup: (group: string) => Promise<any>
+      autoBestAll: () => Promise<any>
+      applyScene: (id: string) => Promise<any>
+      setMode: (mode: string) => Promise<any>
+      setSysProxy: (on: boolean) => Promise<any>
+      getSysProxy: () => Promise<boolean>
+  guardStats: () => Promise<{ running: boolean; ticks: number; coreRestarts: number; nodeSwitches: number; proxyRestores: number; lastCheckAt: number; lastAction: string; lastError: string | null }>
+      detectProxy: () => Promise<any>
+      lanAddresses: () => Promise<any>
+      connections: () => Promise<any>
+      closeConnection: (id: string) => Promise<any>
+      closeAllConnections: () => Promise<any>
+      listRules: () => Promise<any>
+      getCustomRules: () => Promise<string[]>
+      exportRules: (format?: 'list' | 'yaml', path?: string) => Promise<any>
+      importRules: (path?: string) => Promise<any>
+      setCustomRules: (rules: string[]) => Promise<any>
+      getDns: () => Promise<any>
+      setDns: (dns: any) => Promise<any>
+      setTun: (enable: boolean, stack?: string) => Promise<any>
+      listRuleProviders: () => Promise<any>
+      addRuleProvider: (p: any) => Promise<any>
+      removeRuleProvider: (name: string) => Promise<any>
+      updateRuleProvider: (name: string) => Promise<any>
+      checkCoreUpdate: () => Promise<any>
+  updateCore: () => Promise<any>
+  rollbackCore: () => Promise<any>
+  appVersion: () => Promise<any>
+  checkUpdate: (feedUrl?: string) => Promise<any>
+  downloadUpdate: (feedUrl?: string) => Promise<any>
+  installUpdate: (file?: string) => Promise<any>
+  getActivity: () => Promise<any>
+  clearActivity: () => Promise<any>
+      getLogs: () => Promise<string[]>
+      getDnsLogs: () => Promise<any>
+      clearDnsLogs: () => Promise<any>
+      clearLogs: () => Promise<any>
+      getAutoStart: () => Promise<boolean>
+      setAutoStart: (on: boolean) => Promise<any>
+      traffic: () => Promise<any>
+      exportNodes: () => Promise<any>
+  shareNode: (name: string) => Promise<any>
+  shareAllNodes: () => Promise<any>
+  importConfig: (content: string) => Promise<any>
+  pickConfigFile: () => Promise<any>
+  pickQrImage: (filePath?: string) => Promise<any>
+      deleteAllNodes: () => Promise<any>
+      duplicateNode: (name: string) => Promise<any>
+      updateNode: (p: { name: string; patch: { name?: string; server?: string; port?: number } }) => Promise<any>
+      removeNodes: (names: string[]) => Promise<any>
+  setNodeChain: (p: { name: string; via?: string }) => Promise<any>
+      stats: () => Promise<any>
+      configPath: () => Promise<string>
+      openConfig: () => Promise<any>
+      compileConfig: () => Promise<any>
+      previewConfig: () => Promise<any>
+      testRule: (input: any) => Promise<any>
+      listProfiles: () => Promise<any>
+      createProfile: (input: any) => Promise<any>
+      saveProfile: (payload: any) => Promise<any>
+      renameProfile: (payload: any) => Promise<any>
+      duplicateProfile: (id: string) => Promise<any>
+      deleteProfile: (id: string) => Promise<any>
+      setProfileInclude: (payload: any) => Promise<any>
+      previewProfile: (id: string) => Promise<any>
+      applyProfile: (id: string) => Promise<any>
+      updateProfile: (id: string) => Promise<any>
+      exportProfile: (id: string) => Promise<any>
+      importProfile: () => Promise<any>
+      onTraffic: (cb: (d: any) => void) => () => void
+  onNavigate: (cb: (p: string) => void) => () => void
+      onLog: (cb: (d: any) => void) => () => void
+      onConnections: (cb: (d: any) => void) => () => void
+      onMemory: (cb: (d: any) => void) => () => void
+      onMode: (cb: (m: string) => void) => () => void
+      onSchemeUrl: (cb: (d: any) => void) => () => void
+      mitmStatus: () => Promise<any>
+      mitmStart: () => Promise<any>
+      mitmStop: () => Promise<any>
+      mitmSetHostnames: (list: string[]) => Promise<any>
+      mitmRecords: () => Promise<any>
+      mitmClear: () => Promise<any>
+      mitmExportCA: () => Promise<any>
+      mitmInstallCA: () => Promise<any>
+      rewriteGet: () => Promise<any>
+      rewriteSet: (cfg: any) => Promise<any>
+      hostsGet: () => Promise<any>
+      hostsSet: (lines: string[]) => Promise<any>
+      scriptsList: () => Promise<any>
+      scriptsSet: (list: any[]) => Promise<any>
+      scriptsTypes: () => Promise<any>
+      scriptsCronStatus: () => Promise<any[]>
+      scriptsEmitEvent: (event: string, payload?: any) => Promise<any>
+      scriptsTest: (code: string, ctx?: any) => Promise<any>
+      modulesList: () => Promise<any>
+      modulesSet: (list: any[]) => Promise<any>
+      modulesParse: (content: string, args?: Record<string, string>) => Promise<any>
+      modulesMerged: () => Promise<any>
+      modulesDownload: (url: string) => Promise<any>
+      notifyTest: () => Promise<any>
+      onSysProxy: (cb: (on: boolean) => void) => () => void
+    }
+  }
+}

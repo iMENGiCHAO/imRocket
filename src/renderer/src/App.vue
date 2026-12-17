@@ -1,0 +1,158 @@
+<script setup lang="ts">
+import { onMounted, onBeforeUnmount, watch, computed } from 'vue'
+import { S, loadSettings, loadCore, loadProxies, loadSubs, switchTab, go, toast } from './state'
+import Icon from './components/Icon.vue'
+import HomeView from './views/HomeView.vue'
+import NodesView from './views/NodesView.vue'
+import RulesView from './views/RulesView.vue'
+import ConnectionsView from './views/ConnectionsView.vue'
+import SettingsView from './views/SettingsView.vue'
+import SubsView from './views/SubsView.vue'
+import DnsView from './views/DnsView.vue'
+import LogsView from './views/LogsView.vue'
+import GroupsView from './views/GroupsView.vue'
+import ConfigView from './views/ConfigView.vue'
+import DataView from './views/DataView.vue'
+import RouteView from './views/RouteView.vue'
+import MitmView from './views/MitmView.vue'
+import RewriteView from './views/RewriteView.vue'
+import HostsView from './views/HostsView.vue'
+import ScriptsView from './views/ScriptsView.vue'
+import ModulesView from './views/ModulesView.vue'
+
+const tabs = [
+  { id: 'home', label: '首页', icon: 'home' },
+  { id: 'config', label: '配置', icon: 'folder' },
+  { id: 'data', label: '数据', icon: 'chart' },
+  { id: 'settings', label: '设置', icon: 'gear' }
+]
+
+// 二级页高亮所属 Tab（按页面归属固定，不随跳转来源变化）
+const rootOf: Record<string, string> = {
+  nodes: 'home', subs: 'settings', rules: 'config', conns: 'data', logs: 'data',
+  dns: 'config', groups: 'config', route: 'home', mitm: 'data', rewrite: 'data', hosts: 'data', scripts: 'data', modules: 'data'
+}
+
+// 主题：固定跟随系统（用户要求浅深自动适配，不提供手动切换与自定义配色）
+watch(
+  () => S.settings?.theme,
+  () => { document.documentElement.setAttribute('data-theme', 'system') },
+  { immediate: true }
+)
+// 已移除自定义配色：界面固定使用系统浅/深色与 Apple 风格默认色
+
+let offs: Array<() => void> = []
+let poll: any = null
+
+/** 机身等比缩放：窗口装不下 424×896 时整体缩小，保证 iPhone 机身始终完整可见 */
+
+onMounted(async () => {
+  await Promise.all([loadSettings(), loadCore(), loadProxies(), loadSubs()])
+
+  // 资源护栏：mihomo 每秒推送一次流量/连接/日志。
+  // 直接逐条写响应式状态会让 Vue 每秒重算整棵依赖树 —— 改为节流 + 批量合并。
+  let pendingTraffic: any = null
+  let pendingConns: any = null
+  const logBuffer: any[] = []
+  let flushTimer: any = null
+
+  function flush() {
+    flushTimer = null
+    if (pendingTraffic) {
+      // 原地改字段，不替换对象引用：避免触发依赖该对象的 computed 全部失效
+      const t = S.traffic
+      t.up = pendingTraffic.up || 0
+      t.down = pendingTraffic.down || 0
+      t.upTotal = pendingTraffic.upTotal || 0
+      t.downTotal = pendingTraffic.downTotal || 0
+      t.memory = pendingTraffic.memory || 0
+      t.connections = pendingTraffic.connections || 0
+      pendingTraffic = null
+    }
+    if (pendingConns) {
+      S.conns = pendingConns.connections || []
+      S.connsTotal = { upload: pendingConns.uploadTotal || 0, download: pendingConns.downloadTotal || 0 }
+      pendingConns = null
+    }
+    if (logBuffer.length) {
+      // 批量追加一次性触发更新，而不是每条日志一次
+      S.logs.push(...logBuffer.splice(0, logBuffer.length))
+      if (S.logs.length > 500) S.logs.splice(0, S.logs.length - 500)
+    }
+  }
+  function scheduleFlush() {
+    if (flushTimer) return
+    flushTimer = setTimeout(flush, 500)
+  }
+
+  offs.push(window.api.onTraffic((d) => { pendingTraffic = d; scheduleFlush() }))
+  offs.push(window.api.onLog((d) => { logBuffer.push(d); scheduleFlush() }))
+  offs.push(window.api.onConnections((d) => { pendingConns = d; scheduleFlush() }))
+  offs.push(window.api.onMemory((d) => {
+    if (!pendingTraffic) pendingTraffic = { ...S.traffic }
+    pendingTraffic.memory = d.inuse || 0
+    scheduleFlush()
+  }))
+  offs.push(window.api.onMode((m) => { S.settings.mode = m }))
+  offs.push(window.api.onNavigate((p: string) => { switchTab(p) }))
+  offs.push(window.api.onSysProxy((on) => { S.settings.sysProxyOn = on }))
+  // URL Scheme（shadowrocket://）唤起：节点链接 → 走 addSub 入库；订阅链接 → 同样走 addSub(url)
+  offs.push(window.api.onSchemeUrl(async (d: any) => {
+    try {
+      if (!d || !d.value) return
+      const r = await window.api.addSub(d.kind === 'sub' ? { name: 'URL Scheme 订阅', url: d.value } : { name: 'URL Scheme 节点', content: d.value })
+      toast('已通过链接导入，共 ' + (r?.proxyCount || 0) + ' 个节点')
+      await loadSubs()
+      await loadProxies()
+    } catch (e: any) { toast('链接导入失败：' + (e.message || e), true) }
+  }))
+  try { const t = await window.api.traffic(); S.traffic = t } catch {}
+  poll = setInterval(async () => {
+    try {
+      const c = await window.api.coreStatus()
+      if (c.running !== S.core?.running || c.pid !== S.core?.pid) {
+        S.core = c
+        if (c.running) await loadProxies()
+      }
+    } catch {}
+  }, 2000)
+})
+
+onBeforeUnmount(() => { offs.forEach((f) => f()); if (poll) clearInterval(poll) })
+</script>
+
+<template>
+  <div class="app-shell">
+    <div class="phone">
+      <div class="screen">
+        <HomeView v-if="S.page === 'home'" />
+        <ConfigView v-else-if="S.page === 'config'" />
+        <DataView v-else-if="S.page === 'data'" />
+        <ConnectionsView v-else-if="S.page === 'conns'" />
+        <SettingsView v-else-if="S.page === 'settings'" />
+        <NodesView v-else-if="S.page === 'nodes'" />
+        <RulesView v-else-if="S.page === 'rules'" />
+        <SubsView v-else-if="S.page === 'subs'" />
+        <DnsView v-else-if="S.page === 'dns'" />
+        <LogsView v-else-if="S.page === 'logs'" />
+        <GroupsView v-else-if="S.page === 'groups'" />
+        <RouteView v-else-if="S.page === 'route'" />
+        <MitmView v-else-if="S.page === 'mitm'" />
+        <RewriteView v-else-if="S.page === 'rewrite'" />
+        <HostsView v-else-if="S.page === 'hosts'" />
+        <ScriptsView v-else-if="S.page === 'scripts'" />
+        <ModulesView v-else-if="S.page === 'modules'" />
+      </div>
+
+      <div class="tabbar">
+        <div role="button" tabindex="0" v-kb v-for="t in tabs" :key="t.id" class="tab" :class="{ active: (rootOf[S.page] || S.page) === t.id }" @click="switchTab(t.id)" aria-label="tab">
+          <Icon :name="t.icon" :size="24" />
+          <span class="tab-label">{{ t.label }}</span>
+        </div>
+      </div>
+
+    </div>
+
+    <div v-if="S.toast" class="toast" :class="{ err: S.toastErr }">{{ S.toast }}</div>
+  </div>
+</template>

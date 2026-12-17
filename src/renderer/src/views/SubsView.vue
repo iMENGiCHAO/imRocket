@@ -1,0 +1,299 @@
+<script setup lang="ts">
+import { ref } from 'vue'
+import { S, loadSubs, loadProxies, toast, go, switchTab, back } from '../state'
+import Icon from '../components/Icon.vue'
+import jsQR from 'jsqr'
+
+const url = ref('')
+const name = ref('')
+const text = ref('')
+const nodeLink = ref('')
+const nodeName = ref('')
+const busy = ref('')
+
+async function add() {
+  if (!url.value.trim() && !text.value.trim()) { toast('请填订阅链接或粘贴配置', true); return }
+  busy.value = 'add'
+  try {
+    const r = await window.api.addSub({ name: name.value.trim() || undefined, url: url.value.trim() || undefined, content: text.value.trim() || undefined })
+    toast('订阅已导入，共 ' + r.proxyCount + ' 个节点')
+    url.value = ''; name.value = ''; text.value = ''
+    await loadSubs(); await loadProxies()
+  } catch (e: any) { toast('导入失败：' + (e.message || e), true) }
+  busy.value = ''
+}
+
+async function addNode() {
+  const link = nodeLink.value.trim()
+  if (!link) { toast('请粘贴节点链接', true); return }
+  busy.value = 'node'
+  try {
+    const r = await window.api.addSub({ name: nodeName.value.trim() || undefined, content: link })
+    toast('节点已添加，共 ' + r.proxyCount + ' 个节点')
+    nodeLink.value = ''; nodeName.value = ''
+    await loadSubs(); await loadProxies()
+  } catch (e: any) { toast('节点链接导入失败：' + (e.message || e), true) }
+  busy.value = ''
+}
+
+// ---- 二维码图片扫码导入（MATRIX 能力边界：扫码导入） ----
+const qrPreview = ref<{ kind: 'node' | 'sub'; text: string; file: string } | null>(null)
+const NODE_URI_RE = /^(vmess|vless|ss|ssr|trojan|hysteria2|hy2|tuic|anytls|snell|socks5|socks):\/\//i
+
+async function decodeQrFromDataUrl(dataUrl: string): Promise<string> {
+  const img = new Image()
+  await new Promise<void>((resolve, reject) => {
+    img.onload = () => resolve()
+    img.onerror = () => reject(new Error('图片解码失败'))
+    img.src = dataUrl
+  })
+  const w = img.naturalWidth || img.width
+  const h = img.naturalHeight || img.height
+  if (!w || !h) throw new Error('图片尺寸无效')
+  const canvas = document.createElement('canvas')
+  canvas.width = w; canvas.height = h
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })
+  if (!ctx) throw new Error('无法创建画布')
+  ctx.drawImage(img, 0, 0, w, h)
+  const data = ctx.getImageData(0, 0, w, h)
+  const res = jsQR(data.data, w, h)
+  return res?.data ? String(res.data).trim() : ''
+}
+
+async function scanQr() {
+  busy.value = 'qr'
+  try {
+    const tp = (window as any).__xhjQrTestPath
+    const r = await window.api.pickQrImage(typeof tp === 'string' ? tp : undefined)
+    if (!r || r.canceled) { busy.value = ''; return }
+    if (!r.ok || !r.dataUrl) { toast('读取图片失败：' + (r.message || ''), true); busy.value = ''; return }
+    const text = await decodeQrFromDataUrl(r.dataUrl)
+    if (!text) { toast('图片里没有识别到二维码', true); busy.value = ''; return }
+    if (NODE_URI_RE.test(text)) qrPreview.value = { kind: 'node', text, file: r.name || '' }
+    else if (/^https?:\/\//i.test(text)) qrPreview.value = { kind: 'sub', text, file: r.name || '' }
+    else { toast('二维码内容不是节点或订阅链接：' + text.slice(0, 60), true) }
+  } catch (e: any) { toast('扫码失败：' + (e.message || e), true) }
+  busy.value = ''
+}
+
+async function importQr() {
+  const p = qrPreview.value
+  if (!p) return
+  busy.value = 'qr-import'
+  try {
+    const payload: any = { name: p.kind === 'sub' ? '扫码订阅' : '扫码节点' }
+    if (p.kind === 'sub') payload.url = p.text
+    else payload.content = p.text
+    const r = await window.api.addSub(payload)
+    toast('扫码导入成功，共 ' + r.proxyCount + ' 个节点')
+    qrPreview.value = null
+    await loadSubs(); await loadProxies()
+  } catch (e: any) { toast('扫码导入失败：' + (e.message || e), true) }
+  busy.value = ''
+}
+
+async function refresh(id: string) {
+  busy.value = id
+  try { const r = await window.api.refreshSub(id); toast('已更新，共 ' + r.proxyCount + ' 个节点'); await loadSubs(); await loadProxies() }
+  catch (e: any) { toast('更新失败：' + (e.message || e), true) }
+  busy.value = ''
+}
+
+async function updateAll() {
+  busy.value = 'all'
+  try { const r = await window.api.updateAllSubs(); toast('更新完成：成功 ' + r.ok + '，失败 ' + r.fail); await loadSubs(); await loadProxies() }
+  catch (e: any) { toast('更新失败', true) }
+  busy.value = ''
+}
+
+async function remove(id: string) {
+  busy.value = id
+  try { await window.api.removeSub(id); toast('订阅已删除'); await loadSubs(); await loadProxies() }
+  catch (e: any) { toast('删除失败', true) }
+  busy.value = ''
+}
+
+// ---- 订阅右键菜单（交互-P0-1）：更新 / 测试全部 / 编辑 / 删除 ----
+const subMenu = ref<{ x: number; y: number; sub: any } | null>(null)
+const editForm = ref<{ id: string; name: string; url: string } | null>(null)
+
+function openSubMenu(ev: MouseEvent, s: any) {
+  const x = Math.min(ev.clientX, window.innerWidth - 190)
+  const y = Math.min(ev.clientY, window.innerHeight - 220)
+  subMenu.value = { x: Math.max(8, x), y: Math.max(8, y), sub: s }
+}
+
+async function testSub(s: any) {
+  subMenu.value = null
+  busy.value = s.id
+  try {
+    const map = await window.api.subNodes()
+    const nodes = map[s.id] || []
+    if (!nodes.length) { toast('该订阅没有节点'); busy.value = ''; return }
+    let ok = 0
+    for (let i = 0; i < nodes.length; i += 8) {
+      const batch = nodes.slice(i, i + 8)
+      await Promise.all(batch.map(async (n: any) => {
+        try {
+          const r = await window.api.testDelay(n.name)
+          if (typeof r?.delay === 'number') { S.delays[n.name] = r.delay; ok++ }
+          else S.delays[n.name] = 'timeout'
+        } catch { S.delays[n.name] = 'timeout' }
+      }))
+    }
+    toast('测试完成：' + ok + '/' + nodes.length + ' 可用')
+  } catch (e: any) { toast('测试失败：' + (e.message || e), true) }
+  busy.value = ''
+}
+
+function menuEdit(s: any) {
+  subMenu.value = null
+  editForm.value = { id: s.id, name: s.name || '', url: s.url || '' }
+}
+
+async function saveEdit() {
+  const f = editForm.value
+  if (!f) return
+  if (!f.name.trim()) { toast('订阅名称不能为空', true); return }
+  try {
+    await window.api.updateSubMeta({ id: f.id, name: f.name.trim(), url: f.url.trim() })
+    editForm.value = null
+    toast('订阅已保存')
+    await loadSubs()
+  } catch (e: any) { toast('保存失败：' + (e.message || e), true) }
+}
+
+// 订阅节点筛选（Shadowrocket 首页 > 订阅 ⓘ > 过滤）：正则或 $server 批量整理脚本
+const filterForm = ref<{ id: string; name: string; filter: string } | null>(null)
+function menuFilter(s: any) {
+  subMenu.value = null
+  filterForm.value = { id: s.id, name: s.name || '', filter: s.filter || '' }
+}
+async function saveFilter() {
+  const f = filterForm.value
+  if (!f) return
+  busy.value = 'filter'
+  try {
+    const r = await window.api.setSubFilter({ id: f.id, filter: f.filter })
+    filterForm.value = null
+    toast('筛选已保存，保留 ' + r.nodeCount + ' 个节点')
+    await loadSubs(); await loadProxies()
+  } catch (e: any) { toast('筛选失败：' + (e.message || e), true) }
+  busy.value = ''
+}
+
+async function menuRemove(s: any) {
+  subMenu.value = null
+  await remove(s.id)
+}
+</script>
+
+<template>
+  <div class="navbar">
+    <div role="button" tabindex="0" v-kb class="nav-left" @click="back()" aria-label="nav-left"><span class="chevron-back"><Icon name="chevron-left" :size="20" /></span>返回</div>
+    <div class="nav-title">订阅</div>
+    <div role="button" tabindex="0" v-kb class="nav-right" @click="updateAll" aria-label="nav-right">{{ busy === 'all' ? '…' : '全部更新' }}</div>
+  </div>
+
+  <div class="section" style="margin-top:14px">
+    <div class="section-header">添加节点链接</div>
+    <div class="group">
+      <div class="row"><div class="row-main"><input class="field" v-model="nodeName" placeholder="备注名（可选）" /></div></div>
+      <div class="row"><div class="row-main">
+        <textarea class="field" v-model="nodeLink" rows="3" placeholder="vmess:// vless:// ss:// trojan:// hysteria2:// 可多行"></textarea>
+      </div></div>
+    </div>
+    <button class="btn primary" style="width:100%;margin-top:10px" :disabled="busy === 'node'" @click="addNode" aria-label="导入操作">{{ busy === 'node' ? '添加中…' : '添加节点链接' }}</button>
+    <button class="btn" style="width:100%;margin-top:8px" :disabled="busy === 'qr'" @click="scanQr" aria-label="二维码图片扫码导入">{{ busy === 'qr' ? '识别中…' : '从二维码图片扫码导入' }}</button>
+    <div class="section-footer">支持 vmess / vless / ss / trojan / hysteria2 等链接，可一次粘贴多条；也可以选择二维码截图/图片直接扫码导入节点或订阅。</div>
+  </div>
+
+  <div class="section">
+    <div class="section-header">添加订阅</div>
+    <div class="group">
+      <div class="row"><div class="row-main"><input class="field" v-model="name" placeholder="备注名（可选）" /></div></div>
+      <div class="row"><div class="row-main"><input class="field" v-model="url" placeholder="订阅链接 https://…" /></div></div>
+      <div class="row"><div class="row-main">
+        <textarea class="field" v-model="text" rows="3" placeholder="或粘贴 clash YAML / base64 节点 / 节点链接"></textarea>
+      </div></div>
+    </div>
+    <button class="btn primary" style="width:100%;margin-top:10px" :disabled="busy === 'add'" @click="add" aria-label="add">{{ busy === 'add' ? '导入中…' : '导入订阅' }}</button>
+    <div class="section-footer">支持 Clash YAML、base64 节点列表、节点链接。</div>
+  </div>
+
+  <div class="section">
+    <div class="section-header">我的订阅（{{ S.subs.length }}）</div>
+    <div class="group">
+      <div v-if="!S.subs.length" class="empty">还没有订阅</div>
+      <div v-for="s in S.subs" :key="s.id" class="row sub-row" @contextmenu.prevent="openSubMenu($event, s)">
+        <div class="row-main">
+          <div class="row-title">{{ s.name }}</div>
+          <div class="row-sub">{{ s.nodeCount }} 个节点 · {{ s.updatedAt ? new Date(s.updatedAt).toLocaleString() : '—' }}</div>
+          <div v-if="s.filter" class="row-sub">筛选：{{ s.filter.slice(0, 48) }}{{ s.filter.length > 48 ? '…' : '' }}</div>
+        </div>
+        <button class="btn btn-sm" :disabled="!!busy" @click="refresh(s.id)" aria-label="更新订阅">{{ busy === s.id ? '…' : '更新' }}</button>
+        <button class="btn btn-sm danger" :disabled="!!busy" @click="remove(s.id)" aria-label="删除">删除</button>
+        <button class="btn btn-sm" @click.stop="openSubMenu($event, s)" aria-label="订阅更多操作"><Icon name="ellipsis" :size="16" /></button>
+      </div>
+    </div>
+  </div>
+
+  <div class="sr-hint">右键订阅行（或点 •••）可更新、测试全部、过滤、编辑、删除。</div>
+
+  <!-- 订阅右键菜单 -->
+  <div v-if="subMenu" class="ctx-mask" role="button" tabindex="0" v-kb @click="subMenu = null" @contextmenu.prevent="subMenu = null" aria-label="关闭订阅菜单">
+    <div class="ctx-menu" :style="{ left: subMenu.x + 'px', top: subMenu.y + 'px' }">
+      <div class="ctx-title">{{ subMenu.sub.name }}</div>
+      <button class="ctx-item" @click="refresh(subMenu.sub.id); subMenu = null" aria-label="更新订阅菜单">更新</button>
+      <button class="ctx-item" @click="testSub(subMenu.sub)" aria-label="测试全部节点">测试全部</button>
+      <button class="ctx-item" @click="menuFilter(subMenu.sub)" aria-label="过滤订阅节点">过滤</button>
+      <button class="ctx-item" @click="menuEdit(subMenu.sub)" aria-label="编辑订阅">编辑</button>
+      <button class="ctx-item danger" @click="menuRemove(subMenu.sub)" aria-label="删除订阅菜单">删除</button>
+    </div>
+  </div>
+
+  <!-- 扫码识别结果确认 -->
+  <div v-if="qrPreview" class="sr-sheet-mask" @click="qrPreview = null">
+    <div class="sr-sheet" @click.stop>
+      <div class="sr-sheet-title">扫码结果 · {{ qrPreview.kind === 'sub' ? '订阅链接' : '节点链接' }}</div>
+      <div class="section-footer" style="text-align:left;margin:8px 0;word-break:break-all;max-height:120px;overflow:auto">{{ qrPreview.text.slice(0, 300) }}</div>
+      <div class="sr-sheet-btns">
+        <button class="sr-sheet-btn" @click="qrPreview = null" aria-label="取消扫码导入">取消</button>
+        <button class="sr-sheet-btn primary" :disabled="busy === 'qr-import'" @click="importQr" aria-label="确认导入扫码内容">{{ busy === 'qr-import' ? '导入中…' : '导入' }}</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 订阅节点过滤 -->
+  <div v-if="filterForm" class="sr-sheet-mask" @click="filterForm = null">
+    <div class="sr-sheet" @click.stop>
+      <div class="sr-sheet-title">过滤节点 · {{ filterForm.name }}</div>
+      <div class="group" style="margin-top:10px">
+        <div class="row"><div class="row-main">
+          <textarea class="field" v-model="filterForm.filter" rows="5" aria-label="订阅筛选规则"
+            placeholder="留空=不过滤；正则示例：&#10;/A|B/  保留含 A 或 B 的节点&#10;/^((?!(A|B)).)*$/  排除含 A 或 B 的节点&#10;批量脚本示例：&#10;$server.title = 'abc' + $server.title&#10;$server.chain = '订阅名/节点名'&#10;$server.mux = 1"></textarea>
+        </div></div>
+      </div>
+      <div class="section-footer" style="text-align:left;margin-top:8px">普通文本按节点名正则过滤；含 $server 时按脚本逐节点执行，可改 title / host / reserved / mux / chain。</div>
+      <div class="sr-sheet-btns">
+        <button class="sr-sheet-btn" @click="filterForm = null" aria-label="取消过滤">取消</button>
+        <button class="sr-sheet-btn primary" :disabled="busy === 'filter'" @click="saveFilter" aria-label="保存订阅筛选">{{ busy === 'filter' ? '保存中…' : '保存' }}</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 编辑订阅 -->
+  <div v-if="editForm" class="sr-sheet-mask" @click="editForm = null">
+    <div class="sr-sheet" @click.stop>
+      <div class="sr-sheet-title">编辑订阅</div>
+      <div class="group" style="margin-top:10px">
+        <div class="row"><div class="row-main"><input class="field" v-model="editForm.name" placeholder="订阅名称" aria-label="订阅名称" /></div></div>
+        <div class="row"><div class="row-main"><input class="field" v-model="editForm.url" placeholder="订阅链接（本地节点可留空）" aria-label="订阅链接" /></div></div>
+      </div>
+      <div class="sr-sheet-btns">
+        <button class="sr-sheet-btn" @click="editForm = null" aria-label="取消">取消</button>
+        <button class="sr-sheet-btn primary" @click="saveEdit" aria-label="保存">保存</button>
+      </div>
+    </div>
+  </div>
+</template>

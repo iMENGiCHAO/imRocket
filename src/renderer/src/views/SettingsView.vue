@@ -1,0 +1,488 @@
+
+<script setup lang="ts">
+import { ref, onMounted } from 'vue'
+import { S, toast, toggleSysProxy, toggleTun, go, switchTab, toggleSortByPing } from '../state'
+import Icon from '../components/Icon.vue'
+import logoUrl from '../assets/logo.png'
+
+
+// ---- 模板事件处理（不能在模板里直接写 window.api：Vue 模板会解析成 _ctx.window 导致 undefined.api） ----
+function openConfigDir() { window.api.openConfig() }
+async function testNotify() { try { await window.api.notifyTest(); toast('已发送测试通知') } catch (e: any) { toast('通知失败：' + (e.message || e), true) } }
+async function resetAll() {
+  await window.api.resetSettings()
+  switchTab('settings')
+  toast('已恢复默认设置')
+}
+
+const autoStart = ref(false)
+
+// ---- 软件更新 ----
+const appVersion = ref('')
+const feedUrl = ref('')
+const updateState = ref<{ status: 'idle' | 'checking' | 'found' | 'latest' | 'downloading' | 'error'; text: string; file?: string; version?: string }>({ status: 'idle', text: '' })
+
+async function saveFeedUrl() {
+  const url = feedUrl.value.trim()
+  if ((S.settings as any)?.updateFeedUrl === url) return
+  await patch({ updateFeedUrl: url })
+  toast(url ? '更新源已保存' : '已清空更新源')
+}
+
+async function checkUpdate() {
+  updateState.value = { status: 'checking', text: '正在检查…' }
+  try {
+    const r: any = await window.api.checkUpdate(feedUrl.value.trim() || undefined)
+    if (!r?.ok) { updateState.value = { status: 'error', text: r?.reason || '检查失败' }; return }
+    if (!r.hasUpdate) { updateState.value = { status: 'latest', text: '已是最新版本 ' + r.current }; toast('已是最新版本'); return }
+    updateState.value = { status: 'found', text: '发现新版本 ' + r.info.version, version: r.info.version }
+    toast('发现新版本 ' + r.info.version)
+  } catch (e: any) {
+    updateState.value = { status: 'error', text: String(e?.message || e) }
+  }
+}
+
+const coreVersion = ref('')
+const coreState = ref<{ status: 'idle' | 'checking' | 'found' | 'latest' | 'updating' | 'error'; text: string; version?: string }>({ status: 'idle', text: '' })
+
+async function checkCoreUpdate() {
+  coreState.value = { status: 'checking', text: '正在检查…' }
+  try {
+    const r: any = await window.api.checkCoreUpdate()
+    if (!r?.ok) { coreState.value = { status: 'error', text: r?.reason || '检查失败' }; return }
+    coreVersion.value = r.current || ''
+    if (!r.hasUpdate) { coreState.value = { status: 'latest', text: '内核已是最新 ' + r.current }; toast('内核已是最新版本'); return }
+    coreState.value = { status: 'found', text: '新内核 ' + r.info.version, version: r.info.version }
+    toast('发现新内核 ' + r.info.version)
+  } catch (e: any) {
+    coreState.value = { status: 'error', text: String(e?.message || e) }
+  }
+}
+
+async function rollbackCore() {
+  try {
+    const r: any = await window.api.rollbackCore()
+    if (!r?.ok) { toast(r?.reason || '回滚失败', true); return }
+    coreState.value = { status: 'idle', text: '已回滚到上一个内核' }
+    toast('已回滚到上一个内核')
+  } catch (e: any) { toast(String(e?.message || e), true) }
+}
+
+async function updateCore() {
+  coreState.value = { status: 'updating', text: '正在下载并替换内核…' }
+  try {
+    const r: any = await window.api.updateCore()
+    if (!r?.ok) { coreState.value = { status: 'error', text: r?.reason || '升级失败' }; toast(r?.reason || '升级失败', true); return }
+    coreVersion.value = r.version || ''
+    coreState.value = { status: 'latest', text: '已升级到 ' + r.version }
+    toast('内核已升级到 ' + r.version)
+  } catch (e: any) {
+    coreState.value = { status: 'error', text: String(e?.message || e) }
+  }
+}
+
+async function downloadAndInstall() {
+  updateState.value = { status: 'downloading', text: '正在下载更新包…' }
+  try {
+    const r: any = await window.api.downloadUpdate(feedUrl.value.trim() || undefined)
+    if (!r?.ok) { updateState.value = { status: 'error', text: r?.reason || '下载失败' }; toast(r?.reason || '下载失败', true); return }
+    updateState.value = { status: 'downloading', text: '下载完成，正在安装（需要输入 Mac 密码）…', file: r.file, version: r.version }
+    const ins: any = await window.api.installUpdate(r.file)
+    if (!ins?.ok) { updateState.value = { status: 'error', text: ins?.reason || '安装失败' }; toast(ins?.reason || '安装失败', true); return }
+    toast('更新已安装，即将重启')
+    setTimeout(() => window.location.reload(), 800)
+  } catch (e: any) {
+    updateState.value = { status: 'error', text: String(e?.message || e) }
+  }
+}
+const delayMethod = ref<'CONNECT' | 'TCP'>('CONNECT')
+onMounted(async () => {
+  autoStart.value = await window.api.getAutoStart()
+  try {
+    const s: any = await window.api.getSettings()
+    delayMethod.value = s.delayMethod || 'CONNECT'
+    feedUrl.value = s.updateFeedUrl || ''
+    try { const v: any = await window.api.appVersion(); appVersion.value = v?.version || '' } catch {}
+    const realProxy = await window.api.getSysProxy()
+    if (typeof realProxy === 'boolean') S.settings.sysProxyOn = realProxy
+    lanInfo.value = await window.api.lanAddresses()
+  } catch {}
+})
+
+async function toggleAutoStart() {
+  const next = !autoStart.value
+  autoStart.value = await window.api.setAutoStart(next)
+  toast(autoStart.value ? '已开启开机自启' : '已关闭开机自启')
+}
+
+async function patch(p: any) {
+  try { S.settings = await window.api.setSettings(p) } catch { toast('保存失败', true) }
+}
+
+async function apply() {
+  try { await window.api.applySettings(); toast('设置已保存并应用') } catch (e: any) { toast('应用失败：' + (e.message || e), true) }
+}
+
+function setDelayMethod(m: 'CONNECT' | 'TCP') {
+  delayMethod.value = m
+  patch({ delayMethod: m })
+  toast('延迟测试方法：' + m)
+}
+
+async function toggleFrontProxy() {
+  const cur = (S.settings as any)?.frontProxy || { enable: false, type: 'socks5', server: '', port: 1080, username: '', password: '' }
+  if (!cur.enable && (!cur.server || !Number(cur.port))) { toast('请先填写前置代理服务器和端口', true); return }
+  await patch({ frontProxy: { ...cur, enable: !cur.enable } })
+  if (cur.enable || (cur.server && Number(cur.port))) await apply()
+}
+
+const detectOpen = ref(false)
+const detectBusy = ref(false)
+const detectRes = ref<any>(null)
+const lanInfo = ref<any>(null)
+async function runDetect() {
+  detectOpen.value = true
+  detectBusy.value = true
+  try { detectRes.value = await window.api.detectProxy() } catch (e: any) { detectRes.value = { summary: '检测失败：' + (e.message || e), error: true } }
+  detectBusy.value = false
+}
+async function toggleLan() {
+  await patch({ allowLan: !S.settings.allowLan })
+  await apply()
+  try { lanInfo.value = await window.api.lanAddresses() } catch {}
+}
+async function copyLan(url: string) {
+  try { await navigator.clipboard.writeText(url); toast('已复制代理共享地址：' + url) } catch { toast('复制失败，请手动复制：' + url, true) }
+}
+
+const nodeCount = () => (S.proxies?.proxies?.['PROXY']?.all?.length ? (S.proxies.proxies['PROXY'].all.length - 1) + ' 个节点' : '暂无节点')
+
+</script>
+
+<template>
+  <div class="navbar">
+    <div class="nav-left"></div>
+    <div class="nav-title">设置</div>
+    <div class="nav-right"></div>
+  </div>
+
+  <!-- 软件更新 -->
+  <div class="section" style="margin-top:14px">
+    <div class="section-header">软件更新</div>
+    <div class="group">
+      <div class="row no-icon">
+        <div class="row-main"><div class="row-title">当前版本</div>
+          <div class="row-sub">小火箭 {{ appVersion || '—' }}</div></div>
+        <span class="row-value">{{ updateState.text || '—' }}</span>
+      </div>
+      <div class="row">
+        <div class="icon blue"><Icon name="cloud" :size="18" /></div>
+        <div class="row-main"><div class="row-title">更新源</div>
+          <div class="row-sub">填入更新 JSON 地址后才可检查更新</div></div>
+      </div>
+      <div class="row no-icon">
+        <input class="field-box" style="width:100%" v-model="feedUrl" placeholder="https://example.com/update.json" aria-label="更新源地址" @blur="saveFeedUrl" />
+      </div>
+      <div class="row">
+        <div class="icon blue"><Icon name="refresh" :size="18" /></div>
+        <div class="row-main"><div class="row-title">检查更新</div>
+          <div class="row-sub">从更新源获取最新版本信息</div></div>
+        <button class="btn btn-sm" :disabled="updateState.status === 'checking' || updateState.status === 'downloading'" @click="checkUpdate" aria-label="检查更新">检查</button>
+      </div>
+      <div class="row">
+        <div class="icon blue"><Icon name="cube" :size="18" /></div>
+        <div class="row-main"><div class="row-title">内核版本</div>
+          <div class="row-sub">mihomo {{ coreVersion || S.core?.version || '—' }} · 独立升级</div></div>
+        <button class="btn btn-sm" :disabled="coreState.status === 'checking' || coreState.status === 'updating'" @click="checkCoreUpdate" aria-label="检查内核更新">检查</button>
+      </div>
+      <div v-if="coreState.status === 'found'" class="row no-icon">
+        <div class="row-main"><div class="row-title">发现新内核 {{ coreState.version }}</div>
+          <div class="row-sub">替换失败会自动回滚到旧内核</div></div>
+        <button class="btn btn-sm primary" @click="updateCore" aria-label="升级内核">升级</button>
+      </div>
+      <div v-if="coreState.status !== 'idle'" class="row no-icon">
+        <div class="row-main"><div class="row-sub">{{ coreState.text }}</div></div>
+        <button class="btn btn-sm" @click="rollbackCore" aria-label="回滚内核">回滚</button>
+      </div>
+      <div v-if="updateState.status === 'found'" class="row no-icon">
+        <div class="row-main"><div class="row-title">发现新版本 {{ updateState.version }}</div>
+          <div class="row-sub">下载完成后会提示输入 Mac 密码完成安装</div></div>
+        <button class="btn btn-sm primary" @click="downloadAndInstall" aria-label="下载并安装">下载安装</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 高级 -->
+  <div class="section" style="margin-top:14px">
+    <div class="section-header">高级</div>
+    <div class="group">
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="setDelayMethod(delayMethod === 'CONNECT' ? 'TCP' : 'CONNECT')" aria-label="row clickable">
+        <div class="icon blue"><Icon name="gauge" :size="18" /></div>
+        <div class="row-main"><div class="row-title">延迟测试方法</div></div>
+        <span class="row-value">{{ delayMethod }}<Icon name="chevron-right" :size="12" /></span>
+      </div>
+      <div class="row no-icon">
+        <div class="row-main"><div class="row-title">内核状态</div>
+          <div class="row-sub">{{ S.core?.running ? '运行中 · PID ' + S.core?.pid : '未运行' }}</div></div>
+        <span class="pill" :class="S.core?.running ? 'fast' : 'slow'">{{ S.core?.running ? '正常' : '停止' }}</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- 代理 -->
+  <div class="section">
+    <div class="section-header">代理</div>
+    <div class="group">
+      <div class="row">
+        <div class="icon blue"><Icon name="wifi" :size="18" /></div>
+        <div class="row-main"><div class="row-title">系统代理</div>
+          <div class="row-sub">127.0.0.1:{{ S.settings?.mixedPort }}</div></div>
+        <button class="ios-switch" :class="{ on: S.settings?.sysProxyOn }" @click="toggleSysProxy" aria-label="系统代理开关"></button>
+      </div>
+      <div class="row">
+        <div class="icon blue"><Icon name="shield" :size="18" /></div>
+        <div class="row-main"><div class="row-title">TUN 模式</div>
+          <div class="row-sub">接管所有流量，需管理员授权</div></div>
+        <button class="ios-switch" :class="{ on: S.settings?.tun?.enable }" @click="toggleTun" aria-label="TUN 模式开关"></button>
+      </div>
+      <div class="row no-icon">
+        <div class="row-main"><div class="row-title">允许局域网连接</div></div>
+        <button class="ios-switch" :class="{ on: S.settings?.allowLan }" @click="patch({ allowLan: !S.settings.allowLan }).then(apply)" aria-label="允许局域网连接"></button>
+      </div>
+      <div class="row no-icon">
+        <div class="row-main"><div class="row-title">混合端口</div></div>
+        <input type="number" :value="S.settings?.mixedPort"
+          style="width:76px;text-align:right;border:none;outline:none;font-size:16px;color:var(--secondary);background:transparent"
+          @change="patch({ mixedPort: Number(($event.target as HTMLInputElement).value) }).then(apply)" />
+      </div>
+      <div class="row no-icon">
+        <div class="row-main"><div class="row-title">TCP 并发</div></div>
+        <button class="ios-switch" :class="{ on: S.settings?.tcpConcurrent !== false }" @click="patch({ tcpConcurrent: S.settings.tcpConcurrent === false }).then(apply)" aria-label="TCP 并发"></button>
+      </div>
+      <div class="row no-icon">
+        <div class="row-main"><div class="row-title">禁用 STUN</div>
+          <div class="row-sub">拦截 WebRTC STUN 端口（UDP 3478/5349/19302/19303）</div></div>
+        <button class="ios-switch" :class="{ on: !!S.settings?.disableStun }" @click="patch({ disableStun: !S.settings?.disableStun }).then(apply)" aria-label="禁用 STUN"></button>
+      </div>
+      <div class="row no-icon">
+        <div class="row-main"><div class="row-title">前置代理</div>
+          <div class="row-sub">所有节点流量先经 HTTP/SOCKS5 前置代理转发</div></div>
+        <button class="ios-switch" :class="{ on: !!S.settings?.frontProxy?.enable }" @click="toggleFrontProxy" aria-label="前置代理开关"></button>
+      </div>
+      <template v-if="S.settings?.frontProxy?.enable">
+        <div class="row no-icon">
+          <div class="row-main"><div class="row-title">类型</div></div>
+          <select :value="S.settings.frontProxy.type" @change="patch({ frontProxy: { ...S.settings.frontProxy, type: ($event.target as HTMLSelectElement).value } }).then(apply)" aria-label="前置代理类型" style="border:none;background:transparent;color:var(--secondary)">
+            <option value="socks5">SOCKS5</option><option value="http">HTTP</option>
+          </select>
+        </div>
+        <div class="row no-icon"><div class="row-main"><div class="row-title">服务器</div></div>
+          <input class="field" style="width:150px;text-align:right" :value="S.settings.frontProxy.server" @change="patch({ frontProxy: { ...S.settings.frontProxy, server: ($event.target as HTMLInputElement).value } }).then(apply)" placeholder="127.0.0.1" aria-label="前置代理服务器" /></div>
+        <div class="row no-icon"><div class="row-main"><div class="row-title">端口</div></div>
+          <input class="field" type="number" style="width:80px;text-align:right" :value="S.settings.frontProxy.port" @change="patch({ frontProxy: { ...S.settings.frontProxy, port: Number(($event.target as HTMLInputElement).value) } }).then(apply)" aria-label="前置代理端口" /></div>
+        <div class="row no-icon"><div class="row-main"><div class="row-title">用户名</div></div>
+          <input class="field" style="width:150px;text-align:right" :value="S.settings.frontProxy.username || ''" @change="patch({ frontProxy: { ...S.settings.frontProxy, username: ($event.target as HTMLInputElement).value } }).then(apply)" aria-label="前置代理用户名" /></div>
+        <div class="row no-icon"><div class="row-main"><div class="row-title">密码</div></div>
+          <input class="field" type="password" style="width:150px;text-align:right" :value="S.settings.frontProxy.password || ''" @change="patch({ frontProxy: { ...S.settings.frontProxy, password: ($event.target as HTMLInputElement).value } }).then(apply)" aria-label="前置代理密码" /></div>
+      </template>
+    </div>
+  </div>
+
+  <!-- 检测代理 -->
+  <div class="section">
+    <div class="section-header">检测代理</div>
+    <div class="group">
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="runDetect" aria-label="检测代理">
+        <div class="icon blue"><Icon name="shield" :size="18" /></div>
+        <div class="row-main"><div class="row-title">检测代理状态</div><div class="row-sub">内核 / 控制器 / 混合端口 / HTTP 代理 / DNS / 系统代理</div></div>
+        <span class="chev"><Icon name="chevron-right" :size="18" /></span>
+      </div>
+    </div>
+  </div>
+
+  <!-- 代理共享 -->
+  <div class="section">
+    <div class="section-header">代理共享</div>
+    <div class="group">
+      <div class="row no-icon">
+        <div class="row-main"><div class="row-title">允许其它设备共享本机代理</div>
+          <div class="row-sub">开启后监听 {{ lanInfo?.port || S.settings?.mixedPort }} 端口的局域网地址</div></div>
+        <button class="ios-switch" :class="{ on: !!S.settings?.allowLan }" @click="toggleLan" aria-label="代理共享开关"></button>
+      </div>
+      <template v-if="S.settings?.allowLan && lanInfo?.addresses?.length">
+        <div v-for="a in lanInfo.addresses" :key="a.ip" class="row no-icon">
+          <div class="row-main"><div class="row-title">{{ a.http }}</div><div class="row-sub">{{ a.socks5 }} · 同 Wi-Fi 设备可设置此 HTTP/SOCKS5 代理</div></div>
+          <button class="btn btn-sm" @click="copyLan(a.http)" aria-label="复制代理共享地址">复制</button>
+        </div>
+      </template>
+      <div v-else class="row no-icon">
+        <div class="row-main"><div class="row-sub">{{ S.settings?.allowLan ? '未发现局域网 IPv4 地址' : '开启后可查看并复制 HTTP/SOCKS5 共享地址' }}</div></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 隧道 -->
+  <div class="section">
+    <div class="section-header">隧道</div>
+    <div class="group">
+      <div class="row">
+        <div class="icon blue"><Icon name="bolt" :size="18" /></div>
+        <div class="row-main"><div class="row-title">开机自启</div></div>
+        <button class="ios-switch" :class="{ on: autoStart }" @click="toggleAutoStart" aria-label="开机自启"></button>
+      </div>
+      <div class="row no-icon">
+        <div class="row-main"><div class="row-title">关闭窗口时隐藏到托盘</div></div>
+        <button class="ios-switch" :class="{ on: S.settings?.closeToTray }" @click="patch({ closeToTray: !S.settings.closeToTray })" aria-label="关闭窗口隐藏到托盘"></button>
+      </div>
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="openConfigDir()" aria-label="row clickable">
+        <div class="icon blue"><Icon name="doc" :size="18" /></div>
+        <div class="row-main"><div class="row-title">配置文件</div>
+          <div class="row-sub">config.yaml</div></div>
+        <span class="chev"><Icon name="chevron-right" :size="18" /></span>
+      </div>
+    </div>
+  </div>
+
+  <!-- 权限 -->
+  <div class="section">
+    <div class="section-header">权限</div>
+    <div class="group">
+      <div class="row no-icon">
+        <div class="row-main"><div class="row-title">订阅自动更新（分钟）</div>
+          <div class="row-sub">0 表示不自动更新</div></div>
+        <input type="number" min="0" step="10" :value="S.settings?.autoUpdateMin || 0"
+          style="width:64px;text-align:right;border:none;outline:none;font-size:16px;color:var(--secondary);background:transparent"
+          @change="patch({ autoUpdateMin: Number(($event.target as HTMLInputElement).value) })" />
+      </div>
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="go('subs')" aria-label="row clickable">
+        <div class="icon blue"><Icon name="link" :size="18" /></div>
+        <div class="row-main"><div class="row-title">订阅</div>
+          <div class="row-sub">{{ S.subs.length }} 个订阅</div></div>
+        <span class="chev"><Icon name="chevron-right" :size="18" /></span>
+      </div>
+    </div>
+  </div>
+
+  <!-- 订阅 -->
+  <div class="section">
+    <div class="section-header">订阅</div>
+    <div class="group">
+      <div class="row">
+        <div class="icon blue"><Icon name="link" :size="18" /></div>
+        <div class="row-main"><div class="row-title">根据 Ping 排序</div>
+          <div class="row-sub">开启后节点按延迟从低到高排列，超时排最后，重启后保持</div></div>
+        <button class="ios-switch" :class="{ on: !!S.settings?.sortByPing }" @click="toggleSortByPing" aria-label="根据 Ping 排序"></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 更新 -->
+  <div class="section">
+    <div class="section-header">更新</div>
+    <div class="group">
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="openConfigDir()" aria-label="row clickable">
+        <div class="icon blue"><Icon name="doc-text" :size="18" /></div>
+        <div class="row-main"><div class="row-title">配置</div>
+          <div class="row-sub">打开本地 config.yaml</div></div>
+        <span class="chev"><Icon name="chevron-right" :size="18" /></span>
+      </div>
+    </div>
+  </div>
+
+  <!-- 通知 -->
+  <div class="section">
+    <div class="section-header">通知</div>
+    <div class="group">
+      <div class="row">
+        <div class="icon blue"><Icon name="bell" :size="18" /></div>
+        <div class="row-main"><div class="row-title">状态通知</div>
+          <div class="row-sub">模式切换、系统代理开关、内核异常退出时提醒</div></div>
+        <button class="ios-switch" :class="{ on: S.settings?.notify !== false }" @click="patch({ notify: S.settings?.notify === false })" aria-label="状态通知"></button>
+      </div>
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="testNotify" aria-label="row clickable">
+        <div class="icon blue"><Icon name="bell" :size="18" /></div>
+        <div class="row-main"><div class="row-title">发送测试通知</div>
+          <div class="row-sub">验证系统通知权限</div></div>
+        <span class="chev"><Icon name="chevron-right" :size="18" /></span>
+      </div>
+    </div>
+  </div>
+
+  <!-- 其它 -->
+  <div class="section">
+    <div class="section-header">其它</div>
+    <div class="group">
+      <div class="row no-icon">
+        <div class="row-main"><div class="row-title">日志级别</div></div>
+        <select :value="S.settings?.logLevel" @change="patch({ logLevel: ($event.target as HTMLSelectElement).value })"
+          style="border:none;outline:none;font-size:15px;background:transparent;color:var(--secondary)">
+          <option value="debug">debug</option><option value="info">info</option>
+          <option value="warning">warning</option><option value="error">error</option>
+        </select>
+      </div>
+      <div class="row no-icon">
+        <div class="row-main"><div class="row-title">延迟测试 URL</div></div>
+        <input :value="S.settings?.delayTestUrl"
+          style="width:180px;text-align:right;border:none;outline:none;font-size:12px;color:var(--secondary);background:transparent"
+          @change="patch({ delayTestUrl: ($event.target as HTMLInputElement).value })" />
+      </div>
+      <div class="row no-icon">
+        <div class="row-main"><div class="row-title">订阅 User-Agent</div></div>
+        <input :value="S.settings?.subUserAgent" style="width:150px;text-align:right;border:none;outline:none;font-size:12px;color:var(--secondary);background:transparent"
+          @change="patch({ subUserAgent: ($event.target as HTMLInputElement).value })" />
+      </div>
+    </div>
+  </div>
+
+  <!-- 重置 -->
+  <div class="section">
+    <div class="section-header">重置</div>
+    <div class="group">
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="resetAll()" aria-label="row clickable">
+        <div class="icon blue"><Icon name="refresh" :size="18" /></div>
+        <div class="row-main"><div class="row-title">重置</div>
+          <div class="row-sub">恢复默认设置并重启内核</div></div>
+        <span class="chev"><Icon name="chevron-right" :size="18" /></span>
+      </div>
+    </div>
+  </div>
+
+  <!-- 关于 -->
+  <div class="section">
+    <div class="section-header">关于</div>
+    <div class="group">
+      <div class="row no-icon">
+        <img :src="logoUrl" alt="小火箭 Logo" style="width:44px;height:44px;border-radius:12px;flex:none;box-shadow:0 2px 8px rgba(0,0,0,.14)" />
+        <div class="row-main"><div class="row-title">小火箭 Desktop</div>
+          <div class="row-sub">mihomo {{ S.core?.version || '' }} · Shadowrocket 桌面复刻</div></div>
+        <span class="pill" :class="S.core?.running ? 'fast' : 'slow'">{{ S.core?.running ? '运行中' : '已停止' }}</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" style="padding-bottom:30px">
+    <button class="btn primary" style="width:100%" @click="apply" aria-label="保存并应用设置">保存并应用设置</button>
+  </div>
+  <div v-if="detectOpen" class="sr-sheet-mask" @click="detectOpen = false">
+    <div class="sr-sheet" @click.stop>
+      <div class="sr-sheet-title">检测代理</div>
+      <div v-if="detectBusy" class="section-footer" style="margin:14px 0">正在检测…</div>
+      <template v-else-if="detectRes">
+        <div class="group" style="margin-top:10px">
+          <div class="row no-icon"><div class="row-main"><div class="row-title">总体结果</div><div class="row-sub">{{ detectRes.summary }}</div></div></div>
+          <div class="row no-icon"><div class="row-main"><div class="row-title">内核</div><div class="row-sub">{{ detectRes.coreRunning ? '运行中' : '未运行' }}</div></div></div>
+          <div class="row no-icon"><div class="row-main"><div class="row-title">控制器 127.0.0.1:9090</div><div class="row-sub">{{ detectRes.controller?.ok ? '可达' : '不可达' }} · {{ detectRes.controller?.ms }}ms</div></div></div>
+          <div class="row no-icon"><div class="row-main"><div class="row-title">混合端口 {{ detectRes.mixedPort?.port }}</div><div class="row-sub">{{ detectRes.mixedPort?.ok ? '可达' : '不可达' }} · {{ detectRes.mixedPort?.ms }}ms</div></div></div>
+          <div class="row no-icon"><div class="row-main"><div class="row-title">代理请求</div><div class="row-sub">{{ detectRes.proxy?.ok ? ('HTTP ' + detectRes.proxy.status) : ('失败：' + (detectRes.proxy?.error || '')) }} · {{ detectRes.proxy?.ms }}ms</div></div></div>
+          <div class="row no-icon"><div class="row-main"><div class="row-title">DNS 解析 {{ detectRes.dns?.host }}</div><div class="row-sub">{{ detectRes.dns?.ok ? detectRes.dns.ip : ('失败：' + (detectRes.dns?.error || '')) }} · {{ detectRes.dns?.ms }}ms</div></div></div>
+          <div class="row no-icon"><div class="row-main"><div class="row-title">系统代理</div><div class="row-sub">{{ detectRes.systemProxy?.on ? ('开启，端口 ' + detectRes.systemProxy.port) : '未开启' }}</div></div></div>
+        </div>
+      </template>
+      <div class="sr-sheet-btns">
+        <button class="sr-sheet-btn primary" @click="detectOpen = false" aria-label="关闭检测代理">关闭</button>
+      </div>
+    </div>
+  </div>
+
+
+</template>
