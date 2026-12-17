@@ -1958,25 +1958,31 @@ textarea.field {
 .grow-15 { flex: 1.5; }
 
 /* 统一行内右对齐输入（端口 / 数值 / 前置代理） */
-.sr-inline-input {
-  border: none;
+input.sr-inline-input {
+  width: auto;
+  border: none !important;
+  border-radius: 0 !important;
   outline: none;
-  background: transparent;
+  background: transparent !important;
+  box-shadow: none !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
   color: var(--secondary);
   font: inherit;
   font-size: 16px;
   text-align: right;
-  padding: 4px 0;
+  padding: 4px 0 !important;
+  margin: 0;
   min-width: 0;
   flex: none;
 }
-.sr-inline-input.small { font-size: 13px; }
-.sr-inline-input::placeholder { color: var(--tertiary); }
-.w64 { width: 64px; }
-.w74 { width: 74px; }
-.w76 { width: 76px; }
-.w80 { width: 80px; }
-.w150 { width: 150px; }
+input.sr-inline-input.small { font-size: 13px; }
+input.sr-inline-input::placeholder { color: var(--tertiary); }
+input.sr-inline-input.w64 { width: 64px !important; }
+input.sr-inline-input.w74 { width: 74px !important; }
+input.sr-inline-input.w76 { width: 76px !important; }
+input.sr-inline-input.w80 { width: 80px !important; }
+input.sr-inline-input.w150 { width: 150px !important; }
 
 /* 统一 iOS 勾选（IosCheck）：22px 圆角方框，选中蓝底白勾 */
 .ios-check {
@@ -2013,3 +2019,8 @@ textarea.field {
 .field-box > .ios-check-row { border-top: 0.5px solid var(--sep); }
 .field-box > .ios-select + .ios-select { border-top: 0.5px solid var(--sep); }
 .navbar .nav-right [role="button"] { padding: 8px 0 8px 8px; }
+
+/* 列表分隔线：有图标行对齐文字左缘 52px；无图标行从卡片左缘 16px 起 */
+.row + .row::before { left: 16px; }
+.row:has(> .icon) + .row::before { left: 52px; }
+.row.no-icon + .row::before, .row.no-icon::before { left: 16px; }

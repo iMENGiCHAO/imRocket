@@ -41,12 +41,14 @@ const vueFiles = walk(path.join(base, 'src')).filter(f => f.endsWith('.vue'))
 for (const f of vueFiles) {
   test('结构完整: ' + path.relative(base, f), () => {
     const c = fs.readFileSync(f, 'utf-8')
-    if (!c.includes('<template>') && !c.includes('<script setup')) throw new Error('missing template/script')
-    // Vue 允许嵌套 <template v-if>，只校验顶层 SFC 块配对
-    if (!c.includes('<template>') && !c.includes('<template ')) throw new Error('missing template')
-    const topOpen = /<template(?:\s[^>]*)?>/.test(c)
-    const topClose = /<\/template>/.test(c)
-    if (!topOpen || !topClose) throw new Error('unclosed template block')
+    const hasTemplate = /<template(?:\s[^>]*)?>/.test(c)
+    const isRenderFn = c.includes('<script') && /defineComponent\s*\(/.test(c) && /return\s*\(\)\s*=>/.test(c)
+    if (!hasTemplate && !c.includes('<script setup') && !isRenderFn) throw new Error('missing template/script')
+    // Vue 允许嵌套 <template v-if>，只校验顶层 SFC 块配对；render 函数组件允许无 template
+    if (hasTemplate) {
+      const topClose = /<\/template>/.test(c)
+      if (!topClose) throw new Error('unclosed template block')
+    }
     const openS = (c.match(/<script/g) || []).length
     const closeS = (c.match(/<\/script>/g) || []).length
     if (openS !== closeS) throw new Error('script tag mismatch ' + openS + '/' + closeS)
