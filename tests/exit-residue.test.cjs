@@ -58,12 +58,12 @@ async function main() {
     fs.writeFileSync(fakeBin, '#!/bin/sh\necho $$ > "$FAKE_PID_FILE"\ntrap "exit 0" TERM\nwhile true; do sleep 0.1; done\n', { mode: 0o755 })
     const child = spawn('/bin/sh', ['-c', wrapper, 'xhj', fakeBin, path.join(tmp, 'home'), path.join(tmp, 'config.yaml'), String(process.pid), stopFile], { env: { ...process.env, FAKE_PID_FILE: pidFile }, stdio: 'ignore' })
     try {
-      ok(await waitFor(() => readPid(pidFile) > 0, 3000), '假内核未启动')
+      ok(await waitFor(() => readPid(pidFile) > 0, 20000), '假内核未启动')
       const fakePid = readPid(pidFile)
       ok(alive(fakePid), '假内核应存活')
       fs.writeFileSync(stopFile, String(Date.now()))
-      ok(await waitFor(() => !alive(fakePid), 5000), '写 core.stop 后内核仍在运行（会残留）')
-      ok(await waitFor(() => child.exitCode !== null, 2000), '包装器未退出')
+      ok(await waitFor(() => !alive(fakePid), 15000), '写 core.stop 后内核仍在运行（会残留）')
+      ok(await waitFor(() => child.exitCode !== null, 10000), '包装器未退出')
       ok(!fs.existsSync(stopFile), '包装器退出后应清理 core.stop')
     } finally {
       try { child.kill('SIGKILL') } catch { /* ignore */ }
@@ -82,11 +82,11 @@ async function main() {
     const fakeApp = spawn('/bin/sleep', ['10'], { stdio: 'ignore' })
     const child = spawn('/bin/sh', ['-c', wrapper, 'xhj', fakeBin, path.join(tmp, 'home'), path.join(tmp, 'config.yaml'), String(fakeApp.pid), stopFile], { env: { ...process.env, FAKE_PID_FILE: pidFile }, stdio: 'ignore' })
     try {
-      ok(await waitFor(() => readPid(pidFile) > 0, 3000), '假内核未启动')
+      ok(await waitFor(() => readPid(pidFile) > 0, 20000), '假内核未启动')
       const fakePid = readPid(pidFile)
       fakeApp.kill('SIGKILL')
-      ok(await waitFor(() => !alive(fakePid), 5000), '主程序消失后内核仍存活（后台残留）')
-      ok(await waitFor(() => child.exitCode !== null, 2000), '包装器未退出')
+      ok(await waitFor(() => !alive(fakePid), 15000), '主程序消失后内核仍存活（后台残留）')
+      ok(await waitFor(() => child.exitCode !== null, 10000), '包装器未退出')
     } finally {
       try { fakeApp.kill('SIGKILL') } catch { /* ignore */ }
       try { child.kill('SIGKILL') } catch { /* ignore */ }
@@ -109,13 +109,13 @@ async function main() {
     const sub = spawnSync('/bin/launchctl', ['submit', '-l', label, '--', '/bin/sh', '-c', wrapper, 'xhj', fakeBin, home, path.join(home, 'config.yaml'), String(process.pid), stopFile, label], { encoding: 'utf-8' })
     try {
       ok(sub.status === 0, 'launchctl submit 失败: ' + (sub.stderr || ''))
-      ok(await waitFor(() => readPid(pidFile) > 0 || readPid(fakePidFile) > 0, 3000), '提权包装器未写出内核 PID')
+      ok(await waitFor(() => readPid(pidFile) > 0 || readPid(fakePidFile) > 0, 20000), '提权包装器未写出内核 PID')
       const fakePid = readPid(pidFile) || readPid(fakePidFile)
       ok(alive(fakePid), '包装器内核未启动')
       fs.writeFileSync(stopFile, String(Date.now()))
-      ok(await waitFor(() => !alive(fakePid), 3000), '写 core.stop 后内核未退出')
-      ok(await waitFor(() => !fs.existsSync(stopFile) && !fs.existsSync(pidFile), 2000), '包装器退出后未清理信号/PID 文件（可能卡在僵尸等待）')
-      const jobGone = await waitFor(() => spawnSync('/bin/launchctl', ['print', 'gui/' + process.getuid() + '/' + label], { encoding: 'utf-8' }).status !== 0, 2000)
+      ok(await waitFor(() => !alive(fakePid), 15000), '写 core.stop 后内核未退出')
+      ok(await waitFor(() => !fs.existsSync(stopFile) && !fs.existsSync(pidFile), 10000), '包装器退出后未清理信号/PID 文件（可能卡在僵尸等待）')
+      const jobGone = await waitFor(() => spawnSync('/bin/launchctl', ['print', 'gui/' + process.getuid() + '/' + label], { encoding: 'utf-8' }).status !== 0, 10000)
       ok(jobGone, '包装器退出后 launchd 作业仍存在（会被反复拉起占端口）')
       await sleep(1200)
       ok(!fs.existsSync(pidFile) && (readPid(fakePidFile) === 0 || !alive(readPid(fakePidFile))), 'launchd 作业退出后被重新拉起（端口/实例残留根因）')

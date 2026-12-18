@@ -2,6 +2,17 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
+    <!--
+      内容安全策略（生产与开发共用）：
+      - 只允许加载打包内的脚本与资源；Vue 的 :style 绑定需要 style-src 'unsafe-inline'
+      - 开发态 Vite HMR 需要 ws://localhost:*，生产环境不会发起这类连接
+      - 禁止 object / base / form，避免被注入内容改写页面行为
+    -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob:; connect-src 'self' ws://localhost:* ws://127.0.0.1:* http://localhost:* http://127.0.0.1:*; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    />
+    <meta name="color-scheme" content="light dark" />
     <title>梦火箭</title>
   </head>
   <body>

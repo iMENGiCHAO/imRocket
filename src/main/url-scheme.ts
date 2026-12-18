@@ -56,7 +56,7 @@ export interface SchemeResultInfo {
   canceled?: boolean
 }
 
-const SCHEME_PREFIX_RE = /^(?:shadowrocket|sub):\/\//i
+const SCHEME_PREFIX_RE = /^(?:shadowrocket|imrocket|sub):\/\//i
 const BLOCKED_CALLBACK_PROTOCOLS = ['javascript:', 'data:', 'file:', 'vbscript:', 'blob:', 'about:', 'chrome:', 'devtools:']
 
 function b64decode(s: string): string {
@@ -150,7 +150,7 @@ export function parseSchemeUrl(raw: string): SchemeAction | null {
     return null
   }
 
-  const m = /^shadowrocket:\/\/(.*)$/i.exec(s)
+  const m = /^(?:shadowrocket|imrocket):\/\/(.*)$/i.exec(s)
   if (!m) return null
   const rest = m[1].replace(/^\/+/, '')
 

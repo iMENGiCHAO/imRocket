@@ -36,6 +36,8 @@ import { loadProfileStore, saveProfileStore, createProfile, renameProfile, dupli
 import { syncSubGroupRefs, syncSettingsNodeRefs } from './node-refs'
 import { matchNetScene, withSceneMode, effectiveRouteMode, sceneApplyPlan, readNetworkContext, emptyNetContext, makeNetScene, type NetContext, type NetScene } from './net-scenes'
 import { migrateLegacyUserData } from './userdata'
+import { installCrashHandlers, setCrashNotifier, reportRendererError, readCrashLogTail } from './crash'
+import { applySessionPolicy, hardenWebContents } from './security'
 
 let win: BrowserWindow | null = null
 // 内核退出时按设置自动清理日志（手册 §数据 > 日志 > 自动删除）
@@ -180,6 +182,9 @@ function createWindow(): void {
       preload: path.join(__dirname, '../preload/index.js'),
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: true,
+      webviewTag: false,
+      spellcheck: false,
       // 后台时降频渲染，省 CPU
       backgroundThrottling: true,
       // 不需要离屏渲染
@@ -1992,7 +1997,9 @@ function registerIpc(): void {
       'set -e',
       'if [ -e ' + shellQuote(target) + ' ]; then mv ' + shellQuote(target) + ' ' + shellQuote(backupPath) + '; fi',
       'ditto ' + shellQuote(newFile) + ' ' + shellQuote(target) + ' || { if [ -e ' + shellQuote(backupPath) + ' ]; then mv ' + shellQuote(backupPath) + ' ' + shellQuote(target) + '; fi; exit 1; }',
-      'chmod 755 ' + shellQuote(target)
+      'chmod 755 ' + shellQuote(target),
+      // arm64 上没有签名的可执行文件会被系统拒绝执行，替换后补 ad-hoc 签名
+      '/usr/bin/codesign --force --sign - ' + shellQuote(target) + ' >/dev/null 2>&1 || true'
     ].join('; ')
     try {
       execFileSync('/usr/bin/osascript', ['-e', 'do shell script ' + JSON.stringify(script) + ' with administrator privileges'], { encoding: 'utf-8' })
@@ -2004,14 +2011,44 @@ function registerIpc(): void {
 
   /** 提权回滚内核 */
   function rollbackCoreBinaryElevated(backup: string, target: string): boolean {
-    const script = 'ditto ' + shellQuote(backup) + ' ' + shellQuote(target) + ' && chmod 755 ' + shellQuote(target)
+    const script = 'ditto ' + shellQuote(backup) + ' ' + shellQuote(target) + ' && chmod 755 ' + shellQuote(target) + ' && /usr/bin/codesign --force --sign - ' + shellQuote(target) + ' >/dev/null 2>&1 || true'
     try {
       execFileSync('/usr/bin/osascript', ['-e', 'do shell script ' + JSON.stringify(script) + ' with administrator privileges'], { encoding: 'utf-8' })
       return true
     } catch { return false }
   }
 
-  ipcMain.handle('app:version', () => ({ version: app.getVersion(), electron: process.versions.electron, node: process.versions.node }))
+  ipcMain.handle('app:version', () => ({ version: app.getVersion(), electron: process.versions.electron, node: process.versions.node, chrome: process.versions.chrome, arch: process.arch }))
+
+  // ---- 诊断（崩溃日志 / 渲染层错误）----
+  ipcMain.handle('diag:reportError', (_e, payload?: { message?: string; stack?: string; source?: string }) => {
+    reportRendererError(payload || {})
+    return { ok: true }
+  })
+  ipcMain.handle('diag:crashLog', () => readCrashLogTail(200))
+
+  // ---- 开源许可（随包分发的 GPL 文本与第三方声明）----
+  ipcMain.handle('licenses:get', () => {
+    const read = (p: string, max = 300_000): string => {
+      try { return fs.readFileSync(p, 'utf-8').slice(0, max) } catch { return '' }
+    }
+    const licDir = app.isPackaged
+      ? path.join(process.resourcesPath, 'licenses')
+      : path.join(app.getAppPath(), 'resources', 'licenses')
+    const noticesPath = app.isPackaged
+      ? path.join(licDir, 'THIRD-PARTY-NOTICES.md')
+      : path.join(app.getAppPath(), 'THIRD-PARTY-NOTICES.md')
+    return {
+      version: app.getVersion(),
+      electron: process.versions.electron,
+      chrome: process.versions.chrome,
+      node: process.versions.node,
+      arch: process.arch,
+      mihomo: coreState.version,
+      gpl: read(path.join(licDir, 'GPL-3.0.txt')),
+      notices: read(noticesPath)
+    }
+  })
 
   // ---- 软件更新（检查 / 下载 / 安装）----
   ipcMain.handle('updater:check', async (_e, opts?: { feedUrl?: string }) => {
@@ -2594,11 +2631,19 @@ app.on('open-url', (e, url) => { e.preventDefault(); handleSchemeUrl(url) })
 
 try { app.setAsDefaultProtocolClient('shadowrocket') } catch { /* dev 环境可能不支持 */ }
 try { app.setAsDefaultProtocolClient('sub') } catch { /* dev 环境可能不支持 */ }
+try { app.setAsDefaultProtocolClient('imrocket') } catch { /* dev 环境可能不支持 */ }
+
+// 所有 WebContents（含未来新增窗口）统一套用安全边界：禁止跳转、开窗、webview
+app.on('web-contents-created', (_e, contents) => hardenWebContents(contents))
 
 app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion')
 app.commandLine.appendSwitch('js-flags', '--max-old-space-size=512')
 
 app.whenReady().then(async () => {
+  // 先装兜底：后续任何初始化异常都要落盘，而不是静默退出
+  installCrashHandlers()
+  setCrashNotifier((title, body) => { try { notify(title, body, !!loadSettings().notify) } catch { /* ignore */ } })
+  applySessionPolicy()
   // 品牌更名后 Electron 默认 userData 目录会变，首次启动先把旧目录数据迁入，避免升级丢节点/设置
   try {
     const migrated = migrateLegacyUserData({ userData: app.getPath('userData'), appData: app.getPath('appData'), appName: app.getName() })

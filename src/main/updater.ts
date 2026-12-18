@@ -200,6 +200,9 @@ export interface DownloadResult {
 
 /** 下载更新包到 destDir：先写 .part，校验通过再原子改名；任何失败都清掉半截文件 */
 export async function downloadUpdate(info: UpdateInfo, destDir: string, timeoutMs = 600000): Promise<DownloadResult> {
+  // 自动更新属于「以新代码替换旧代码」，没有校验值就拒绝安装：
+  // 宁可这次不更新，也不能接受一个无法验证来源的安装包。
+  if (!info.sha256) return { ok: false, reason: '更新包缺少 SHA-256 校验值，已拒绝安装（发布 Release 时需提供 digest 或 sha256）' }
   fs.mkdirSync(destDir, { recursive: true })
   const name = path.basename(new URL(info.url).pathname) || 'update.bin'
   const finalPath = path.join(destDir, name)
@@ -214,6 +217,10 @@ export async function downloadUpdate(info: UpdateInfo, destDir: string, timeoutM
     await pipeline(Readable.fromWeb(res.body as any), fs.createWriteStream(partPath))
     const bytes = fs.statSync(partPath).size
     if (bytes <= 0) throw new Error('下载内容为空')
+    if (typeof info.size === 'number' && info.size > 0 && bytes !== info.size) {
+      try { fs.unlinkSync(partPath) } catch { /* ignore */ }
+      return { ok: false, reason: '更新包大小与发布信息不一致（可能被截断或篡改）' }
+    }
     const chk = verifyChecksum(partPath, info.sha256)
     if (!chk.ok) {
       try { fs.unlinkSync(partPath) } catch { /* ignore */ }

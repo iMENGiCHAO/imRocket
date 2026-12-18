@@ -105,12 +105,22 @@ test('下载：校验不通过必须失败并清理半截文件', async () => {
   server.close()
 })
 
+test('下载：缺少 SHA-256 直接拒绝，绝不发起请求', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xhj-dl0-'))
+  // 端口 1 不可达；如果实现先发请求，会得到网络错误而不是 SHA-256 错误
+  const dl = await updater.downloadUpdate({ version: '1.0.0', url: 'http://127.0.0.1:1/x.dmg' }, dir)
+  assert.equal(dl.ok, false)
+  assert.match(dl.reason, /SHA-256/)
+  assert.equal(fs.readdirSync(dir).length, 0, '拒绝时不应落任何文件')
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
 test('下载：HTTP 非 2xx 要报错且不留残骸', async () => {
   const server = http.createServer((req, res) => { res.statusCode = 404; res.end('nope') })
   await new Promise(r => server.listen(0, '127.0.0.1', r))
   const port = server.address().port
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xhj-dl3-'))
-  const dl = await updater.downloadUpdate({ version: '1.0.0', url: 'http://127.0.0.1:' + port + '/x.dmg' }, dir)
+  const dl = await updater.downloadUpdate({ version: '1.0.0', url: 'http://127.0.0.1:' + port + '/x.dmg', sha256: 'a'.repeat(64) }, dir)
   assert.equal(dl.ok, false)
   assert.match(dl.reason, /404/)
   assert.equal(fs.readdirSync(dir).filter(f => f.endsWith('.part')).length, 0)
@@ -148,7 +158,7 @@ test('GitHub Release：无 dmg 资产 / 无 tag / 非 http 链接一律拒绝', 
   assert.equal(updater.parseFeed({ tag_name: 'v1.0.0', assets: [{ name: 'a.dmg', browser_download_url: 'ftp://x/a.dmg' }] }), null)
 })
 
-test('GitHub Release：多 dmg 时优先 universal，其次 arm64；无 digest 也能解析（下载时仅回报实际 sha256）', () => {
+test('GitHub Release：多 dmg 时优先 universal，其次 arm64；无 digest 仍可解析但下载会被拒绝', () => {
   const rel = {
     tag_name: 'v0.10.0',
     assets: [

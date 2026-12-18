@@ -20,6 +20,7 @@ import RewriteView from './views/RewriteView.vue'
 import HostsView from './views/HostsView.vue'
 import ScriptsView from './views/ScriptsView.vue'
 import ModulesView from './views/ModulesView.vue'
+import LicensesView from './views/LicensesView.vue'
 
 const tabs = [
   { id: 'home', label: '首页', icon: 'home' },
@@ -31,7 +32,7 @@ const tabs = [
 // 二级页高亮所属 Tab（按页面归属固定，不随跳转来源变化）
 const rootOf: Record<string, string> = {
   nodes: 'home', subs: 'settings', rules: 'config', conns: 'data', logs: 'data',
-  dns: 'config', groups: 'config', route: 'home', scenes: 'home', mitm: 'data', rewrite: 'data', hosts: 'data', scripts: 'data', modules: 'data'
+  dns: 'config', groups: 'config', route: 'home', scenes: 'home', mitm: 'data', rewrite: 'data', hosts: 'data', scripts: 'data', modules: 'data', licenses: 'settings'
 }
 
 // 主题：固定跟随系统（用户要求浅深自动适配，不提供手动切换与自定义配色）
@@ -216,6 +217,7 @@ onBeforeUnmount(() => { offs.forEach((f) => f()); if (poll) clearInterval(poll);
         <HostsView v-else-if="S.page === 'hosts'" />
         <ScriptsView v-else-if="S.page === 'scripts'" />
         <ModulesView v-else-if="S.page === 'modules'" />
+        <LicensesView v-else-if="S.page === 'licenses'" />
       </div>
 
       <div class="tabbar">

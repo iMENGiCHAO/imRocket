@@ -43,6 +43,23 @@ const appVersion = ref('')
 const feedUrl = ref('')
 const updateState = ref<{ status: 'idle' | 'checking' | 'found' | 'latest' | 'downloading' | 'error'; text: string; file?: string; version?: string }>({ status: 'idle', text: '' })
 
+// ---- 关于 / 诊断 ----
+const crashOpen = ref(false)
+const crashPath = ref('')
+const crashLines = ref<string[]>([])
+async function openCrashLog() {
+  try {
+    const r = await window.api.crashLog(200)
+    crashPath.value = r.path || ''
+    crashLines.value = r.lines || []
+  } catch (e: any) {
+    crashPath.value = ''
+    crashLines.value = ['读取失败：' + (e?.message || e)]
+  }
+  crashOpen.value = true
+}
+function openLicenses() { go('licenses') }
+
 async function saveFeedUrl() {
   const url = feedUrl.value.trim()
   if ((S.settings as any)?.updateFeedUrl === url) return
@@ -289,6 +306,25 @@ async function copyLan(url: string) {
         <div class="row-main"><div class="row-title">发现新版本 {{ updateState.version }}</div>
           <div class="row-sub">下载完成后会提示输入 Mac 密码完成安装</div></div>
         <button class="btn btn-sm primary" @click="downloadAndInstall" aria-label="下载并安装">下载安装</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 关于 / 诊断 -->
+  <div class="section">
+    <div class="section-header">关于</div>
+    <div class="group">
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="openLicenses" aria-label="开源许可">
+        <div class="icon blue"><Icon name="shield" :size="18" /></div>
+        <div class="row-main"><div class="row-title">开源许可</div>
+          <div class="row-sub">mihomo（GPL-3.0）与第三方组件声明</div></div>
+        <span class="chev"><Icon name="chevron-right" :size="18" /></span>
+      </div>
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="openCrashLog" aria-label="崩溃日志">
+        <div class="icon gray"><Icon name="info" :size="18" /></div>
+        <div class="row-main"><div class="row-title">崩溃日志</div>
+          <div class="row-sub">仅保存在本机，不上传</div></div>
+        <span class="chev"><Icon name="chevron-right" :size="18" /></span>
       </div>
     </div>
   </div>
@@ -614,6 +650,16 @@ async function copyLan(url: string) {
       </div>
     </div>
   </div>
+  <div v-if="crashOpen" class="sr-sheet-mask" @click="crashOpen = false">
+    <div class="sr-sheet" @click.stop>
+      <div class="sr-sheet-title">崩溃日志</div>
+      <div class="row-sub crash-path">{{ crashPath || '暂无日志文件' }}</div>
+      <pre class="crash-log">{{ crashLines.length ? crashLines.join('\n') : '暂无崩溃记录' }}</pre>
+      <div class="sr-sheet-btns">
+        <button class="sr-sheet-btn primary" @click="crashOpen = false" aria-label="关闭崩溃日志">关闭</button>
+      </div>
+    </div>
+  </div>
   <ConfirmSheet :open="resetConfirm" title="重置所有设置"
     message="将恢复默认设置并重启内核，订阅与节点不会被删除。"
     confirm-text="重置" @cancel="resetConfirm = false" @confirm="resetConfirm = false; resetAll()" />
@@ -628,5 +674,19 @@ async function copyLan(url: string) {
   min-height: 36px;
   border-radius: 10px !important;
   text-overflow: ellipsis;
+}
+.crash-path { padding: 0 18px; word-break: break-all; font-size: 11px; }
+.crash-log {
+  max-height: 260px;
+  overflow: auto;
+  margin: 10px 18px 0;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--fill);
+  color: var(--secondary);
+  font-size: 11px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-all;
 }
 </style>

@@ -61,6 +61,9 @@ declare global {
   updateCore: () => Promise<any>
   rollbackCore: () => Promise<any>
   appVersion: () => Promise<any>
+  reportError: (payload: { message?: string; stack?: string; source?: string }) => Promise<any>
+  crashLog: (maxLines?: number) => Promise<{ path: string; lines: string[] }>
+  licenses: () => Promise<{ version: string; electron: string; chrome: string; node: string; arch: string; mihomo: string; gpl: string; notices: string }>
   checkUpdate: (feedUrl?: string) => Promise<any>
   downloadUpdate: (feedUrl?: string) => Promise<any>
   installUpdate: (file?: string) => Promise<any>

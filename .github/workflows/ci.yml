@@ -14,6 +14,8 @@ jobs:
         with:
           node-version: '20'
       - run: npm ci
+      - name: 类型检查
+        run: npm run typecheck
       - name: 泄密门禁
         run: bash scripts/check-no-secrets.sh
       - name: 全量测试门禁

@@ -63,7 +63,7 @@ function fetchViaProxyOnce(url: string, proxyUrl: string, userAgent: string, tim
       : ''
     let settled = false
     const fail = (e: any): void => { if (!settled) { settled = true; reject(e) } }
-    const succeed = (buf: Buffer): void => { if (!settled) { settled = true; resolve(buf.toString('utf8')) } }
+    const succeed = (text: string): void => { if (!settled) { settled = true; resolve(text) } }
     const handleResponse = (res: http.IncomingMessage): void => {
       const status = Number(res.statusCode || 0)
       if ([301, 302, 303, 307, 308].includes(status) && res.headers.location) {
@@ -83,7 +83,7 @@ function fetchViaProxyOnce(url: string, proxyUrl: string, userAgent: string, tim
         if (total > 32 * 1024 * 1024) { res.destroy(); return fail(new Error('订阅下载失败：响应内容过大')) }
         chunks.push(c)
       })
-      res.on('end', () => succeed(Buffer.concat(chunks)))
+      res.on('end', () => succeed(Buffer.concat(chunks).toString('utf8')))
       res.on('error', (e) => fail(new Error('订阅下载失败：读取响应内容失败（' + fetchErrorMessage(e) + '）')))
     }
     try {

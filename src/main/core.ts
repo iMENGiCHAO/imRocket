@@ -44,11 +44,21 @@ export const coreState = {
 }
 
 export function coreBin(): string {
+  // 双架构：优先当前 CPU 架构的独立内核（也承载内核自更新），再退回通用文件。
+  // 这样 universal 包里 x64 / arm64 各跑各的二进制，内核在线升级也不会破坏另一种架构。
+  const arch = process.arch === 'arm64' ? 'arm64' : 'x64'
+  const names = ['mihomo-' + arch, 'mihomo']
   if (app.isPackaged) {
-    const p = path.join(process.resourcesPath, 'bin', 'mihomo')
+    for (const name of names) {
+      const p = path.join(process.resourcesPath, 'bin', name)
+      if (fs.existsSync(p)) return p
+    }
+  }
+  for (const name of names) {
+    const p = path.join(app.getAppPath(), 'resources', 'bin', name)
     if (fs.existsSync(p)) return p
   }
-  return path.join(app.getAppPath(), 'resources', 'bin', 'mihomo')
+  return path.join(app.getAppPath(), 'resources', 'bin', 'mihomo-' + arch)
 }
 
 export function coreHome(): string {

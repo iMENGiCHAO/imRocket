@@ -17,7 +17,16 @@ test.before(async () => {
 })
 
 const pkg = require('../package.json')
-const DMG = path.join(__dirname, '..', 'dist', `${pkg.productName}-${pkg.version}.dmg`)
+function findDmg() {
+  const dir = path.join(__dirname, '..', 'dist')
+  const prefix = `${pkg.productName}-${pkg.version}`
+  let files = []
+  try { files = fs.readdirSync(dir).filter((f) => f.startsWith(prefix) && f.endsWith('.dmg')) } catch { return path.join(dir, prefix + '.dmg') }
+  // 优先 universal 包；旧测试产物（-x64 / 无后缀）只在没有 universal 时使用
+  const universal = files.find((f) => f.includes('universal'))
+  return path.join(dir, universal || files[0] || `${prefix}.dmg`)
+}
+const DMG = findDmg()
 
 test('shell 转义：空格/中文/单引号都不破命令', () => {
   assert.equal(installer.shellQuote('/Volumes/小火箭 0.1.0'), "'/Volumes/小火箭 0.1.0'")

@@ -1,12 +1,12 @@
 # 梦火箭（imRocket）架构说明
 
-本文面向想了解实现细节、参与开发或排查问题的读者。对应版本 **v0.1.0**。
+本文面向想了解实现细节、参与开发或排查问题的读者。对应版本 **v0.2.0**。
 
 ---
 
 ## 1. 总体设计
 
-- **技术栈**：Electron 33（主进程 TypeScript）+ Vue 3.5（渲染层）+ electron-vite + electron-builder；代理内核为内置的 **mihomo v1.19.35**（darwin amd64，`with_gvisor`）。
+- **技术栈**：Electron 45（主进程 TypeScript）+ Vue 3.5（渲染层）+ electron-vite + electron-builder；代理内核为内置的 **mihomo v1.19.35**（`with_gvisor`，按 CPU 架构加载 `mihomo-x64` / `mihomo-arm64`），安装包为 macOS universal（x64 + arm64），最低 macOS 13.0。
 - **职责边界**：
   - 渲染层负责界面与交互，不直接操作系统或网络；
   - `preload` 只通过 `contextBridge` 暴露白名单 IPC API；
@@ -42,7 +42,9 @@ src/main/
 ├── rewrite.ts / hosts.ts / script.ts / module.ts  重写、Hosts、JS 脚本、模块
 ├── ruletypes.ts         规则类型能力分层（native / MITM 等效 / invalid）
 ├── rule-test.ts / rules-io.ts / node-refs.ts      规则命中测试、导入导出、节点引用
-├── url-scheme.ts        shadowrocket:// 与 sub:// 解析、回执与回调
+├── url-scheme.ts        shadowrocket:// / sub:// / imrocket:// 解析、回执与回调
+├── security.ts          导航/开窗/webview/权限/下载拦截
+├── crash.ts             全局异常兜底、崩溃日志、渲染进程恢复
 ├── tray.ts / tray-icon.ts / autostart.ts / updater.ts
 ├── profiles.ts / detect.ts / installer.ts / notify.ts / activity.ts
 └── types/ws.d.ts
@@ -154,19 +156,23 @@ SIGTERM/SIGINT/SIGHUP 也走同一套收尾逻辑，避免终端退出、系统�
 - **凭据**：仓库 `.gitignore` 与 `scripts/check-no-secrets.sh` 双重拦截；运行时数据不写入安装目录；
 - **MITM**：私钥 `0600`；默认关闭；仅解密配置的主机名；CA 信任由用户显式触发并走系统授权；
 - **提权与退出**：退出不弹管理员授权弹窗；提权内核有父 PID/stop 标志/launchd 清理路径；健康守护处理异常退出；
-- **URL Scheme 安全**：回调地址拒绝 `javascript:`、`data:`、`file:` 等不安全协议；结果回执与取消处理可追踪。
+- **URL Scheme 安全**：回调地址拒绝 `javascript:`、`data:`、`file:` 等不安全协议；结果回执与取消处理可追踪；
+- **渲染层边界（v0.2）**：`contextIsolation + sandbox`，禁用 `nodeIntegration` 与 `webviewTag`；CSP 限制 `default-src 'self'`、`object-src/base-uri/form-action/frame-ancestors 'none'`；
+- **导航与权限（v0.2）**：`will-navigate` / `setWindowOpenHandler` / `will-attach-webview` 一律拦截，外链只交给系统浏览器且限制协议；摄像头、麦克风、屏幕共享、下载等权限全部拒绝；
+- **崩溃兜底（v0.2）**：`uncaughtException` / `unhandledRejection` / `render-process-gone` / `child-process-gone` 统一写 `userData/logs/crash.log`（2MB 轮转），渲染进程 60 秒内崩溃超过 3 次停止自动重载，避免死循环；设置页可查看日志尾部；
+- **更新完整性（v0.2）**：更新包必须携带 SHA-256，缺失直接拒绝；下载后校验体积与摘要，失败清理半截文件。
 
 ---
 
 ## 9. 测试与质量门禁
 
-`tests/run-all.sh` 使用当前 PATH 中的 Node（或 `NODE` 环境变量），逐个运行 45 个 `.test.cjs` 套件并以退出码判定，不经管道吞错误。当前基线：**45 套件 / 770 断言**。
+`tests/run-all.sh` 使用当前 PATH 中的 Node（或 `NODE` 环境变量），逐个运行 46 个 `.test.cjs` 套件并以退出码判定，不经管道吞错误。当前基线：**46 套件 / 796 断言**（以实际运行输出为准）。
 
 覆盖范围：
 
 - **解析与配置**：subscription、share-protocols、share-uri、sub-filter、profiles、settings-migrate、userdata、node-refs、ruletypes、rules-io、routing-rules、rule-ops、rule-test、group-params、site-rules；
 - **系统与生命周期**：sysproxy-state、crash-sysproxy、tun-auth、tun-guard、proxy-guard、lifecycle、exit-residue、activity、health-guard、atomic-file、detect-lan、net-scenes；
-- **功能与安全**：mitm、mitm-e2e、rewrite、hosts、script、module、qr-scan、urlscheme-full、scheme-notify、updater、core-updater、installer、icon-gate、tray-icon、theme、parity-batch、source-invariants、syntax-gate；
+- **功能与安全**：mitm、mitm-e2e、rewrite、hosts、script、module、qr-scan、urlscheme-full、scheme-notify、updater、core-updater、installer、icon-gate、tray-icon、theme、parity-batch、source-invariants、syntax-gate、hardening；
 - **安全门禁**：`scripts/check-no-secrets.sh` 扫描暂存区文本文件，检测真实节点凭据、用户数据文件、密钥 Token、已知订阅域名与带凭据订阅链接。
 
 CI（`.github/workflows/ci.yml`）在 `macos-latest` 执行 `npm ci`、泄密门禁、全量测试门禁。
@@ -176,12 +182,14 @@ CI（`.github/workflows/ci.yml`）在 `macos-latest` 执行 `npm ci`、泄密门
 ## 10. 构建与发布
 
 - `npm run build`：electron-vite 构建主进程、preload、渲染层到 `out/`；
-- `npm run dist`：electron-vite build + electron-builder 生成 DMG；
+- `npm run dist`：electron-vite build + electron-builder 生成 universal DMG；
 - `electron-builder.yml`：
-  - `extraResources` 打包 `resources/bin`（mihomo）与 `resources/geo`（ASN/country/geosite）；
-  - `electronDist` 使用本地已安装 Electron 目录，离线打包；
-  - macOS 目标 `dmg` / `x64`，注册 `shadowrocket` URL Scheme；
-  - `asar: true`；应用名「梦火箭」。
+  - `appId: com.imengichao.imrocket`，`mac.minimumSystemVersion: 13.0`；
+  - `extraResources` 打包 `resources/bin`（双架构 mihomo）、`resources/geo`、`resources/licenses` 与第三方声明；
+  - macOS 目标 `dmg` / `universal`，注册 `shadowrocket` 与 `imrocket` URL Scheme；
+  - `hardenedRuntime: true` + `build/entitlements.mac.plist`；`asar: true`；应用名「梦火箭」；
+- `scripts/after-pack.cjs`：校验 x64 / arm64 内核与 geo 数据齐全，chmod 755 并 ad-hoc 签名；
+- `scripts/after-sign.cjs`：有 Developer ID 则正式签名；同时提供 `APPLE_ID` / `APPLE_APP_SPECIFIC_PASSWORD` / `APPLE_TEAM_ID` 时自动公证并装订；无证书则 ad-hoc 签名并明确告警。
 
 发布前建议执行：
 
@@ -198,7 +206,7 @@ npm run dist
 
 - 仅内置 mihomo 内核；多内核（xray / sing-box）与独立 GeoFiles 更新界面尚未实现；
 - 规则类型 `USER-AGENT` / `URL-REGEX` / `PROTOCOL` 与内容类型拒绝策略依赖 MITM 等效实现；
-- 目标平台为 macOS x64；原生 arm64 构建、Apple 签名与公证尚未加入；
+- 发布包为 universal，但仓库默认产物是 ad-hoc 签名；对外分发需自备 Developer ID 证书并配置公证凭据；
 - 当前截图文档基于隔离测试实例生成，新增界面截图时请继续保持假数据与脱敏。
 
 相关文档：[README](../README.md) · [用户指南](USER-GUIDE.md)

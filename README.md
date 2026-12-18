@@ -90,15 +90,16 @@
 
 ## 下载与安装
 
-**v0.1.0** 发布页：[iMENGiCHAO/imRocket Releases · v0.1.0](https://github.com/iMENGiCHAO/imRocket/releases/tag/v0.1.0)
+**v0.2.0** 发布页：[iMENGiCHAO/imRocket Releases · v0.2.0](https://github.com/iMENGiCHAO/imRocket/releases/tag/v0.2.0)
 
 | 项目 | 说明 |
 |---|---|
-| 安装包 | [imRocket-0.1.0.dmg](https://github.com/iMENGiCHAO/imRocket/releases/download/v0.1.0/imRocket-0.1.0.dmg)（GitHub 资产名为英文，下载后对应本地构建产物 `梦火箭-0.1.0.dmg`） |
-| 版本 | **v0.1.0**（基线版本） |
-| 架构 | macOS **x64**（Intel），兼容老机型 |
-| 内核 | mihomo **v1.19.35**（`with_gvisor`，darwin amd64），打包在 `resources/bin/mihomo` |
-| 签名 | 未做 Apple 公证/签名，首次打开需按下方步骤放行 |
+| 安装包 | `梦火箭-0.2.0-universal.dmg`（Intel 与 Apple Silicon 共用一个包） |
+| 版本 | **v0.2.0**（发布硬化版本） |
+| 架构 | macOS **universal**（x86_64 + arm64 双架构，Electron 45 / Chromium 142） |
+| 系统要求 | macOS **13.0+**（Electron 45 的最低系统版本） |
+| 内核 | mihomo **v1.19.35**，按 CPU 架构分别加载 `mihomo-x64` / `mihomo-arm64` |
+| 签名 | 本机构建为 **ad-hoc 签名**，未做 Apple 公证；对外分发前需换 Developer ID 证书重签并公证（见「开发与构建」） |
 
 **首次打开（未签名应用）**
 
@@ -144,8 +145,8 @@ xattr -d com.apple.quarantine /Applications/梦火箭.app
 | Hosts 与脚本 | Hosts 自定义域名解析（支持 `*.domain` 通配）热重载；JS 脚本引擎，类型含 http-request / http-response / rule / dns / cron / event，可修改请求/响应、合成响应或拒绝 |
 | 模块 | 将 MITM、规则、重写、脚本、证书打包成模块启用/禁用 |
 | 数据与日志 | 实时上传/下载曲线、累计流量、内存与活动连接数；连接列表；内核日志（自动清理可选）；DNS 日志；系统通知 |
-| 系统集成 | 托盘菜单（连接、节点切换、一键添加节点、更新订阅三种方式、全局路由、系统代理三种模式、TUN、实时速率、显示主窗口、退出）；`shadowrocket://` / `sub://` URL Scheme；开机自启；应用与内核更新检查；系统代理自动接管与退出还原 |
-| 安全与可靠性 | TUN 占用护栏、TUN/系统代理互斥、父进程退出清理、launchd 作业清理、内核健康守护、原子写盘与备份、MITM 私钥权限 0600、错误提示与危险操作确认 |
+| 系统集成 | 托盘菜单（连接、节点切换、一键添加节点、更新订阅三种方式、全局路由、系统代理三种模式、TUN、实时速率、显示主窗口、退出）；`shadowrocket://` / `sub://` / `imrocket://` URL Scheme；开机自启；应用与内核更新检查；系统代理自动接管与退出还原 |
+| 安全与可靠性 | TUN 占用护栏、TUN/系统代理互斥、父进程退出清理、launchd 作业清理、内核健康守护、原子写盘与备份、MITM 私钥权限 0600、错误提示与危险操作确认；CSP、sandbox、导航/开窗/权限/下载拦截；全局异常兜底与崩溃日志 |
 
 > 支持的节点协议取决于内置 mihomo 内核；UI 侧解析覆盖 vmess / vless / ss / ssr / trojan / hysteria / hysteria2 / hy2 / tuic / anytls / snell / socks5(h) / http(s)。
 
@@ -188,7 +189,9 @@ src/
 │   ├── streams.ts        流量统计、连接、日志流
 │   ├── mitm.ts / rewrite.ts / hosts.ts / script.ts / module.ts
 │   ├── ruletypes.ts / rule-test.ts / rules-io.ts / node-refs.ts
-│   ├── url-scheme.ts     shadowrocket:// / sub:// 解析与回调
+│   ├── url-scheme.ts     shadowrocket:// / sub:// / imrocket:// 解析与回调
+│   ├── security.ts       导航/开窗/webview/权限/下载拦截
+│   ├── crash.ts          全局异常兜底、崩溃日志与渲染进程恢复
 │   ├── tray.ts / tray-icon.ts / autostart.ts / updater.ts
 │   └── atomic-file.ts / userdata.ts / settings-migrate.ts
 ├── preload/index.ts      contextBridge 暴露的类型安全 IPC API
@@ -199,10 +202,12 @@ src/
     └── style.css         主题变量与 iOS/Shadowrocket 风格样式
 
 resources/
-├── bin/mihomo            内置 mihomo 内核（darwin amd64）
+├── bin/mihomo-x64        Intel 内核（mihomo v1.19.35）
+├── bin/mihomo-arm64      Apple Silicon 内核
+├── licenses/             GPL-3.0 全文，随包分发
 └── geo/                  ASN.mmdb / country.mmdb / geosite.dat（必须随包）
 
-tests/                    45 个 Node 自测套件 + run-all.sh 统一门禁
+tests/                    Node 自测套件 + run-all.sh 统一门禁
 scripts/check-no-secrets.sh  提交前泄密门禁
 docs/                     界面截图与项目文档
 ```
@@ -222,16 +227,27 @@ docs/                     界面截图与项目文档
 
 **环境要求**
 
-- macOS 10.15+
+- macOS 13.0+
 - Node.js 20+（CI 使用 Node 20；本机也可用更新的 LTS）
-- 仓库已内置 `resources/bin/mihomo` 与 `resources/geo/`，无需首次启动再下载
+- 仓库已内置 `resources/bin/mihomo-x64`、`mihomo-arm64` 与 `resources/geo/`，无需首次启动再下载
+- 打包 universal 包时 electron-builder 会下载 x64 / arm64 两份 Electron；国内网络可设置 `ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/`
 
 ```bash
 npm install
 npm run dev        # 开发模式（electron-vite）
 npm run build      # 仅构建 out/
-npm run dist       # 构建并打包 DMG（输出到 dist/）
+npm run typecheck  # 主进程 TypeScript 类型检查
+npm run dist       # 构建并打包 universal DMG（输出到 dist/）
+npm run dist:dir   # 只产出 .app，便于本地快速验证
 ```
+
+**签名与公证**
+
+`npm run dist` 会依次执行 `scripts/after-pack.cjs`（校验双架构内核与 geo 数据、ad-hoc 签名）和 `scripts/after-sign.cjs`：
+
+- 钥匙串里有 **Developer ID Application** 证书：使用该证书签名；
+- 同时配置 `APPLE_ID` / `APPLE_APP_SPECIFIC_PASSWORD` / `APPLE_TEAM_ID`：自动提交 Apple 公证并用 `xcrun stapler` 装订；
+- 没有证书：自动退回 ad-hoc 签名，安装包能在本机运行，但不能直接对外分发。
 
 > `resources/geo/`（`ASN.mmdb` / `country.mmdb` / `geosite.dat`）已随仓库入库；缺失时 mihomo 启动会尝试联网下载地理库导致超时，请保持这三个文件完整。
 
@@ -240,12 +256,12 @@ npm run dist       # 构建并打包 DMG（输出到 dist/）
 ## 测试与门禁
 
 ```bash
-bash tests/run-all.sh              # 全量自测门禁（45 套件 / 770 断言）
+bash tests/run-all.sh              # 全量自测门禁（46 套件 / 796 断言）
 git add -A
 bash scripts/check-no-secrets.sh   # 泄密门禁（扫描暂存区）
 ```
 
-- `tests/run-all.sh` 逐个执行 `tests/*.test.cjs`，真实退出码判定，不经管道吞错误；当前基线为 **45 套件、770 断言全部通过**。
+- `tests/run-all.sh` 逐个执行 `tests/*.test.cjs`，真实退出码判定，不经管道吞错误；当前基线为 **46 套件、796 断言全部通过**。
 - 覆盖订阅/协议解析、配置生成、规则与规则集、UI 解析逻辑、系统代理状态与基线还原、TUN 占用护栏与提权清理、场景切换、MITM、重写、Hosts、脚本、模块、退出残留、生命周期与打包资源等。
 - GitHub Actions（`.github/workflows/ci.yml`）在 `macos-latest` 上执行 `npm ci`、泄密门禁与全量测试门禁。
 
@@ -255,6 +271,7 @@ bash scripts/check-no-secrets.sh   # 泄密门禁（扫描暂存区）
 
 - [用户指南（docs/USER-GUIDE.md）](docs/USER-GUIDE.md)：每个页面的操作说明、托盘与 URL Scheme、系统代理/TUN、订阅更新、规则与脚本示例、常见问题排查。
 - [架构说明（docs/ARCHITECTURE.md）](docs/ARCHITECTURE.md)：进程与模块划分、配置生成、生命周期与退出清理、系统代理基线还原、TUN 授权流程、存储与安全设计、测试覆盖。
+- [变更日志（CHANGELOG.md）](CHANGELOG.md)：各版本新增、变更、修复与已知限制。
 
 ---
 
@@ -273,8 +290,8 @@ bash scripts/check-no-secrets.sh   # 泄密门禁（扫描暂存区）
 ## 已知边界
 
 - 当前仅内置 **mihomo** 内核；`xray` / `sing-box` 多内核切换与独立 GeoFiles 管理界面尚未实现。Geo 数据以 `resources/geo/` 随包提供，内核支持独立检查与升级。
-- 构建目标为 macOS **x64**（Intel）；Apple Silicon 机型需经 Rosetta 运行，尚未提供原生 arm64 安装包。
-- 未做 Apple 开发者签名与公证，首次打开需按上文放行一次。
+- 安装包为 macOS **universal**（x64 + arm64），最低 macOS **13.0**；更老的系统需使用 v0.1.x 或自行降级 Electron 构建。
+- 仓库产出的安装包为 **ad-hoc 签名**，可在本机运行，但不能通过 Gatekeeper 的公证校验；正式对外分发必须配置 Developer ID 证书与公证凭据（`APPLE_ID` / `APPLE_APP_SPECIFIC_PASSWORD` / `APPLE_TEAM_ID`），构建脚本会自动签名、公证并装订。
 - URL Scheme 实现了 Shadowrocket 手册中的连接/断开/切换/连通性测试/选节点/添加订阅或节点/更新订阅/安装配置/安装模块/切换路由/配色及 `autoclose`、`x-success`、`x-error`、`x-cancel`；未实现手册未定义的 script/rewrite/mitm/dns/log/activity 动作。
 - 规则类型与拒绝策略受 mihomo 能力限制：`USER-AGENT`、`URL-REGEX`、`PROTOCOL` 及 `REJECT-IMG` 等策略通过 MITM 层等效实现（需开启 MITM），无法实现或格式非法的规则会在保存前明确拒绝。
 

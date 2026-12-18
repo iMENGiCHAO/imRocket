@@ -10,6 +10,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import zlib from 'node:zlib'
 import crypto from 'node:crypto'
+import { execFileSync } from 'node:child_process'
 
 export const CORE_REPO = 'MetaCubeX/mihomo'
 
@@ -125,6 +126,17 @@ export interface InstallCoreResult {
 }
 
 /**
+ * arm64 macOS 要求可执行文件至少带 ad-hoc 签名，否则内核会被系统直接杀掉。
+ * 下载来的官方二进制通常未签名，替换后补一次 ad-hoc 签名；失败不阻塞（x64 不受影响）。
+ */
+function adhocSign(file: string): void {
+  if (process.platform !== 'darwin') return
+  try {
+    execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', file], { stdio: 'ignore', timeout: 20000 })
+  } catch { /* 签名失败交给启动阶段报错，避免误判替换失败 */ }
+}
+
+/**
  * 原子替换内核二进制：旧文件改名备份 → 新文件就位 → 失败回滚。
  * 同目录 rename 是 POSIX 原子操作，不会出现「半个内核」。
  */
@@ -136,6 +148,7 @@ export function installCoreBinary(targetPath: string, newBinaryPath: string): In
     if (fs.existsSync(targetPath)) { fs.renameSync(targetPath, backupPath); moved = true }
     fs.copyFileSync(newBinaryPath, targetPath)
     fs.chmodSync(targetPath, 0o755)
+    adhocSign(targetPath)
     return { ok: true, backupPath }
   } catch (e: any) {
     try { if (fs.existsSync(targetPath)) fs.unlinkSync(targetPath) } catch { /* ignore */ }

@@ -291,7 +291,8 @@ function runMihomoTest(yamlText) {
   }
   const f = path.join(dir, 'config.yaml')
   fs.writeFileSync(f, yamlText)
-  const r = spawnSync(path.join(base, 'resources/bin/mihomo'), ['-t', '-d', dir, '-f', f], { timeout: 60000, encoding: 'utf-8' })
+  const coreBin = path.join(base, 'resources/bin/mihomo-' + process.arch)
+  const r = spawnSync(fs.existsSync(coreBin) ? coreBin : path.join(base, 'resources/bin/mihomo'), ['-t', '-d', dir, '-f', f], { timeout: 60000, encoding: 'utf-8' })
   try { fs.rmSync(dir, { recursive: true, force: true }) } catch { /* ignore */ }
   return { status: r.status, out: String(r.stdout || '') + '\n' + String(r.stderr || '') }
 }
@@ -314,7 +315,8 @@ test('IP-ASN 规则 + 内置 ASN.mmdb → 真机 mihomo -t 通过', () => {
   fs.copyFileSync(path.join(base, 'resources/geo/ASN.mmdb'), path.join(dir, 'ASN.mmdb'))
   const f = path.join(dir, 'config.yaml')
   fs.writeFileSync(f, 'mixed-port: 7899\nproxies: []\nrules:\n  - IP-ASN,56040,DIRECT\n  - MATCH,DIRECT\n')
-  const r = spawnSync(path.join(base, 'resources/bin/mihomo'), ['-t', '-d', dir, '-f', f], { timeout: 60000, encoding: 'utf-8' })
+  const coreBin = path.join(base, 'resources/bin/mihomo-' + process.arch)
+  const r = spawnSync(fs.existsSync(coreBin) ? coreBin : path.join(base, 'resources/bin/mihomo'), ['-t', '-d', dir, '-f', f], { timeout: 60000, encoding: 'utf-8' })
   const out = String(r.stdout || '') + '\n' + String(r.stderr || '')
   try { fs.rmSync(dir, { recursive: true, force: true }) } catch { /* ignore */ }
   ok(/test is successful/.test(out), 'IP-ASN 未通过：' + out.slice(-400))
