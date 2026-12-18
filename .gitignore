@@ -36,6 +36,7 @@ docs/.bak-*
 docs/screenshots-v*/
 # 内部过程截图（含本机实测画面）
 docs/FOR-DOUBAO.md
+豆包请先读.md
 docs/README-internal-mengge.md
 docs/COLLAB.md
 docs/HANDOVER-to-doubao.md
