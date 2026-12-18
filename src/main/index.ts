@@ -1,32 +1,32 @@
 import { app, BrowserWindow, ipcMain, shell, dialog, screen } from 'electron'
 import path from 'node:path'
-import { execFile, execFileSync } from 'node:child_process'
+import { execFile, execFileSync, spawn } from 'node:child_process'
 import yaml from 'js-yaml'
 import fs from 'node:fs'
 import { writeWithBackup } from './atomic-file'
-import {startCore, stopCore, startCoreElevated, stopCoreElevated, apiGet, apiRequest, coreState, coreBin, configPath, validateConfig, validateConfigText, reloadConfig, ensureGeoData, setCoreExitHook, setCoreCrashHook, setTunLive, isElevatedRunning } from './core'
+import {startCore, stopCore, startCoreElevated, stopCoreElevated, apiGet, apiRequest, coreState, coreBin, configPath, validateConfigText, reloadConfig, ensureGeoData, setCoreExitHook, setCoreCrashHook, setTunLive, isElevatedRunning, setControllerPort } from './core'
 import { loadSettings, saveSettings, DEFAULTS } from './store'
 import { loadSubs, saveSubContent, rebuildAll, fetchUrl, parseSubscriptionText, proxyMeta, checkSubContent, toNodeUri, applySubFilter } from './subscription'
 import { applyProxyAll, restoreServices, snapshotServices, saveSnapshot, detectForeignProxy, assertProxySafe } from './sysproxy'
-import { startHealthGuard, stopHealthGuard, getGuardStats } from './health-guard'
+import { startHealthGuard, stopHealthGuard } from './health-guard'
 import { formatRuleFile, parseRuleFile } from './rules-io'
 import { getActivityStore } from './activity'
-import { fetchUpdateInfo, isNewer, downloadUpdate, type UpdateInfo } from './updater'
+import { fetchUpdateInfo, isNewer, downloadUpdate } from './updater'
 import { installAppFromDmg, shellQuote } from './installer'
-import { fetchLatestCoreRelease, downloadCoreAsset, installCoreBinary, rollbackCoreBinary, detectPlatform, parseCoreVersion } from './core-updater'
+import { fetchLatestCoreRelease, downloadCoreAsset, installCoreBinary, rollbackCoreBinary, detectPlatform } from './core-updater'
 import { apiRequestRaw } from './core'
 import { startStreams, stopStreams, trafficState } from './streams'
 import { setDnsLogConfig, getDnsLogState, clearDnsLogs } from './dnslog'
 import {createTray, refreshTrayMenu, bindTrayActions, setTrayProxies, setTrayState } from './tray'
 import { setAutoStart, getAutoStart } from './autostart'
 import { parseSchemeUrl, isSchemeUrl, buildCallbackUrl, type SchemeAction } from './url-scheme'
-import { parseHosts, toMihomoHosts, formatHosts } from './hosts'
+import { parseHosts, toMihomoHosts } from './hosts'
 import { setScripts, setModuleCAFromP12, clearModuleCA, caState } from './mitm'
 import { runScript, SCRIPT_TYPES, SCRIPT_ENGINES, nextCronDelay, runEventScript, makePersistentStore } from './script'
 import { parseModule, mergeModules, moduleRules, effectiveMitmHostnames, moduleRewriteLines, moduleScriptEntries, moduleCAConfig, moduleHosts } from './module'
-import { parseModuleRewrites, emptyRewrite } from './rewrite'
+import { parseModuleRewrites } from './rewrite'
 import { splitRulesForMihomo, resolveMitmRules } from './ruletypes'
-import { startMitm, stopMitm, mitmState, ensureCA, leafFor, clearRecords, setHostnames, setMitmListener, mitmDir, setRewriteConfig, setMitmRules, getMitmRules } from './mitm'
+import { startMitm, stopMitm, mitmState, ensureCA, clearRecords, setHostnames, setRewriteConfig, setMitmRules, getMitmRules } from './mitm'
 import { notify } from './notify'
 import { detectProxy } from './detect'
 import os from 'node:os'
@@ -71,7 +71,10 @@ async function handleCoreCrash(): Promise<void> {
 }
 setCoreCrashHook(() => { void handleCoreCrash() })
 let quitting = false
+let relaunchTarget = ''
 let autoUpdateTimer: any = null
+let autoUpdateKick: any = null
+let autoUpdateBusy = false
 
 // ---- 脚本扩展运行时：cron 定时调度 + event 事件触发 ----
 const cronTimers = new Map<string, NodeJS.Timeout>()
@@ -88,7 +91,7 @@ function emitEventScripts(event: string, payload: Record<string, any> = {}): any
       if (!hit) continue
     }
     try {
-      const r = runEventScript(sc, event, payload, { store: scriptStore(), onNotify: (t, sub, b) => notify(t, sub, !!loadSettings().notify) })
+      const r = runEventScript(sc, event, payload, { store: scriptStore(), onNotify: (t, sub) => notify(t, sub, !!loadSettings().notify) })
       out.push({ id: sc.id, name: sc.name, ok: r.ok, output: r.output, error: r.error })
       console.log('[event] ' + sc.name + ' ' + event + ' ok=' + r.ok + (r.error ? ' err=' + r.error : ''))
     } catch (e: any) { out.push({ id: sc.id, name: sc.name, ok: false, error: String(e && e.message || e) }) }
@@ -111,7 +114,7 @@ function syncCronScheduler(): void {
       if (d < 0) return
       const timer = setTimeout(() => {
         try {
-          const r = runScript(sc.code, { $environment: { system: 'macOS', language: 'zh-CN' } }, { store: scriptStore(), onNotify: (t, sub, b) => notify(t, sub, !!loadSettings().notify) })
+          const r = runScript(sc.code, { $environment: { system: 'macOS', language: 'zh-CN' } }, { store: scriptStore(), onNotify: (t, sub) => notify(t, sub, !!loadSettings().notify) })
           console.log('[cron] ' + sc.name + ' ok=' + r.ok + (r.error ? ' err=' + r.error : ''))
         } catch (e) { console.error('[cron]', e) }
         if (cronTimers.get(sc.id) === timer) arm()
@@ -136,8 +139,9 @@ function createWindow(): void {
     minHeight: 520,
     resizable: true,
     maximizable: false,
-    title: '小火箭 Desktop',
+    title: '梦火箭',
     titleBarStyle: 'hiddenInset',
+    trafficLightPosition: { x: 14, y: 8 },
     transparent: false,
     backgroundColor: '#F7F7F8',
     webPreferences: {
@@ -236,6 +240,7 @@ function startNetSceneWatcher(): void {
 function writeConfig(): number {
   // mode='scene' 时按当前网络命中场景解析成 rule/global/direct（mihomo 只认这三种）
   const settings = withSceneMode(loadSettings(), netCtx)
+  setControllerPort(Number(settings.controllerPort) || 9090)
   const subs = loadSubs()
   const { config, proxyCount } = rebuildAll(subs, settings)
   fs.mkdirSync(path.dirname(configPath()), { recursive: true })
@@ -528,6 +533,30 @@ function assertCoreReady(): void {
     throw new Error('内核尚未就绪，已拒绝修改系统代理（否则浏览器会断网）')
   }
 }
+async function startKernel(): Promise<void> {
+  const s = loadSettings()
+  if (s.tun?.enable) await startCoreElevated()
+  else await startCore()
+  setDnsLogConfig(!!s.dnsLog, s.dns?.nameserver || [])
+  startStreams()
+  // 网络自愈看门狗：内核崩了自动拉起、节点挂了自动切最快活节点、全挂了还原代理保命
+  startAppHealthGuard()
+  refreshTrayMenu(() => win)
+  void syncTrayState()
+  if (win && !win.isDestroyed()) win.webContents.send('evt:core-running', true)
+}
+
+async function stopKernel(): Promise<void> {
+  // 用户主动断开时必须停掉看门狗，否则 30 秒后它会把内核重新拉起来
+  stopHealthGuard()
+  await stopCore()
+  try { stopMitm() } catch { /* ignore */ }
+  stopStreams()
+  refreshTrayMenu(() => win)
+  void syncTrayState()
+  if (win && !win.isDestroyed()) win.webContents.send('evt:core-running', false)
+}
+
 async function setCoreRunning(on: boolean): Promise<boolean> {
   const s = loadSettings()
   try {
@@ -718,6 +747,70 @@ async function applyRouteMode(mode: string): Promise<{ ok: boolean; message: str
   return { ok: true, message: '已切换出站模式：' + label + note }
 }
 
+/** 启动网络自愈看门狗（内核崩溃重启 / 慢或死节点自动切最快 / 全挂还原系统代理） */
+function startAppHealthGuard(): void {
+  startHealthGuard({
+    isCoreRunning: () => coreState.running,
+    restartCore: async () => {
+      try {
+        if (loadSettings().tun?.enable) await startCoreElevated()
+        else await startCore()
+        setDnsLogConfig(!!loadSettings().dnsLog, loadSettings().dns?.nameserver || [])
+        startStreams()
+      } catch (e: any) {
+        coreState.logs.push('[guard] 内核重启异常：' + String((e && e.message) || e))
+        throw e
+      }
+    },
+    currentSelection: async () => {
+      const r = await apiGet('/proxies')
+      const g = r && r.proxies && r.proxies['PROXY']
+      if (!g || !g.now) return null
+      const isAuto = (t: any) => t === 'URLTest' || t === 'Fallback' || t === 'LoadBalance'
+      if (isAuto(g.type)) return { group: 'PROXY', now: String(g.now), auto: true }
+      const cur = String(g.now)
+      const sub = r.proxies[cur]
+      // 普通模式 PROXY 默认指向 AUTO 组：跟踪 AUTO 组里实际选中的节点
+      if (sub && Array.isArray(sub.all) && isAuto(sub.type) && sub.now) {
+        return { group: cur, now: String(sub.now), auto: true }
+      }
+      return { group: 'PROXY', now: cur, auto: false }
+    },
+    probeNode: async (name: string) => {
+      const st = loadSettings()
+      const u = st.delayTestUrl || 'https://www.gstatic.com/generate_204'
+      const tmo = Math.max(1, Number(st.delayTestTimeout) || 5) * 1000
+      try {
+        const d = await apiGet('/proxies/' + encodeURIComponent(name) + '/delay?timeout=' + tmo + '&url=' + encodeURIComponent(u), Math.max(8000, tmo * 2))
+        return d && typeof d.delay === 'number' ? d.delay : null
+      } catch { return null }
+    },
+    selectMember: async (group: string, member: string) => {
+      await apiRequest('PUT', '/proxies/' + encodeURIComponent(group), { name: member })
+    },
+    pickFastest: async (group: string) => {
+      const st = loadSettings()
+      const u = st.delayTestUrl || 'https://www.gstatic.com/generate_204'
+      const tmo = Math.max(1, Number(st.delayTestTimeout) || 5) * 1000
+      try {
+        const res = await apiGet('/group/' + encodeURIComponent(group) + '/delay?timeout=' + tmo + '&url=' + encodeURIComponent(u), 120000)
+        let best = '', bestDelay = Infinity
+        for (const [name, d] of Object.entries(res || {})) {
+          if (typeof d === 'number' && d > 0 && d < bestDelay) { best = name; bestDelay = d }
+        }
+        return best || null
+      } catch { return null }
+    },
+    isProxyOn: () => !!loadSettings().sysProxyOn,
+    restoreProxy: async () => { await restoreServices() },
+    applyProxy: async () => { await safeApplyProxy(proxyPort()) },
+    fallbackGroup: 'AUTO',
+    intervalMs: 30000,
+    failureThreshold: 2,
+    log: (msg: string) => { coreState.logs.push(msg) }
+  })
+}
+
 function registerIpc(): void {
   ipcMain.handle('core:status', () => ({
     ...coreState,
@@ -734,55 +827,11 @@ function registerIpc(): void {
   // 与 v2rayN 一致：连接开关只启动/停止内核与本地代理端口，不改 macOS 系统代理；
   // 需要全局代理的用户由自己在「设置 > 系统代理」手动开关。
   ipcMain.handle('core:start', async () => {
-    if (loadSettings().tun?.enable) await startCoreElevated()
-    else await startCore()
-    setDnsLogConfig(!!loadSettings().dnsLog, loadSettings().dns?.nameserver || [])
-    startStreams()
-    // 网络自愈看门狗：内核崩了自动拉起、节点挂了自动切 AUTO、全挂了还原代理保命
-    startHealthGuard({
-      isCoreRunning: () => coreState.running,
-      restartCore: async () => {
-        try {
-          if (loadSettings().tun?.enable) await startCoreElevated()
-          else await startCore()
-        } catch (e: any) {
-          coreState.logs.push('[guard] 内核重启异常：' + String((e && e.message) || e))
-          throw e
-        }
-      },
-      currentSelection: async () => {
-        const r = await apiGet('/proxies')
-        const g = r && r.proxies && r.proxies['PROXY']
-        return g && g.now ? { group: 'PROXY', now: String(g.now) } : null
-      },
-      probeNode: async (name: string) => {
-        const st = loadSettings()
-        const u = st.delayTestUrl || 'https://www.gstatic.com/generate_204'
-        const tmo = Math.max(1, Number(st.delayTestTimeout) || 5) * 1000
-        try {
-          const d = await apiGet('/proxies/' + encodeURIComponent(name) + '/delay?timeout=' + tmo + '&url=' + encodeURIComponent(u), Math.max(8000, tmo * 2))
-          return d && typeof d.delay === 'number' ? d.delay : null
-        } catch { return null }
-      },
-      selectMember: async (group: string, member: string) => {
-        await apiRequest('PUT', '/proxies/' + encodeURIComponent(group), { name: member })
-      },
-      isProxyOn: () => !!loadSettings().sysProxyOn,
-      restoreProxy: async () => { await restoreServices() },
-      applyProxy: async () => { await safeApplyProxy(proxyPort()) },
-      fallbackGroup: 'AUTO',
-      intervalMs: 30000,
-      failureThreshold: 2,
-      log: (msg: string) => { coreState.logs.push(msg) }
-    })
-    refreshTrayMenu(() => win)
+    await startKernel()
     return true
   })
   ipcMain.handle('core:stop', async () => {
-    await stopCore()
-    try { stopMitm() } catch { /* ignore */ }
-    stopStreams()
-    refreshTrayMenu(() => win)
+    await stopKernel()
     return true
   })
 
@@ -959,7 +1008,7 @@ function registerIpc(): void {
     }
   })
 
-  ipcMain.handle('notify:test', () => { notify('小火箭通知测试', '通知开关工作正常', true); return true })
+  ipcMain.handle('notify:test', () => { notify('梦火箭通知测试', '通知开关工作正常', true); return true })
   ipcMain.handle('settings:get', () => loadSettings())
   ipcMain.handle('settings:set', async (_e, patch: any) => {
     const cur = loadSettings()
@@ -1257,8 +1306,6 @@ function registerIpc(): void {
     return { ok: true, service: 'all-enabled-services' }
   })
   ipcMain.handle('sysproxy:get', () => loadSettings().sysProxyOn)
-  // 看门狗自愈状态（UI 可显示「已自动切换/重启」等提示）
-  ipcMain.handle('guard:stats', () => getGuardStats())
   // 检测代理（手册 §检测代理）
   ipcMain.handle('proxy:detect', async () => detectProxy(loadSettings(), !!coreState.running))
   // 代理共享地址（手册 §代理共享：允许局域网连接后其它设备可用的本机地址）
@@ -1510,7 +1557,7 @@ function registerIpc(): void {
     try {
       const info = await fetchLatestCoreRelease()
       const current = coreState.version || ''
-      return { ok: true, current, platform: detectPlatform(), info, hasUpdate: info.version !== current }
+      return { ok: true, current, platform: detectPlatform(), info, hasUpdate: isNewer(info.version, current) }
     } catch (e: any) {
       return { ok: false, reason: String(e?.message || e) }
     }
@@ -1520,7 +1567,7 @@ function registerIpc(): void {
     try {
       const info = await fetchLatestCoreRelease()
       const current = coreState.version || ''
-      if (info.version === current) return { ok: false, reason: '内核已是最新版本 ' + current }
+      if (!isNewer(info.version, current)) return { ok: false, reason: '内核已是最新版本 ' + current }
       const dir = path.join(app.getPath('temp'), 'xiaohuojian-core')
       const dl = await downloadCoreAsset(info, dir)
       if (!dl.ok || !dl.file) return { ok: false, reason: dl.reason || '内核下载失败' }
@@ -1619,8 +1666,11 @@ function registerIpc(): void {
     const file = String(opts?.file || '').trim()
     if (!file || !fs.existsSync(file)) return { ok: false, reason: '更新包不存在，请先下载' }
     try {
-      const r = installAppFromDmg(file, '/Applications', '小火箭.app')
+      const r = installAppFromDmg(file, '/Applications', '梦火箭.app')
       if (!r.ok) return { ok: false, reason: r.reason || '安装失败' }
+      // 安装完成后退出旧进程并重新拉起 /Applications 里的新版本（只刷新渲染页不会加载新二进制）
+      relaunchTarget = r.targetPath || '/Applications/梦火箭.app'
+      setTimeout(() => { try { app.quit() } catch { app.exit(0) } }, 350)
       return { ok: true, targetPath: r.targetPath, relaunch: true }
     } catch (e: any) {
       return { ok: false, reason: String(e?.message || e) }
@@ -1652,29 +1702,31 @@ function registerIpc(): void {
   })
 
   // 全部节点分享链接（一行一个）
-  ipcMain.handle('nodes:shareAll', async () => {
-    const subs = loadSubs()
-    const meta = proxyMeta(subs)
+  const allNodeUriLines = (): string[] => {
+    const meta = proxyMeta(loadSubs())
     const lines: string[] = []
-    for (const [name, p] of Object.entries(meta)) {
+    for (const p of Object.values(meta)) {
       const uri = toNodeUri(p)
       if (uri) lines.push(uri)
     }
+    return lines
+  }
+  ipcMain.handle('nodes:shareAll', async () => {
+    const lines = allNodeUriLines()
     return { ok: true, text: lines.join('\n'), count: lines.length }
   })
 
-  ipcMain.handle('nodes:export', () => {
-    const subs = loadSubs()
-    const lines: string[] = []
-    for (const s of subs) {
-      try {
-        const p = parseSubscriptionText(s.content || '')
-        for (const x of p.proxies) lines.push(JSON.stringify({ name: x.name, type: x.type, server: x.server, port: x.port }))
-      } catch { /* skip */ }
-    }
-    const outFile = path.join(app.getPath('userData'), 'nodes-export.json')
-    fs.writeFileSync(outFile, lines.join('\n'))
-    return { file: outFile, count: lines.length }
+  ipcMain.handle('nodes:export', async () => {
+    const lines = allNodeUriLines()
+    if (!lines.length) return { ok: false, count: 0, message: '没有可导出的节点' }
+    const stamp = new Date().toISOString().slice(0, 10)
+    const r = await dialog.showSaveDialog(win!, {
+      defaultPath: '梦火箭-节点-' + stamp + '.txt',
+      filters: [{ name: '节点分享链接', extensions: ['txt'] }]
+    })
+    if (r.canceled || !r.filePath) return { ok: true, canceled: true, count: 0, path: '' }
+    fs.writeFileSync(r.filePath, lines.join('\n') + '\n', 'utf-8')
+    return { ok: true, count: lines.length, path: r.filePath }
   })
   ipcMain.handle('nodes:deleteAll', async () => {
     const subs = loadSubs()
@@ -1991,7 +2043,7 @@ function registerIpc(): void {
     try {
       const st = readProfiles(); const p = st.profiles.find((x: any) => x.id === id)
       if (!p) return { ok: false, message: '配置文件不存在' }
-      const r = await dialog.showSaveDialog(win!, { defaultPath: p.name + '.conf', filters: [{ name: 'Shadowrocket 配置', extensions: ['conf', 'txt'] }] })
+      const r = await dialog.showSaveDialog(win!, { defaultPath: p.name + '.conf', filters: [{ name: '代理配置', extensions: ['conf', 'txt'] }] })
       if (r.canceled || !r.filePath) return { ok: false, canceled: true }
       fs.writeFileSync(r.filePath, p.content); return { ok: true, path: r.filePath }
     } catch (e: any) { return { ok: false, message: String(e.message || e) } }
@@ -2010,10 +2062,7 @@ function registerIpc(): void {
 
 // ---- URL Scheme：shadowrocket:// 与 sub://（手册《URL-Schemes》全量动作）----
 // 单例锁：第二次唤起（scheme 打开）把链接交给已在跑的实例处理
-  // 调试/截图模式不占单实例锁：已有实例在跑时 requestSingleInstanceLock 会一直等，App 永远起不来。
-  // Electron 会把 --xhj-shot 当 Chromium 参数处理，所以命令行与环境变量两条路都认。
-  const isDebugRun = process.argv.some((a) => a.includes('xhj-shot')) || !!process.env.XHJ_SHOT || !!process.env.XHJ_KEEPALIVE
-  const gotLock = isDebugRun ? true : app.requestSingleInstanceLock()
+const gotLock = app.requestSingleInstanceLock()
 if (!gotLock) {
   app.quit()
 }
@@ -2150,45 +2199,21 @@ app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion')
 app.commandLine.appendSwitch('js-flags', '--max-old-space-size=512')
 
 app.whenReady().then(async () => {
-  // Dock 图标：统一使用小火箭 Logo（开发与安装态都显式设置，避免 Electron 默认图标或系统缓存）
+  // Dock 图标：统一使用梦火箭 Logo（开发与安装态都显式设置，避免 Electron 默认图标或系统缓存）
   if (process.platform === 'darwin' && app.dock) {
     try {
       const candidates = [path.join(process.resourcesPath || '', 'icon.png'), path.join(app.getAppPath(), 'build/icon.png'), path.join(app.getAppPath(), '../icon.png')]
       const iconPath = candidates.find((p) => p && fs.existsSync(p))
       if (iconPath) app.dock.setIcon(iconPath)
-      app.setAboutPanelOptions({ applicationName: '小火箭', applicationVersion: app.getVersion(), copyright: 'Copyright © 2026', version: app.getVersion() })
+      app.setAboutPanelOptions({ applicationName: '梦火箭', applicationVersion: app.getVersion(), copyright: 'Copyright © 2026', version: app.getVersion() })
     } catch { /* 图标失败不影响启动 */ }
   }
   ensureGeoData()
   ensureConfig()
   registerIpc()
   createWindow()
-  // 开发调试：--xhj-shot=/目标目录（命令行参数）或 XHJ_SHOT 环境变量，启动后自动逐页截图
-  const shotDir = (process.argv.find((a) => a.startsWith('--xhj-shot=')) || '').split('=')[1] || process.env.XHJ_SHOT || ''
-  try { fs.writeFileSync('/tmp/xhj-shot-diag.txt', 'dir=' + shotDir + ' argv=' + JSON.stringify(process.argv.slice(1)) + ' env=' + String(process.env.XHJ_SHOT)) } catch { /* ignore */ }
-  if (shotDir) {
-    const pages = ['home', 'nodes', 'subs', 'rules', 'config', 'groups', 'dns', 'conns', 'data', 'logs', 'settings']
-    setTimeout(async () => {
-      try {
-        fs.mkdirSync(shotDir, { recursive: true })
-        for (const p of pages) {
-          await win!.webContents.executeJavaScript('window.__xhjGo(' + JSON.stringify(p) + ')')
-          await new Promise((r) => setTimeout(r, 700))
-          const img = await win!.webContents.capturePage()
-          fs.writeFileSync(path.join(shotDir, p + '.png'), img.toPNG())
-        }
-      } catch (e) { try { fs.writeFileSync(path.join(shotDir, '_error.txt'), String((e && (e as any).stack) || e)) } catch { /* ignore */ } }
-      if (!process.env.XHJ_KEEPALIVE) app.quit()
-    }, 4500)
-  }
-  if (process.env.XHJ_KEEPALIVE) {
-    setTimeout(() => { if (win && !win.isDestroyed()) { win.show(); win.focus() } }, 1200)
-  }
   try {
-    if (loadSettings().tun?.enable) await startCoreElevated()
-    else await startCore()
-    setDnsLogConfig(!!loadSettings().dnsLog, loadSettings().dns?.nameserver || [])
-    startStreams()
+    await startKernel()
   } catch (e) {
     console.error('[main] core start failed:', e)
   }
@@ -2245,9 +2270,15 @@ app.whenReady().then(async () => {
       console.error('[tray] node switch failed:', e)
     }
   }, async () => {
-    // 菜单栏「连接 / 断开」
-    const s = loadSettings()
-    await setCoreRunning(!(s.sysProxyOn && coreState.running))
+    // 菜单栏「连接 / 断开」：与主界面连接开关一致，只启停内核，不改系统代理
+    try {
+      if (coreState.running) await stopKernel()
+      else await startKernel()
+    } catch (e: any) {
+      coreState.lastError = String((e && e.message) || e)
+      void syncTrayState()
+      refreshTrayMenu(() => win)
+    }
   }, async () => {
     // 菜单栏「TUN 模式」
     const s = loadSettings()
@@ -2280,23 +2311,8 @@ app.whenReady().then(async () => {
   try {
     const { globalShortcut } = require('electron')
     globalShortcut.register('CommandOrControl+Shift+C', () => {
-      const s = loadSettings()
-      const want = !s.sysProxyOn
-      const p = (want
-      ? (async () => {
-          const foreign = await detectForeignProxy(proxyPort())
-          assertProxySafe({ coreRunning: coreState.running, foreign })
-          const snap = await snapshotServices()
-          saveSnapshot(snap)
-          await applyProxyAll(proxyPort())
-        })()
-      : restoreServices());
-      p.then(() => {
-        s.sysProxyOn = want
-        saveSettings(s)
-        refreshTrayMenu(() => win)
-        if (win) win.webContents.send('evt:sysproxy', want)
-      }).catch(() => {})
+      const task = coreState.running ? stopKernel() : startKernel()
+      task.catch((e: any) => { coreState.lastError = String((e && e.message) || e) })
     })
     globalShortcut.register('CommandOrControl+Shift+L', () => {
       if (win) { win.show(); win.webContents.send('evt:navigate', 'logs') }
@@ -2325,34 +2341,54 @@ app.on('before-quit', async (e) => {
   stopStreams()
   try { await stopCoreElevated() } catch { /* ignore */ }
   await stopCore()
+  const next = relaunchTarget
+  relaunchTarget = ''
+  if (next) {
+    try { const child = spawn('/usr/bin/open', ['-a', next], { detached: true, stdio: 'ignore' }); child.unref() } catch { /* ignore */ }
+  }
   app.exit(0)
 })
 
 
-function startAutoUpdateTimer(): void {
-  if (autoUpdateTimer) { clearInterval(autoUpdateTimer); autoUpdateTimer = null }
+/** 订阅自动更新一轮：只拉取已到期的订阅（按各自 updatedAt 计算），更新后热重载配置 */
+async function autoUpdatePass(): Promise<void> {
+  if (autoUpdateBusy) return
   const mins = loadSettings().autoUpdateMin || 0
   if (!mins || mins < 5) return
-  autoUpdateTimer = setInterval(async () => {
-    try {
-      const subs = loadSubs()
-      let changed = false
-      for (const s of subs) {
-        if (!s.url) continue
-        try {
-          s.content = await fetchUrl(s.url, loadSettings().subUserAgent)
-          const parsed = parseSubscriptionText(s.content)
-          s.nodeCount = (() => { try { return applySubFilter(parsed.proxies, s.filter).length } catch { return parsed.proxies.length } })()
-          s.updatedAt = new Date().toISOString()
-          changed = true
-        } catch { /* skip this round */ }
-      }
-      if (changed) {
-        saveSubContent(subs)
-        await applyConfigHot()
-        if (win) win.webContents.send('evt:subs-updated')
-      }
-    } catch { /* ignore */ }
-  }, mins * 60 * 1000)
+  autoUpdateBusy = true
+  try {
+    const dueMs = mins * 60 * 1000
+    const now = Date.now()
+    const subs = loadSubs()
+    let changed = false
+    for (const s of subs) {
+      if (!s.url) continue
+      const last = s.updatedAt ? Date.parse(s.updatedAt) : 0
+      if (Number.isFinite(last) && last > 0 && now - last < dueMs) continue
+      try {
+        s.content = await fetchUrl(s.url, loadSettings().subUserAgent)
+        const parsed = parseSubscriptionText(s.content)
+        s.nodeCount = (() => { try { return applySubFilter(parsed.proxies, s.filter).length } catch { return parsed.proxies.length } })()
+        s.updatedAt = new Date().toISOString()
+        changed = true
+      } catch { /* 单条订阅失败不影响其它订阅 */ }
+    }
+    if (changed) {
+      saveSubContent(subs)
+      await applyConfigHot()
+      if (win) win.webContents.send('evt:subs-updated')
+    }
+  } catch { /* ignore */ } finally { autoUpdateBusy = false }
+}
+
+function startAutoUpdateTimer(): void {
+  if (autoUpdateTimer) { clearInterval(autoUpdateTimer); autoUpdateTimer = null }
+  if (autoUpdateKick) { clearTimeout(autoUpdateKick); autoUpdateKick = null }
+  const mins = loadSettings().autoUpdateMin || 0
+  if (!mins || mins < 5) return
+  // 启动 20 秒后检查一次到期订阅，之后每分钟判断是否有订阅到期；
+  // 这样即使每天重启应用，也不会永远等不到自动更新。
+  autoUpdateKick = setTimeout(() => { void autoUpdatePass() }, 20000)
+  autoUpdateTimer = setInterval(() => { void autoUpdatePass() }, 60 * 1000)
 }
 

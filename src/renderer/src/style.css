@@ -2024,3 +2024,20 @@ input.sr-inline-input.w150 { width: 150px !important; }
 .row + .row::before { left: 16px; }
 .row:has(> .icon) + .row::before { left: 52px; }
 .row.no-icon + .row::before, .row.no-icon::before { left: 16px; }
+
+/* macOS 标题栏安全区：红黄绿窗口按钮独占顶部 28px 拖拽条，不再压住页面返回/扫码等入口按钮 */
+.mac-titlebar {
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  height: 28px;
+  z-index: 60;
+  background: var(--lg-surface);
+  -webkit-app-region: drag;
+  user-select: none;
+}
+.phone { padding-top: 28px !important; }
+
+/* 底部悬浮 Tab 栏收尾：phone 必须 border-box（否则 padding-top 28 会把 Tab 顶出窗口 28px 裁切） */
+.phone { box-sizing: border-box; }
+.tabbar { bottom: 16px !important; }
+.screen::after { height: 112px; }

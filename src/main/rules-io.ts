@@ -73,7 +73,7 @@ export function parseRuleFile(content: string): ParsedRules {
 export function formatRuleFile(rules: string[], format: RuleFileFormat = 'list'): string {
   const clean = (rules || []).map(r => (r || '').trim()).filter(Boolean)
   if (format === 'yaml') {
-    return '# 小火箭桌面端 分流规则\nrules:\n' + clean.map(r => '  - ' + JSON.stringify(r)).join('\n') + (clean.length ? '\n' : '')
+    return '# 梦火箭 分流规则\nrules:\n' + clean.map(r => '  - ' + JSON.stringify(r)).join('\n') + (clean.length ? '\n' : '')
   }
-  return '# 小火箭桌面端 分流规则\n' + clean.join('\n') + (clean.length ? '\n' : '')
+  return '# 梦火箭 分流规则\n' + clean.join('\n') + (clean.length ? '\n' : '')
 }

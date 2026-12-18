@@ -1,7 +1,7 @@
 import { app } from 'electron'
 import fs from 'node:fs'
 import { writeWithBackup } from './atomic-file'
-import { migrateSettings, SETTINGS_SCHEMA_VERSION } from './settings-migrate'
+import { migrateSettings } from './settings-migrate'
 import type { NetScene } from './net-scenes'
 import path from 'node:path'
 
@@ -142,7 +142,7 @@ export const DEFAULTS: Settings = {
   controllerPort: 9090,
   allowLan: false,
   autoStart: false,
-  autoUpdateMin: 0,
+  autoUpdateMin: 360,
   logLevel: 'info',
   dns: {
     enable: true,
@@ -169,7 +169,7 @@ export const DEFAULTS: Settings = {
   autoRename: true,
   delayMethod: 'CONNECT',
   autoClearLogs: false,
-  simpleMode: false,
+  simpleMode: true,
   hiddenGroups: [],
   disableStun: false,
   frontProxy: { enable: false, type: 'socks5', server: '', port: 1080, username: '', password: '' },

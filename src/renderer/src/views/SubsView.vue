@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { ref, onMounted, onBeforeUnmount } from 'vue'
-import { S, loadSubs, loadProxies, toast, go, switchTab, back } from '../state'
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import { S, loadSubs, loadProxies, toast, back } from '../state'
 import Icon from '../components/Icon.vue'
 import jsQR from 'jsqr'
 
@@ -10,6 +10,13 @@ const text = ref('')
 const nodeLink = ref('')
 const nodeName = ref('')
 const busy = ref('')
+const autoSubText = computed(() => {
+  const m = Number((S.settings as any)?.autoUpdateMin) || 0
+  if (m < 5) return '自动更新已关闭（设置 > 订阅可开启）'
+  if (m % 1440 === 0) return '每 ' + (m / 1440) + ' 天自动更新'
+  if (m % 60 === 0) return '每 ' + (m / 60) + ' 小时自动更新'
+  return '每 ' + m + ' 分钟自动更新'
+})
 
 async function add() {
   if (!url.value.trim() && !text.value.trim()) { toast('请填订阅链接或粘贴配置', true); return }
@@ -214,6 +221,7 @@ async function menuRemove(s: any) {
         <button class="row-act" @click.stop="openSubMenu($event, s)" aria-label="订阅更多操作"><Icon name="ellipsis" :size="18" /></button>
       </div>
     </div>
+    <div class="section-footer">节点自动更新：{{ autoSubText }}</div>
   </div>
 
 
@@ -222,7 +230,7 @@ async function menuRemove(s: any) {
     <div class="group">
       <div class="row"><div class="row-main"><input class="field" v-model="nodeName" placeholder="备注名（可选）" /></div></div>
       <div class="row"><div class="row-main">
-        <textarea class="field" v-model="nodeLink" rows="3" placeholder="vmess:// vless:// ss:// trojan:// hysteria2:// 可多行"></textarea>
+        <textarea class="field" v-model="nodeLink" rows="3" placeholder="vmess:// vless:// ss:// trojan:// hysteria:// hysteria2:// tuic:// anytls:// ssr:// snell:// socks5:// http(s):// 可多行"></textarea>
       </div></div>
     </div>
     <button class="btn primary" style="width:100%;margin-top:10px" :disabled="busy === 'node'" @click="addNode" aria-label="导入操作">{{ busy === 'node' ? '添加中…' : '添加节点链接' }}</button>

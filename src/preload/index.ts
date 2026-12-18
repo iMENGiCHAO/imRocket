@@ -42,8 +42,6 @@ const api = {
   onNetScene: (cb: (d: any) => void) => on('evt:net-scene', cb),
   setSysProxy: (on: boolean) => ipcRenderer.invoke('sysproxy:set', on),
   getSysProxy: () => ipcRenderer.invoke('sysproxy:get'),
-  // 网络自愈看门狗状态（自动重启/自动切换/代理还原次数）
-  guardStats: () => ipcRenderer.invoke('guard:stats'),
   detectProxy: () => ipcRenderer.invoke('proxy:detect'),
   lanAddresses: () => ipcRenderer.invoke('net:lan'),
   connections: () => ipcRenderer.invoke('connections:snapshot'),

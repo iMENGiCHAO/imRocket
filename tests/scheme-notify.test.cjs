@@ -104,7 +104,7 @@ test('通知接线：模式切换 / 系统代理 / 内核退出', () => {
   ok(m.includes('代理模式已切换'), '模式切换无通知')
   ok(m.includes('系统代理'), '系统代理无通知')
   const c = fs.readFileSync(path.join(base, 'src/main/core.ts'), 'utf-8')
-  ok(c.includes('小火箭内核异常退出'), '内核退出无通知')
+  ok(c.includes('梦火箭内核异常退出'), '内核退出无通知')
 })
 test('设置页有通知开关与测试按钮', () => {
   const c = fs.readFileSync(path.join(base, 'src/renderer/src/views/SettingsView.vue'), 'utf-8')

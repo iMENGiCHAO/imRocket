@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref, computed } from 'vue'
-import { S, toast, go, switchTab, back } from '../state'
+import { S, toast, back } from '../state'
 import Icon from '../components/Icon.vue'
 
 const filter = ref('')

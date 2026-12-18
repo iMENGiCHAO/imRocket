@@ -93,11 +93,6 @@ export function parseRuleLine(line: string): { type: string; payload: string; ta
   return { type, payload: args[1], target: args[2] }
 }
 
-function normalizeTarget(t: string): string {
-  // 去掉行尾 no-resolve / src 之类修饰符后不可能出现（修饰符是第 4 个 token），这里只做 trim
-  return String(t || '').trim()
-}
-
 function looksLikeRegex(p: string): boolean {
   return p.length > 0
 }

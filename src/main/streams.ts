@@ -2,8 +2,7 @@ import WebSocket from 'ws'
 import { getActivityStore, extractHost, connBytes } from './activity'
 import { BrowserWindow } from 'electron'
 import { dnsLogHost } from './dnslog'
-
-type Sender = (channel: string, data: unknown) => void
+import { getControllerPort } from './core'
 
 let trafficWs: WebSocket | null = null
 let logsWs: WebSocket | null = null
@@ -24,7 +23,7 @@ function send(channel: string, data: unknown): void {
 }
 
 function connect(path: string, onMsg: (d: any) => void): WebSocket {
-  const ws = new WebSocket('ws://127.0.0.1:9090' + path)
+  const ws = new WebSocket('ws://127.0.0.1:' + getControllerPort() + path)
   ws.on('message', (buf: any) => {
     try { onMsg(JSON.parse(buf.toString())) } catch (e) { console.error('[streams] 忽略的异常:', e) }
   })

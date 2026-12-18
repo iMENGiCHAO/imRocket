@@ -113,15 +113,21 @@ test('显式 group.interval/tolerance 优先于全局', () => {
   const g = groupOf(cfg, '特例')
   eq(g.interval, 99); eq(g.tolerance, 7)
 })
-test('simpleMode 的 PROXY 组保持 600/0（手册默认）', () => {
+test('simpleMode 的 PROXY 组继承全局 URL 测试 interval/tolerance', () => {
   const cfg = build({ simpleMode: true, delayTestInterval: 120, delayTestTolerance: 25 })
   const g = groupOf(cfg, 'PROXY')
-  eq(g.type, 'url-test'); eq(g.interval, 600); eq(g.tolerance, 0)
+  eq(g.type, 'url-test'); eq(g.interval, 120); eq(g.tolerance, 25)
 })
 test('未配置 delayTest* 时退回默认 300/50', () => {
   const cfg = build({ groups: [{ id: 'g1', name: '默认组', type: 'url-test' }] })
   const g = groupOf(cfg, '默认组')
   eq(g.interval, 300); eq(g.tolerance, 50)
+})
+test('external-controller 跟随 settings.controllerPort，越界回退 9090', () => {
+  const c1 = yaml.load(build({ controllerPort: 19097 }))
+  eq(c1['external-controller'], '127.0.0.1:19097')
+  const c2 = yaml.load(build({ controllerPort: 80 }))
+  eq(c2['external-controller'], '127.0.0.1:9090')
 })
 
 console.log('\n== E. 静态接线门禁 ==')

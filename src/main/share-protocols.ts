@@ -1,21 +1,70 @@
 /**
- * 分享链接扩展协议：hysteria2 / tuic / anytls / snell / ssr / socks5 / http
+ * 分享链接扩展协议：hysteria / hysteria2 / tuic / anytls / snell / ssr / socks5 / http(s)
  * 与 subscription.ts 的 parseNodeUri / toNodeUri 对称，保证 parse -> to -> parse 可逆。
  */
 
-export const PROTO_URI_RE = /^(vmess|vless|ss|ssr|trojan|hysteria2|hy2|tuic|anytls|snell|socks5|socks|http|https):\/\//m
+export const PROTO_URI_RE = /^(vmess|vless|ss|ssr|trojan|hysteria2?|hy2?|tuic|anytls|snell|socks5h?|socks|https?):\/\//im
+
+/** 宽松 base64 解码：兼容 URL-safe、缺失 padding 和换行空白 */
+export function b64DecodeLoose(s: string): string {
+  let x = String(s || '').replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/')
+  while (x.length % 4) x += '='
+  return Buffer.from(x, 'base64').toString('utf-8')
+}
 
 function b64u(s: string): string {
   return Buffer.from(s || '', 'utf-8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 }
 
 function b64uDecode(s: string): string {
-  return Buffer.from((s || '').replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf-8')
+  return b64DecodeLoose(s)
+}
+
+function boolParam(q: URLSearchParams, ...keys: string[]): boolean {
+  for (const k of keys) {
+    const v = q.get(k)
+    if (v === '1' || v === 'true' || v === 'yes') return true
+  }
+  return false
+}
+
+function splitAlpn(v: string | null): string[] | undefined {
+  if (!v) return undefined
+  const arr = v.split(',').map((s) => s.trim()).filter(Boolean)
+  return arr.length ? arr : undefined
 }
 
 export function parseExtraUri(uri: string): any | null {
   const u0 = uri.trim()
   try {
+    // ---- Hysteria v1 ----
+    if (u0.startsWith('hysteria://')) {
+      const u = new URL(u0)
+      const q = u.searchParams
+      const auth = q.get('auth') || decodeURIComponent(u.username || '')
+      const proxy: any = {
+        name: decodeURIComponent(u.hash.slice(1)) || 'hysteria-node',
+        type: 'hysteria',
+        server: u.hostname,
+        port: Number(u.port || 443),
+        'auth-str': auth,
+        udp: true
+      }
+      const sni = q.get('peer') || q.get('sni')
+      if (sni) proxy.sni = sni
+      const up = q.get('upmbps') || q.get('up')
+      const down = q.get('downmbps') || q.get('down')
+      if (up && Number(up) > 0) proxy.up = String(up)
+      if (down && Number(down) > 0) proxy.down = String(down)
+      const obfs = q.get('obfs')
+      if (obfs && obfs !== 'none') proxy.obfs = obfs
+      const proto = q.get('protocol')
+      if (proto) proxy.protocol = proto
+      if (boolParam(q, 'insecure', 'allowInsecure', 'allow_insecure', 'skip-cert-verify')) proxy['skip-cert-verify'] = true
+      const alpn = splitAlpn(q.get('alpn'))
+      if (alpn) proxy.alpn = alpn
+      return proxy
+    }
     if (u0.startsWith('hysteria2://') || u0.startsWith('hy2://')) {
       const u = new URL(u0.replace(/^hy2:\/\//, 'hysteria2://'))
       const q = u.searchParams
@@ -24,14 +73,20 @@ export function parseExtraUri(uri: string): any | null {
         type: 'hysteria2',
         server: u.hostname,
         port: Number(u.port || 443),
-        password: decodeURIComponent(u.username || ''),
+        password: decodeURIComponent(u.username || '') || q.get('password') || '',
         udp: true
       }
       const sni = q.get('sni') || q.get('peer')
       if (sni) proxy.sni = sni
-      if (q.get('insecure') === '1' || q.get('allowInsecure') === '1' || q.get('skip-cert-verify') === '1') proxy['skip-cert-verify'] = true
+      if (boolParam(q, 'insecure', 'allowInsecure', 'allow_insecure', 'skip-cert-verify')) proxy['skip-cert-verify'] = true
       const obfs = q.get('obfs')
-      if (obfs) { proxy.obfs = obfs; const op = q.get('obfs-password'); if (op) proxy['obfs-password'] = op }
+      if (obfs && obfs !== 'none') { proxy.obfs = obfs; const op = q.get('obfs-password'); if (op) proxy['obfs-password'] = op }
+      const ports = q.get('mport') || q.get('ports')
+      if (ports) proxy.ports = ports
+      const alpn = splitAlpn(q.get('alpn'))
+      if (alpn) proxy.alpn = alpn
+      const pin = q.get('pinSHA256') || q.get('pin-sha256')
+      if (pin && /^[0-9a-fA-F]{64}$/.test(pin)) proxy.fingerprint = pin
       return proxy
     }
     if (u0.startsWith('tuic://')) {
@@ -46,11 +101,16 @@ export function parseExtraUri(uri: string): any | null {
         password: decodeURIComponent(u.password || ''),
         udp: true
       }
+      const token = q.get('token')
+      if (token && !proxy.password) proxy.token = token
       const sni = q.get('sni'); if (sni) proxy.sni = sni
-      const alpn = q.get('alpn'); if (alpn) proxy.alpn = alpn.split(',').map(s => s.trim()).filter(Boolean)
+      const alpn = splitAlpn(q.get('alpn')); if (alpn) proxy.alpn = alpn
       const cc = q.get('congestion_control') || q.get('congestion-controller'); if (cc) proxy['congestion-controller'] = cc
       const um = q.get('udp_relay_mode') || q.get('udp-relay-mode'); if (um) proxy['udp-relay-mode'] = um
-      if (q.get('allow_insecure') === '1' || q.get('insecure') === '1' || q.get('skip-cert-verify') === '1') proxy['skip-cert-verify'] = true
+      if (boolParam(q, 'allow_insecure', 'insecure', 'skip-cert-verify')) proxy['skip-cert-verify'] = true
+      if (boolParam(q, 'disable_sni', 'disable-sni')) proxy['disable-sni'] = true
+      if (boolParam(q, 'reduce_rtt', 'reduce-rtt')) proxy['reduce-rtt'] = true
+      if (q.get('heartbeat') && Number(q.get('heartbeat')) > 0) proxy.heartbeat = Number(q.get('heartbeat'))
       return proxy
     }
     if (u0.startsWith('anytls://')) {
@@ -61,11 +121,13 @@ export function parseExtraUri(uri: string): any | null {
         type: 'anytls',
         server: u.hostname,
         port: Number(u.port || 443),
-        password: decodeURIComponent(u.username || ''),
+        password: decodeURIComponent(u.username || '') || q.get('password') || '',
         udp: true
       }
       const sni = q.get('sni'); if (sni) proxy.sni = sni
-      if (q.get('insecure') === '1' || q.get('allowInsecure') === '1' || q.get('skip-cert-verify') === '1') proxy['skip-cert-verify'] = true
+      const alpn = splitAlpn(q.get('alpn')); if (alpn) proxy.alpn = alpn
+      const fp = q.get('fp') || q.get('fingerprint'); if (fp) proxy['client-fingerprint'] = fp
+      if (boolParam(q, 'insecure', 'allowInsecure', 'skip-cert-verify')) proxy['skip-cert-verify'] = true
       return proxy
     }
     if (u0.startsWith('snell://')) {
@@ -76,7 +138,7 @@ export function parseExtraUri(uri: string): any | null {
         type: 'snell',
         server: u.hostname,
         port: Number(u.port || 443),
-        psk: decodeURIComponent(u.username || '')
+        psk: decodeURIComponent(u.username || '') || q.get('psk') || ''
       }
       const ver = q.get('version'); if (ver) proxy.version = Number(ver)
       const obfs = q.get('obfs')
@@ -98,22 +160,52 @@ export function parseExtraUri(uri: string): any | null {
         protocol: parts[2] || 'origin',
         cipher: parts[3] || 'aes-128-cfb',
         obfs: parts[4] || 'plain',
-        password: Buffer.from(parts.slice(5).join(':'), 'base64').toString('utf-8'),
+        password: b64uDecode(parts.slice(5).join(':')),
         udp: true
       }
       if (qIdx >= 0) {
         const params = new URLSearchParams(body.slice(qIdx + 2))
         const remarks = params.get('remarks')
-        if (remarks) proxy.name = Buffer.from(remarks, 'base64').toString('utf-8')
+        if (remarks) proxy.name = b64uDecode(remarks)
         const op = params.get('obfsparam')
-        if (op) proxy['obfs-param'] = Buffer.from(op, 'base64').toString('utf-8')
+        if (op) proxy['obfs-param'] = b64uDecode(op)
         const pp = params.get('protoparam')
-        if (pp) proxy['protocol-param'] = Buffer.from(pp, 'base64').toString('utf-8')
+        if (pp) proxy['protocol-param'] = b64uDecode(pp)
       }
       return proxy
     }
-    if (u0.startsWith('socks5://') || u0.startsWith('socks://')) {
-      const u = new URL(u0)
+    if (u0.startsWith('socks5://') || u0.startsWith('socks://') || u0.startsWith('socks5h://')) {
+      let raw = u0.replace(/^socks5h:\/\//, 'socks5://').replace(/^socks:\/\//, 'socks5://')
+      // 兼容 legacy：socks://base64(user:pass)@host:port 或 socks://base64(user:pass@host:port)
+      if (!raw.includes('@')) {
+        const body = raw.slice('socks5://'.length).split('#')[0]
+        const dec = b64DecodeLoose(body)
+        if (dec && dec.includes('@')) raw = 'socks5://' + dec
+      }
+      let u: URL
+      try {
+        u = new URL(raw)
+      } catch {
+        const at = raw.lastIndexOf('@')
+        if (at < 0) return null
+        const ui = raw.slice('socks5://'.length, at)
+        if (!ui.includes(':')) {
+          const dec = b64DecodeLoose(ui)
+          if (dec.includes(':')) raw = 'socks5://' + dec + raw.slice(at)
+        }
+        u = new URL(raw)
+      }
+      // socks://base64(user:pass)@host:port：URL 会把 base64 当 username
+      if (u.username && !u.password && !u.username.includes(':')) {
+        const dec = b64DecodeLoose(u.username)
+        if (dec.includes(':')) {
+          const i = dec.indexOf(':')
+          const rebuilt = new URL(raw)
+          rebuilt.username = dec.slice(0, i)
+          rebuilt.password = dec.slice(i + 1)
+          u = rebuilt
+        }
+      }
       const q = u.searchParams
       const proxy: any = {
         name: decodeURIComponent(u.hash.slice(1)) || 'socks5-node',
@@ -124,24 +216,27 @@ export function parseExtraUri(uri: string): any | null {
       }
       if (u.username) proxy.username = decodeURIComponent(u.username)
       if (u.password) proxy.password = decodeURIComponent(u.password)
-      if (q.get('socks5-tls') === '1' || q.get('tls') === '1') proxy.tls = true
+      if (boolParam(q, 'socks5-tls', 'tls', 'tls1')) proxy.tls = true
       const sni = q.get('sni'); if (sni) proxy.sni = sni
-      if (q.get('insecure') === '1' || q.get('allowInsecure') === '1') proxy['skip-cert-verify'] = true
+      if (boolParam(q, 'insecure', 'allowInsecure', 'skip-cert-verify')) proxy['skip-cert-verify'] = true
       return proxy
     }
     if (u0.startsWith('http://') || u0.startsWith('https://')) {
       const u = new URL(u0)
       const q = u.searchParams
+      const secure = u.protocol === 'https:'
       const proxy: any = {
         name: decodeURIComponent(u.hash.slice(1)) || 'http-node',
         type: 'http',
         server: u.hostname,
-        port: Number(u.port || 8080)
+        port: Number(u.port || (secure ? 443 : 8080))
       }
+      if (secure) proxy.tls = true
       if (u.username) proxy.username = decodeURIComponent(u.username)
       if (u.password) proxy.password = decodeURIComponent(u.password)
-      const sni = q.get('sni'); if (sni) proxy.sni = sni
-      if (q.get('insecure') === '1' || q.get('allowInsecure') === '1') proxy['skip-cert-verify'] = true
+      const sni = q.get('sni') || q.get('peer'); if (sni) proxy.sni = sni
+      const alpn = splitAlpn(q.get('alpn')); if (alpn) proxy.alpn = alpn
+      if (boolParam(q, 'insecure', 'allowInsecure', 'skip-cert-verify')) proxy['skip-cert-verify'] = true
       return proxy
     }
   } catch { return null }
@@ -151,30 +246,54 @@ export function parseExtraUri(uri: string): any | null {
 export function toExtraUri(p: any): string {
   if (!p || !p.server) return ''
   const name = encodeURIComponent(p.name || '')
+  if (p.type === 'hysteria') {
+    if (!p['auth-str']) return ''
+    const q = new URLSearchParams()
+    q.set('auth', p['auth-str'])
+    if (p.sni) q.set('peer', p.sni)
+    if (p.up) q.set('upmbps', String(p.up))
+    if (p.down) q.set('downmbps', String(p.down))
+    if (p.obfs) q.set('obfs', p.obfs)
+    if (p.protocol) q.set('protocol', p.protocol)
+    if (p['skip-cert-verify']) q.set('insecure', '1')
+    if (Array.isArray(p.alpn) && p.alpn.length) q.set('alpn', p.alpn.join(','))
+    const qs = q.toString()
+    return 'hysteria://' + p.server + ':' + (p.port || 443) + (qs ? '?' + qs : '') + '#' + name
+  }
   if (p.type === 'hysteria2') {
     if (!p.password) return ''
     const q = new URLSearchParams()
     if (p.sni) q.set('sni', p.sni)
     if (p['skip-cert-verify']) q.set('insecure', '1')
     if (p.obfs) { q.set('obfs', p.obfs); if (p['obfs-password']) q.set('obfs-password', p['obfs-password']) }
+    if (p.ports) q.set('mport', p.ports)
+    if (Array.isArray(p.alpn) && p.alpn.length) q.set('alpn', p.alpn.join(','))
+    if (p.fingerprint) q.set('pinSHA256', p.fingerprint)
     const qs = q.toString()
     return 'hysteria2://' + encodeURIComponent(p.password || '') + '@' + p.server + ':' + (p.port || 443) + (qs ? '?' + qs : '') + '#' + name
   }
   if (p.type === 'tuic') {
-    if (!p.uuid || !p.password) return ''
+    if ((!p.uuid || !p.password) && !p.token) return ''
     const q = new URLSearchParams()
     if (p.sni) q.set('sni', p.sni)
     if (p.alpn) q.set('alpn', Array.isArray(p.alpn) ? p.alpn.join(',') : p.alpn)
     if (p['congestion-controller']) q.set('congestion_control', p['congestion-controller'])
     if (p['udp-relay-mode']) q.set('udp_relay_mode', p['udp-relay-mode'])
     if (p['skip-cert-verify']) q.set('allow_insecure', '1')
+    if (p['disable-sni']) q.set('disable_sni', '1')
+    if (p['reduce-rtt']) q.set('reduce_rtt', '1')
+    if (p.heartbeat) q.set('heartbeat', String(p.heartbeat))
+    if (p.token) q.set('token', p.token)
     const qs = q.toString()
-    return 'tuic://' + encodeURIComponent(p.uuid || '') + ':' + encodeURIComponent(p.password || '') + '@' + p.server + ':' + (p.port || 443) + (qs ? '?' + qs : '') + '#' + name
+    const auth = p.token ? '' : encodeURIComponent(p.uuid || '') + ':' + encodeURIComponent(p.password || '')
+    return 'tuic://' + auth + '@' + p.server + ':' + (p.port || 443) + (qs ? '?' + qs : '') + '#' + name
   }
   if (p.type === 'anytls') {
     if (!p.password) return ''
     const q = new URLSearchParams()
     if (p.sni) q.set('sni', p.sni)
+    if (Array.isArray(p.alpn) && p.alpn.length) q.set('alpn', p.alpn.join(','))
+    if (p['client-fingerprint']) q.set('fp', p['client-fingerprint'])
     if (p['skip-cert-verify']) q.set('insecure', '1')
     const qs = q.toString()
     return 'anytls://' + encodeURIComponent(p.password || '') + '@' + p.server + ':' + (p.port || 443) + (qs ? '?' + qs : '') + '#' + name
@@ -208,10 +327,13 @@ export function toExtraUri(p: any): string {
   if (p.type === 'http') {
     const q = new URLSearchParams()
     if (p.sni) q.set('sni', p.sni)
+    if (Array.isArray(p.alpn) && p.alpn.length) q.set('alpn', p.alpn.join(','))
     if (p['skip-cert-verify']) q.set('insecure', '1')
     const qs = q.toString()
     const auth = p.username ? encodeURIComponent(p.username) + (p.password ? ':' + encodeURIComponent(p.password) : '') + '@' : ''
-    return 'http://' + auth + p.server + ':' + (p.port || 8080) + (qs ? '?' + qs : '') + '#' + name
+    const scheme = p.tls ? 'https' : 'http'
+    const port = p.port || (p.tls ? 443 : 8080)
+    return scheme + '://' + auth + p.server + ':' + port + (qs ? '?' + qs : '') + '#' + name
   }
   return ''
 }

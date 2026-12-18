@@ -7,7 +7,7 @@
  * 用 Node 内置能力实现这四件事，代码量小、可审计、零供应链风险。
  *
  * 更新源是「自己的一份 JSON」，与发布平台解耦：
- *   { "version": "0.2.0", "url": "https://.../小火箭-0.2.0.dmg", "sha256": "...", "notes": "..." }
+ *   { "version": "1.0.1", "url": "https://.../梦火箭-1.0.1.dmg", "sha256": "...", "notes": "..." }
  * 放到 GitHub Releases / 对象存储 / 自建静态站都行 —— 填进设置即可生效。
  */
 import fs from 'node:fs'

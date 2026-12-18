@@ -19,12 +19,14 @@ export interface GuardDeps {
   isCoreRunning: () => boolean
   /** 重启内核（内部已含提权与日志） */
   restartCore: () => Promise<void>
-  /** 当前生效的代理组与选中的节点（读 mihomo API） */
-  currentSelection: () => Promise<{ group: string; now: string } | null>
+  /** 当前生效的代理组与选中的节点（读 mihomo API）；auto=true 表示当前组本身是 url-test/fallback 自动组 */
+  currentSelection: () => Promise<{ group: string; now: string; auto?: boolean } | null>
   /** 探测某节点连通性，返回延迟 ms；不通返回 null */
   probeNode: (name: string) => Promise<number | null>
   /** 把代理组切到指定成员（写 mihomo API） */
   selectMember: (group: string, member: string) => Promise<void>
+  /** 自动组兜底：对该组测速并返回延迟最低的节点名，没有可用节点返回 null */
+  pickFastest?: (group: string) => Promise<string | null>
   /** 系统代理当前是否开着 */
   isProxyOn: () => boolean
   /** 还原系统代理原始设置（保命动作） */
@@ -105,7 +107,7 @@ export async function guardTick(deps: GuardDeps): Promise<void> {
   }
 
   // ② 内核在跑 → 看当前选中的节点通不通
-  let sel: { group: string; now: string } | null = null
+  let sel: { group: string; now: string; auto?: boolean } | null = null
   try {
     sel = await deps.currentSelection()
   } catch (e: any) {
@@ -131,6 +133,40 @@ export async function guardTick(deps: GuardDeps): Promise<void> {
   consecutiveNodeFailures++
   if (consecutiveNodeFailures < threshold) {
     stats.lastAction = 'node-probe-failed(' + consecutiveNodeFailures + '/' + threshold + ')'
+    return
+  }
+
+  // ②-1 当前组是自动组（智能选速 url-test / fallback）：立即全组测速挑最快的活节点。
+  // 若全组都不可用，再还原系统代理保命（不能把用户困在死链路上）。
+  if (sel.auto) {
+    consecutiveNodeFailures = 0
+    let best: string | null = null
+    try {
+      if (deps.pickFastest) best = await deps.pickFastest(sel.group)
+    } catch (e: any) {
+      stats.lastError = String((e && e.message) || e)
+    }
+    if (best) {
+      try {
+        await deps.selectMember(sel.group, best)
+        stats.nodeSwitches++
+        stats.lastAction = 'auto-pick-' + best
+        log('[guard] 自动组 ' + sel.group + ' 当前节点不可用，已自动切换到最优节点「' + best + '」')
+        return
+      } catch (e: any) {
+        stats.lastError = String((e && e.message) || e)
+      }
+    }
+    if (deps.isProxyOn()) {
+      try {
+        await deps.restoreProxy()
+        stats.proxyRestores++
+        stats.lastAction = 'restore-proxy(auto-all-dead)'
+        log('[guard] 自动组没有可用节点，已还原系统代理，避免整机断网')
+      } catch (e: any) {
+        stats.lastError = String((e && e.message) || e)
+      }
+    }
     return
   }
 

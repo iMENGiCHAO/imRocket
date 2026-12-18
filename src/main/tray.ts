@@ -1,6 +1,6 @@
 import { app, Menu, Tray, nativeImage, BrowserWindow } from 'electron'
 import { trayIconPng, type TrayStatus } from './tray-icon'
-import { loadSettings, saveSettings } from './store'
+import { loadSettings } from './store'
 
 let tray: Tray | null = null
 
@@ -30,9 +30,9 @@ function applyTrayImage(): void {
   const st = currentTrayStatus()
   tray.setImage(trayIcon(st))
   tray.setToolTip(
-    st === 'connected' ? '小火箭 · 已连接'
-      : trayState.tun ? '小火箭 · TUN 模式（未连接）'
-        : '小火箭 · 未连接'
+    st === 'connected' ? '梦火箭 · 已连接'
+      : trayState.tun ? '梦火箭 · TUN 模式（未连接）'
+        : '梦火箭 · 未连接'
   )
 }
 
@@ -57,7 +57,6 @@ export function setTrayProxies(p: { name: string; now: string; type: string; mem
 export function refreshTrayMenu(getWin: () => BrowserWindow | null): void {
   if (!tray) return
   const s = loadSettings()
-  const win = getWin()
   const nodeMenu = proxySnapshot ? buildNodeMenu(proxySnapshot) : { label: '节点（内核未运行）', enabled: false }
   const fmtRate = (v: number): string => {
     if (!v || v <= 0) return '0 B/s'
@@ -101,7 +100,7 @@ export function refreshTrayMenu(getWin: () => BrowserWindow | null): void {
     /* ── 窗口区 ── */
     { label: '显示主窗口', click: () => { const w = getWin(); if (w) { w.show(); w.focus() } } },
     { type: 'separator' },
-    { label: '退出小火箭', click: () => app.quit() }
+    { label: '退出梦火箭', click: () => app.quit() }
   ])
   tray.setContextMenu(menu)
 }

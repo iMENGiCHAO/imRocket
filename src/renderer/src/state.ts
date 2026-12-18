@@ -271,7 +271,3 @@ export function fmtSpeed(n: number): string {
   return (n / 1048576).toFixed(2) + ' MB/s'
 }
 
-// 调试用：供主进程自动截图脚本切换页面（仅开发构建使用，不影响正常使用）
-if (typeof window !== 'undefined') {
-  ;(window as any).__xhjGo = (p: string) => go(p)
-}

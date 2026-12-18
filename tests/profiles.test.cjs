@@ -131,7 +131,7 @@ test('接线：main IPC + preload/env + ConfigView 配置文件 UI', () => {
   const env = fs.readFileSync(path.join(base, 'src/renderer/src/env.d.ts'), 'utf-8')
   ok(env.includes('listProfiles') && env.includes('applyProfile') && env.includes('setProfileInclude'), 'env 缺类型')
   const vue = fs.readFileSync(path.join(base, 'src/renderer/src/views/ConfigView.vue'), 'utf-8')
-  for (const a of ['新建配置','添加远程配置','导入配置文件','使用配置','编辑纯文本','预览配置文件','扩展配置','重命名配置','更新配置','导出配置','删除配置','配置纯文本','包含配置']) ok(vue.includes(a), 'ConfigView 缺 ' + a)
+  for (const a of ['新建配置','粘贴远程配置链接','导入配置文件','使用配置','编辑纯文本','预览配置文件','扩展配置','重命名配置','更新配置','导出配置','删除配置','配置纯文本','包含配置']) ok(vue.includes(a), 'ConfigView 缺 ' + a)
   ok(vue.includes('window.api.applyProfile') && vue.includes('window.api.createProfile') && vue.includes('window.api.duplicateProfile'), 'ConfigView 未接线 API')
 })
 try { fs.rmSync(dir, { recursive: true, force: true }) } catch {}

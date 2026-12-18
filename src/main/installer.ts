@@ -53,7 +53,7 @@ export function findAppIn(mountPoint: string): string | null {
   try { entries = fs.readdirSync(mountPoint) } catch { return null }
   const apps = entries.filter(e => e.endsWith('.app'))
   if (!apps.length) return null
-  const preferred = apps.find(e => /小火箭|shadowrocket|rocket/i.test(e))
+  const preferred = apps.find(e => /梦火箭|imrocket|小火箭|shadowrocket|rocket/i.test(e))
   return path.join(mountPoint, preferred || apps[0])
 }
 
@@ -74,7 +74,7 @@ export interface InstallResult {
  * 替换策略：先把旧版本改名为 .old-<时间戳>（同目录，原子改名，不丢数据），
  * 再把新版本复制到位；复制失败就把旧的改回来 —— **绝不留下装了一半的现场**。
  */
-export function installAppFromDmg(dmgPath: string, targetDir = '/Applications', productName = '小火箭.app'): InstallResult {
+export function installAppFromDmg(dmgPath: string, targetDir = '/Applications', productName = '梦火箭.app'): InstallResult {
   let mounted: MountedDmg | null = null
   try {
     mounted = mountDmg(dmgPath)

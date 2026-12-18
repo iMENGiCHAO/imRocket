@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
-import { S, setMode, toast, loadSettings, go, switchTab, back } from '../state'
+import { S, setMode, toast, loadSettings, go, back } from '../state'
 import Icon from '../components/Icon.vue'
 
 const fallback = ref(false)
@@ -47,21 +47,28 @@ async function pick(id: string) {
   if (id === 'scene') await loadNetState()
 }
 
-onMounted(() => { simpleMode.value = !!(S.settings as any)?.simpleMode; void loadNetState() })
+onMounted(() => {
+  simpleMode.value = !!(S.settings as any)?.simpleMode
+  fallback.value = !!(S.settings as any)?.enableFallback
+  void loadNetState()
+})
 
 async function toggleSimpleMode() {
   simpleMode.value = !simpleMode.value
   try {
     S.settings = await window.api.setSettings({ simpleMode: simpleMode.value })
     await window.api.applySettings()
-    toast(simpleMode.value ? '简单模式已开启：PROXY 自动选择低延迟节点（每 600s 测速，公差 0ms）' : '简单模式已关闭')
+    toast(simpleMode.value ? '智能选速已开启：PROXY 自动测速并切到延迟最低的节点' : '智能选速已关闭：恢复手动选择与 AUTO 分组')
   } catch (e: any) { toast('保存失败：' + (e.message || e), true) }
 }
 
 async function toggleFallback() {
   fallback.value = !fallback.value
-  try { await window.api.setSettings({ enableFallback: fallback.value }) } catch {}
-  toast(fallback.value ? '已启用回退：当前节点不可用时自动使用其它可用节点' : '已关闭回退')
+  try {
+    S.settings = await window.api.setSettings({ enableFallback: fallback.value })
+    await window.api.applySettings()
+    toast(fallback.value ? '已启用回退：当前节点不可用时自动使用其它可用节点' : '已关闭回退')
+  } catch (e: any) { toast('保存失败：' + (e.message || e), true) }
 }
 </script>
 
@@ -84,18 +91,18 @@ async function toggleFallback() {
   <div class="section">
     <div class="group">
       <div class="row">
-        <div class="row-main"><div class="row-title">简单模式</div>
-          <div class="row-sub">PROXY 组改为 url-test，自动测速并选择低延迟节点</div></div>
+        <div class="row-main"><div class="row-title">智能选速</div>
+          <div class="row-sub">PROXY 组改为 url-test，自动测速并选择延迟最低的节点</div></div>
         <button class="ios-switch" :class="{ on: simpleMode }" @click="toggleSimpleMode" aria-label="简单模式开关"></button>
       </div>
     </div>
-    <div class="section-footer">开启后所有指向 PROXY 的规则会自动使用延迟最低的节点；关闭后恢复手动选择与 AUTO 分组。</div>
+    <div class="section-footer">开启后所有指向 PROXY 的规则会自动使用延迟最低的可用节点（间隔与公差在 设置 > URL 测试设置 中调整）；关闭后恢复手动选择与 AUTO 分组。</div>
   </div>
 
   <div class="section">
     <div class="section-header">全局路由</div>
     <div class="group">
-      <div role="button" tabindex="0" v-kb v-for="m in modes" :key="m.id" class="row clickable" @click="pick(m.id)" aria-label="row clickable">
+      <div role="button" tabindex="0" v-kb v-for="m in modes" :key="m.id" class="row clickable" @click="pick(m.id)" :aria-label="'路由模式 ' + m.name">
         <div class="row-main">
           <div class="row-title">{{ m.name }}</div>
           <div class="row-sub">{{ m.desc }}</div>
@@ -135,11 +142,11 @@ async function toggleFallback() {
   <div class="section">
     <div class="section-header">设置</div>
     <div class="group">
-      <div role="button" tabindex="0" v-kb class="row clickable" @click="go('groups')" aria-label="row clickable">
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="go('groups')" aria-label="分组">
         <div class="row-main"><div class="row-title">分组</div></div>
         <span class="chev"><Icon name="chevron-right" :size="18" /></span>
       </div>
-      <div role="button" tabindex="0" v-kb class="row clickable" @click="go('nodes')" aria-label="row clickable">
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="go('nodes')" aria-label="节点">
         <div class="row-main"><div class="row-title">节点</div></div>
         <span class="chev"><Icon name="chevron-right" :size="18" /></span>
       </div>

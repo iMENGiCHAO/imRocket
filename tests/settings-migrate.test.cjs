@@ -40,6 +40,16 @@ async function main() {
   const r4 = migrateSettings([1, 2, 3])
   ok(r4.settings && !Array.isArray(r4.settings), '数组输入被规整为对象')
 
+  // v2 → v3：旧版默认关闭且入口隐蔽的智能选速/自动更新订阅，迁移后默认开启
+  const r5 = migrateSettings({ schemaVersion: 2, autoUpdateMin: 0, simpleMode: false, mixedPort: 7897, customRules: ['MATCH,PROXY'] })
+  ok(r5.changed === true && r5.from === 2 && r5.to === SETTINGS_SCHEMA_VERSION, 'v2 → v' + SETTINGS_SCHEMA_VERSION)
+  ok(r5.settings.autoUpdateMin === 360, 'autoUpdateMin 迁移为 360: ' + r5.settings.autoUpdateMin)
+  ok(r5.settings.simpleMode === true, 'simpleMode 迁移为 true')
+  ok(r5.settings.mixedPort === 7897 && Array.isArray(r5.settings.customRules) && r5.settings.customRules.length === 1, 'v3 迁移不得丢用户数据')
+  // 用户后续主动关闭后，再次加载不得被重复开启（幂等）
+  const r6 = migrateSettings({ ...r5.settings, autoUpdateMin: 0, simpleMode: false })
+  ok(r6.changed === false && r6.settings.autoUpdateMin === 0 && r6.settings.simpleMode === false, '已升级用户的选择应被尊重')
+
   console.log('\nPASS=' + pass + ' FAIL=' + fail)
   process.exit(fail > 0 ? 1 : 0)
 }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { onMounted, onBeforeUnmount, watch, computed } from 'vue'
-import { S, loadSettings, loadCore, loadProxies, loadSubs, switchTab, go, toast, testAll } from './state'
+import { onMounted, onBeforeUnmount, watch } from 'vue'
+import { S, loadSettings, loadCore, loadProxies, loadSubs, switchTab, toast, testAll } from './state'
 import Icon from './components/Icon.vue'
 import HomeView from './views/HomeView.vue'
 import NodesView from './views/NodesView.vue'
@@ -155,6 +155,7 @@ onBeforeUnmount(() => { offs.forEach((f) => f()); if (poll) clearInterval(poll) 
 
 <template>
   <div class="app-shell">
+    <div class="mac-titlebar" aria-hidden="true"></div>
     <div class="phone">
       <div class="screen">
         <HomeView v-if="S.page === 'home'" />

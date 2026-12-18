@@ -32,6 +32,3 @@ export function toMihomoHosts(entries: HostEntry[]): { hosts: Record<string, str
   return { hosts, skipped }
 }
 
-export function formatHosts(entries: HostEntry[]): string[] {
-  return entries.map(e => e.ip ? e.domain + ' = ' + e.ip : e.domain + ' = server:' + (e.server || ''))
-}

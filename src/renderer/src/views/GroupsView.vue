@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
-import { S, toast, loadProxies, loadSubs, go, switchTab, back, toggleSortByPing } from '../state'
+import { S, toast, loadProxies, loadSubs, back, toggleSortByPing } from '../state'
 import Icon from '../components/Icon.vue'
 import IosSelect from '../components/IosSelect.vue'
 
@@ -33,7 +33,7 @@ const newMembers = ref<string[]>([])
 // 手册 §913 分组参数：策略正则（policy-regex-filter）与「订阅」开关（节点范围限定到某条订阅）
 const newRegex = ref('')
 const newSubId = ref('')
-const editing = ref<any | null>(null)
+const removeConfirm = ref('')
 const groupDelays = ref<Record<string, Record<string, number | 'timeout'>>>({})
 const testing = ref<string>('')
 const expanded = ref<Record<string, boolean>>({})
@@ -139,13 +139,20 @@ async function autoBestAllGroups() {
   testing.value = ''
 }
 
+function customGroupId(name: string): string {
+  return String(customGroups.value.find((c: any) => c.name === name)?.id || '')
+}
+
 async function removeGroup(id: string) {
+  if (!id) return
+  if (removeConfirm.value !== id) { removeConfirm.value = id; return }
+  removeConfirm.value = ''
   try {
     await window.api.removeGroup(id)
     toast('分组已删除')
     customGroups.value = await window.api.getCustomGroups()
     await loadProxies()
-  } catch (e: any) { toast('删除失败', true) }
+  } catch (e: any) { toast('删除失败：' + (e.message || e), true) }
 }
 </script>
 
@@ -220,7 +227,7 @@ async function removeGroup(id: string) {
   <div class="section">
     <div class="section-header">策略组（{{ groups.length }}）</div>
     <div class="group" v-for="g in groups" :key="g.name" style="margin-bottom:12px">
-      <div role="button" tabindex="0" v-kb class="row clickable" @click="expanded[g.name] = !expanded[g.name]" aria-label="row clickable">
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="expanded[g.name] = !expanded[g.name]" :aria-label="'展开分组 ' + g.name">
         <div class="row-main">
           <div class="row-title">{{ g.name }}</div>
           <div class="row-sub">{{ g.type }} · {{ g.all.length }} 个节点 · 当前 {{ g.now }}<template v-if="customGroups.find(c => c.name === g.name)?.regex"> · 正则 {{ customGroups.find(c => c.name === g.name)?.regex }}</template></div>
@@ -231,8 +238,9 @@ async function removeGroup(id: string) {
         <template v-if="canTest(g)">
           <button class="btn btn-sm" :disabled="testing === g.name" @click="testGroup(g.name)" aria-label="测速本组">{{ testing === g.name ? '…' : '测速' }}</button>
           <button class="btn btn-sm" :disabled="testing === g.name" @click="autoBest(g.name)" aria-label="选优">选优</button>
-          <button class="btn btn-sm" @click.stop="hideGroup(g.name)" aria-label="隐藏分组">隐藏</button>
         </template>
+        <button class="btn btn-sm" @click.stop="hideGroup(g.name)" aria-label="隐藏分组">隐藏</button>
+        <button v-if="customGroupId(g.name)" class="btn btn-sm" style="color:var(--red)" @click.stop="removeGroup(customGroupId(g.name))" :aria-label="removeConfirm === customGroupId(g.name) ? '确认删除分组' : '删除分组'">{{ removeConfirm === customGroupId(g.name) ? '确认删除' : '删除分组' }}</button>
       </div>
       <div role="button" tabindex="0" v-kb v-if="expanded[g.name]" v-for="n in g.all" :key="n" class="node-row" :class="{ current: n === g.now }" @click="selectInGroup(g.name, n)" aria-label="node-row">
         <div class="node-main"><div class="node-name">{{ n }}</div></div>

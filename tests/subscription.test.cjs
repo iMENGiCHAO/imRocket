@@ -63,7 +63,7 @@ test('正常 YAML 通过', () => {
 console.log('\n== 2. base64 节点列表解析（大爷的 shadowsharing 订阅形态） ==')
 const b64List = Buffer.from([
   'trojan://pw@h.example.com:443?security=tls&sni=s.example.com&type=tcp#JP-1',
-  'vless://uuid@1.2.3.4:443?encryption=none&flow=xtls-rprx-vision&security=reality&sni=r.example.com&type=tcp#US-1',
+  'vless://uuid@1.2.3.4:443?encryption=none&flow=xtls-rprx-vision&security=reality&sni=r.example.com&pbk=' + Buffer.alloc(32, 1).toString('base64url') + '&sid=00&type=tcp#US-1',
   'ss://YWVzLTI1Ni1nY206cGFzcw==@1.2.3.4:8388#SS-1'
 ].join('\n')).toString('base64')
 test('base64 列表解析出 3 个节点', () => {

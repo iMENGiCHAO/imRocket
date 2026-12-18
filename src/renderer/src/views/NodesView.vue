@@ -25,7 +25,8 @@ type TestMethod = (typeof TEST_METHODS)[number]
 let pressTimer: ReturnType<typeof setTimeout> | null = null
 let longPressed = false
 function startPress(e: PointerEvent, name: string) {
-  const x = e.clientX, y = e.clientY
+  const x = Math.max(8, Math.min(e.clientX, window.innerWidth - 168))
+  const y = Math.max(8, Math.min(e.clientY, window.innerHeight - 176))
   longPressed = false
   endPress()
   pressTimer = setTimeout(() => {
@@ -452,6 +453,14 @@ onMounted(async () => {
       <button class="ctx-item" @click="menuDuplicate" aria-label="复制节点">复制节点</button>
       <button class="ctx-item" @click="menuEdit" aria-label="编辑">编辑</button>
       <button class="ctx-item danger" @click="menuDelete" aria-label="删除">删除</button>
+    </div>
+  </div>
+
+  <!-- 连通性测试长按：选择本次测试方法 -->
+  <div v-if="methodMenu" class="ctx-mask" role="button" tabindex="0" v-kb @click="methodMenu = null" @contextmenu.prevent="methodMenu = null" aria-label="关闭测试方法菜单">
+    <div class="ctx-menu method-menu" :style="{ left: methodMenu.x + 'px', top: methodMenu.y + 'px' }">
+      <div class="ctx-title">{{ methodMenu.name }}</div>
+      <button v-for="m in TEST_METHODS" :key="m" class="ctx-item" @click="pickTestMethod(m)" :aria-label="'用 ' + m + ' 测试'">{{ m }}</button>
     </div>
   </div>
 

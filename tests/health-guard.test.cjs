@@ -96,6 +96,30 @@ function mkDeps(over) {
     ok(d.calls.includes('restoreProxy'), '全死却没还原代理: ' + JSON.stringify(d.calls));
   });
 
+  console.log('\n== D2. 智能选速自动组：挂掉自动挑最快活节点 ==');
+  await test('自动组节点不可用 → pickFastest 选最快活节点并切换', async () => {
+    const d = mkDeps({
+      currentSelection: async () => ({ group: 'PROXY', now: '慢节点', auto: true }),
+      probeNode: async () => null,
+      pickFastest: async (g) => { d.calls.push('pick:' + g); return '快节点' }
+    });
+    await guardTick(d);
+    await guardTick(d);
+    ok(d.calls.includes('pick:PROXY'), '没调用 pickFastest: ' + JSON.stringify(d.calls));
+    ok(d.calls.includes('select:PROXY:快节点'), '没切到最快节点: ' + JSON.stringify(d.calls));
+    ok(!d.calls.includes('restoreProxy'), '还有活节点时不该还原代理: ' + JSON.stringify(d.calls));
+  });
+  await test('自动组全部不可用 → 还原系统代理保命', async () => {
+    const d = mkDeps({
+      currentSelection: async () => ({ group: 'PROXY', now: '死节点', auto: true }),
+      probeNode: async () => null,
+      pickFastest: async () => null
+    });
+    await guardTick(d);
+    await guardTick(d);
+    ok(d.calls.includes('restoreProxy'), '全死却没还原代理: ' + JSON.stringify(d.calls));
+  });
+
   console.log('\n== E. 统计可观测 ==');
   await test('getGuardStats 记录切换/重启次数', async () => {
     const d = mkDeps({ probeNode: async () => null });

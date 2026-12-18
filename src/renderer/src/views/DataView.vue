@@ -1,9 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
-import { S, toast, fmtBytes, fmtSpeed, go, switchTab } from '../state'
+import { S, toast, fmtBytes, fmtSpeed, go } from '../state'
 import Icon from '../components/Icon.vue'
-
-const exporting = ref(false)
 
 async function shareAll() {
   try {
@@ -11,7 +9,7 @@ async function shareAll() {
     if (!r?.ok || !r.count) { toast('没有可分享的节点', true); return }
     await navigator.clipboard.writeText(r.text)
     toast('已复制 ' + r.count + ' 条分享链接')
-  } catch (e: any) { toast('导出失败：' + (e.message || e), true) }
+  } catch (e: any) { toast('复制失败：' + (e.message || e), true) }
 }
 let offMem: any = null
 
@@ -51,12 +49,12 @@ async function patch(p: any) {
 }
 
 async function exportNodes() {
-  exporting.value = true
   try {
     const r = await window.api.exportNodes()
-    toast('已导出 ' + r.count + ' 个节点')
+    if (r?.ok === false) { toast(r.message || '没有可导出的节点', true); return }
+    if (r?.canceled) return
+    toast('已导出 ' + r.count + ' 个节点：' + r.path)
   } catch (e: any) { toast('导出失败：' + (e.message || e), true) }
-  exporting.value = false
 }
 
 async function deleteAll() {
@@ -118,39 +116,31 @@ async function deleteAll() {
   <div class="section">
     <div class="section-header">高级工具</div>
     <div class="group">
-      <div role="button" tabindex="0" v-kb class="row clickable" @click="go('mitm')" aria-label="row clickable">
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="go('mitm')" aria-label="HTTPS解密">
         <div class="icon blue"><Icon name="shield" :size="18" /></div>
         <div class="row-main"><div class="row-title">HTTPS 解密（MITM）</div>
           <div class="row-sub">证书 · 解密主机名 · 解密记录</div></div>
         <span class="chev"><Icon name="chevron-right" :size="18" /></span>
       </div>
-    </div>
-  <div class="group">
-      <div role="button" tabindex="0" v-kb class="row clickable" @click="go('rewrite')" aria-label="row clickable">
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="go('rewrite')" aria-label="URL重写">
         <div class="icon blue"><Icon name="doc-text" :size="18" /></div>
         <div class="row-main"><div class="row-title">URL / 头部 / 正文重写</div>
           <div class="row-sub">重定向 · 改请求头 · 改响应体 · 本地映射</div></div>
         <span class="chev"><Icon name="chevron-right" :size="18" /></span>
       </div>
-    </div>
-  <div class="group">
-      <div role="button" tabindex="0" v-kb class="row clickable" @click="go('hosts')" aria-label="row clickable">
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="go('hosts')" aria-label="Hosts自定义解析">
         <div class="icon blue"><Icon name="globe" :size="18" /></div>
         <div class="row-main"><div class="row-title">Hosts 自定义解析</div>
           <div class="row-sub">域名 → IP 映射（热重载）</div></div>
         <span class="chev"><Icon name="chevron-right" :size="18" /></span>
       </div>
-    </div>
-  <div class="group">
-      <div role="button" tabindex="0" v-kb class="row clickable" @click="go('scripts')" aria-label="row clickable">
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="go('scripts')" aria-label="脚本引擎">
         <div class="icon blue"><Icon name="doc-text" :size="18" /></div>
         <div class="row-main"><div class="row-title">脚本引擎</div>
           <div class="row-sub">JavaScript · http-request / http-response / rule</div></div>
         <span class="chev"><Icon name="chevron-right" :size="18" /></span>
       </div>
-    </div>
-  <div class="group">
-      <div role="button" tabindex="0" v-kb class="row clickable" @click="go('modules')" aria-label="row clickable">
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="go('modules')" aria-label="模块">
         <div class="icon blue"><Icon name="cube" :size="18" /></div>
         <div class="row-main"><div class="row-title">模块（Module）</div>
           <div class="row-sub">MITM / 规则 / 重写 / 脚本 打包</div></div>
@@ -169,13 +159,13 @@ async function deleteAll() {
           <div class="row-sub">内核退出时清空日志</div></div>
         <button class="ios-switch" :class="{ on: S.settings?.autoClearLogs }" @click="patch({ autoClearLogs: !S.settings.autoClearLogs })" aria-label="自动清理日志"></button>
       </div>
-      <div role="button" tabindex="0" v-kb class="row clickable" @click="go('logs')" aria-label="row clickable">
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="go('logs')" aria-label="代理日志">
         <div class="icon blue"><Icon name="doc-text" :size="18" /></div>
         <div class="row-main"><div class="row-title">代理</div>
           <div class="row-sub">内核运行日志（实时）</div></div>
         <span class="chev"><Icon name="chevron-right" :size="18" /></span>
       </div>
-      <div role="button" tabindex="0" v-kb class="row clickable" @click="go('conns')" aria-label="row clickable">
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="go('conns')" aria-label="连接">
         <div class="icon blue"><Icon name="link" :size="18" /></div>
         <div class="row-main"><div class="row-title">连接</div>
           <div class="row-sub">当前 {{ S.conns.length }} 条活动连接</div></div>
@@ -200,18 +190,25 @@ async function deleteAll() {
           <div class="row-sub">重复节点名自动加后缀</div></div>
         <button class="ios-switch" :class="{ on: S.settings?.autoRename }" @click="patch({ autoRename: !S.settings.autoRename })" aria-label="自动重命名节点"></button>
       </div>
-      <div role="button" tabindex="0" v-kb class="row clickable" @click="go('nodes')" aria-label="row clickable">
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="go('nodes')" aria-label="全部节点">
         <div class="icon blue"><Icon name="arrow-up-right" :size="18" /></div>
-        <div class="row-main"><div class="row-title">导入节点...</div>
-          <div class="row-sub">查看全部节点 · 搜索 · 排序</div></div>
+        <div class="row-main"><div class="row-title">全部节点</div>
+          <div class="row-sub">查看 · 搜索 · 排序 · 批量测速</div></div>
         <span class="chev"><Icon name="chevron-right" :size="18" /></span>
       </div>
-      <div role="button" tabindex="0" v-kb class="row clickable" @click="exportNodes" aria-label="row clickable">
-        <div class="icon blue"><Icon name="arrow-up-right" :size="18" /></div>
-        <div class="row-main"><div class="row-title">导出节点</div></div>
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="shareAll" aria-label="分享全部节点">
+        <div class="icon blue"><Icon name="link" :size="18" /></div>
+        <div class="row-main"><div class="row-title">分享全部节点</div>
+          <div class="row-sub">复制全部节点分享链接到剪贴板</div></div>
         <span class="chev"><Icon name="chevron-right" :size="18" /></span>
       </div>
-      <div role="button" tabindex="0" v-kb class="row clickable" @click="deleteAll" aria-label="row clickable">
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="exportNodes" aria-label="导出节点">
+        <div class="icon blue"><Icon name="arrow-up-right" :size="18" /></div>
+        <div class="row-main"><div class="row-title">导出节点</div>
+          <div class="row-sub">保存为文本文件（一行一个分享链接）</div></div>
+        <span class="chev"><Icon name="chevron-right" :size="18" /></span>
+      </div>
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="deleteAll" aria-label="删除所有节点">
         <div class="icon danger"><Icon name="trash" :size="20" /></div>
         <div class="row-main"><div class="row-title">{{ confirmDelete ? '再点一次确认删除所有节点' : '删除所有节点' }}</div></div>
         <span class="chev"><Icon name="chevron-right" :size="18" /></span>

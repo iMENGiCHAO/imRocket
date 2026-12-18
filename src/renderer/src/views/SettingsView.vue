@@ -1,6 +1,6 @@
 
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { S, toast, toggleSysProxy, toggleTun, go, switchTab, toggleSortByPing } from '../state'
 import Icon from '../components/Icon.vue'
 import IosSelect from '../components/IosSelect.vue'
@@ -90,12 +90,34 @@ async function downloadAndInstall() {
     updateState.value = { status: 'downloading', text: '下载完成，正在安装（需要输入 Mac 密码）…', file: r.file, version: r.version }
     const ins: any = await window.api.installUpdate(r.file)
     if (!ins?.ok) { updateState.value = { status: 'error', text: ins?.reason || '安装失败' }; toast(ins?.reason || '安装失败', true); return }
-    toast('更新已安装，即将重启')
-    setTimeout(() => window.location.reload(), 800)
+    toast('更新已安装，正在重新启动')
+    updateState.value = { status: 'downloading', text: '更新已安装，正在重新启动…', version: r.version }
   } catch (e: any) {
     updateState.value = { status: 'error', text: String(e?.message || e) }
   }
 }
+const autoSubOn = computed(() => Number((S.settings as any)?.autoUpdateMin) >= 5)
+const autoSubMin = computed(() => String(autoSubOn.value ? Number((S.settings as any)?.autoUpdateMin) : 360))
+async function toggleAutoSub() {
+  const next = autoSubOn.value ? 0 : 360
+  await patch({ autoUpdateMin: next })
+  toast(next ? '已开启订阅自动更新：每 6 小时' : '已关闭订阅自动更新')
+}
+async function setAutoUpdateMin(v: string) {
+  const n = Math.max(5, Math.round(Number(v) || 60))
+  await patch({ autoUpdateMin: n })
+}
+
+/** 智能选速：PROXY 变 url-test 自动选延迟最低节点（与「全局路由 > 简单模式」同一设置） */
+async function toggleSmartPick() {
+  const next = !(S.settings as any)?.simpleMode
+  await patch({ simpleMode: next })
+  try {
+    await window.api.applySettings()
+    toast(next ? '已开启智能选速：自动切换到延迟最低的节点' : '已关闭智能选速：恢复手动选择节点')
+  } catch (e: any) { toast('应用失败：' + (e.message || e), true) }
+}
+
 const delayMethod = ref<'CONNECT' | 'TCP'>('CONNECT')
 // 手册 §365 URL 测试设置：测试地址 / 间隔 / 公差 / 超时（用于首页与分组延迟测试）
 const urlTestOpen = ref(false)
@@ -192,8 +214,6 @@ async function copyLan(url: string) {
   try { await navigator.clipboard.writeText(url); toast('已复制代理共享地址：' + url) } catch { toast('复制失败，请手动复制：' + url, true) }
 }
 
-const nodeCount = () => (S.proxies?.proxies?.['PROXY']?.all?.length ? (S.proxies.proxies['PROXY'].all.length - 1) + ' 个节点' : '暂无节点')
-
 </script>
 
 <template>
@@ -209,7 +229,7 @@ const nodeCount = () => (S.proxies?.proxies?.['PROXY']?.all?.length ? (S.proxies
     <div class="group">
       <div class="row no-icon">
         <div class="row-main"><div class="row-title">当前版本</div>
-          <div class="row-sub">小火箭 {{ appVersion || '—' }}</div></div>
+          <div class="row-sub">梦火箭 {{ appVersion || '—' }}</div></div>
         <span v-if="updateState.text" class="row-value">{{ updateState.text }}</span>
       </div>
       <div class="row">
@@ -253,7 +273,7 @@ const nodeCount = () => (S.proxies?.proxies?.['PROXY']?.all?.length ? (S.proxies
   <div class="section">
     <div class="section-header">高级</div>
     <div class="group">
-      <div role="button" tabindex="0" v-kb class="row clickable" @click="setDelayMethod(delayMethod === 'CONNECT' ? 'TCP' : 'CONNECT')" aria-label="row clickable">
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="setDelayMethod(delayMethod === 'CONNECT' ? 'TCP' : 'CONNECT')" aria-label="延迟测试方法">
         <div class="icon blue"><Icon name="gauge" :size="18" /></div>
         <div class="row-main"><div class="row-title">延迟测试方法</div></div>
         <span class="row-value">{{ delayMethod }}<Icon name="chevron-right" :size="12" /></span>
@@ -277,6 +297,12 @@ const nodeCount = () => (S.proxies?.proxies?.['PROXY']?.all?.length ? (S.proxies
     <div class="section-header">代理</div>
     <div class="group">
       <div class="row">
+        <div class="icon blue"><Icon name="bolt" :size="18" /></div>
+        <div class="row-main"><div class="row-title">智能选速</div>
+          <div class="row-sub">自动测速并切到延迟最低的可用节点，慢节点自动让位</div></div>
+        <button class="ios-switch" :class="{ on: !!S.settings?.simpleMode }" @click="toggleSmartPick" aria-label="智能选速开关"></button>
+      </div>
+      <div class="row">
         <div class="icon blue"><Icon name="wifi" :size="18" /></div>
         <div class="row-main"><div class="row-title">系统代理</div>
           <div class="row-sub">127.0.0.1:{{ S.settings?.mixedPort }}</div></div>
@@ -297,6 +323,13 @@ const nodeCount = () => (S.proxies?.proxies?.['PROXY']?.all?.length ? (S.proxies
         <input type="number" class="sr-inline-input w76" :value="S.settings?.mixedPort"
           aria-label="混合端口"
           @change="patch({ mixedPort: Number(($event.target as HTMLInputElement).value) }).then(apply)" />
+      </div>
+      <div class="row no-icon">
+        <div class="row-main"><div class="row-title">控制器端口</div>
+          <div class="row-sub">多实例或端口冲突时可改，默认 9090</div></div>
+        <input type="number" class="sr-inline-input w76" :value="S.settings?.controllerPort || 9090" min="1024" max="65535"
+          aria-label="控制器端口"
+          @change="patch({ controllerPort: Number(($event.target as HTMLInputElement).value) }).then(apply)" />
       </div>
       <div class="row no-icon">
         <div class="row-main"><div class="row-title">TCP 并发</div></div>
@@ -377,30 +410,10 @@ const nodeCount = () => (S.proxies?.proxies?.['PROXY']?.all?.length ? (S.proxies
         <div class="row-main"><div class="row-title">关闭窗口时隐藏到托盘</div></div>
         <button class="ios-switch" :class="{ on: S.settings?.closeToTray }" @click="patch({ closeToTray: !S.settings.closeToTray })" aria-label="关闭窗口隐藏到托盘"></button>
       </div>
-      <div role="button" tabindex="0" v-kb class="row clickable" @click="openConfigDir()" aria-label="row clickable">
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="openConfigDir()" aria-label="配置文件">
         <div class="icon blue"><Icon name="doc" :size="18" /></div>
         <div class="row-main"><div class="row-title">配置文件</div>
           <div class="row-sub">config.yaml</div></div>
-        <span class="chev"><Icon name="chevron-right" :size="18" /></span>
-      </div>
-    </div>
-  </div>
-
-  <!-- 权限 -->
-  <div class="section">
-    <div class="section-header">权限</div>
-    <div class="group">
-      <div class="row no-icon">
-        <div class="row-main"><div class="row-title">订阅自动更新（分钟）</div>
-          <div class="row-sub">0 表示不自动更新</div></div>
-        <input type="number" class="sr-inline-input w64" min="0" step="10" :value="S.settings?.autoUpdateMin || 0"
-          aria-label="订阅自动更新分钟"
-          @change="patch({ autoUpdateMin: Number(($event.target as HTMLInputElement).value) })" />
-      </div>
-      <div role="button" tabindex="0" v-kb class="row clickable" @click="go('subs')" aria-label="row clickable">
-        <div class="icon blue"><Icon name="link" :size="18" /></div>
-        <div class="row-main"><div class="row-title">订阅</div>
-          <div class="row-sub">{{ S.subs.length }} 个订阅</div></div>
         <span class="chev"><Icon name="chevron-right" :size="18" /></span>
       </div>
     </div>
@@ -410,6 +423,28 @@ const nodeCount = () => (S.proxies?.proxies?.['PROXY']?.all?.length ? (S.proxies
   <div class="section">
     <div class="section-header">订阅</div>
     <div class="group">
+      <div class="row">
+        <div class="icon blue"><Icon name="refresh" :size="18" /></div>
+        <div class="row-main"><div class="row-title">自动更新订阅</div>
+          <div class="row-sub">按间隔自动拉取订阅并热重载节点（默认每 6 小时）</div></div>
+        <button class="ios-switch" :class="{ on: autoSubOn }" @click="toggleAutoSub" aria-label="订阅自动更新开关"></button>
+      </div>
+      <div v-if="autoSubOn" class="row no-icon">
+        <div class="row-main"><div class="row-title">更新频率</div></div>
+        <IosSelect :model-value="autoSubMin" label="订阅自动更新频率" inline @update:model-value="setAutoUpdateMin">
+          <option value="30">每 30 分钟</option>
+          <option value="60">每 1 小时</option>
+          <option value="360">每 6 小时</option>
+          <option value="720">每 12 小时</option>
+          <option value="1440">每天</option>
+        </IosSelect>
+      </div>
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="go('subs')" aria-label="订阅">
+        <div class="icon blue"><Icon name="link" :size="18" /></div>
+        <div class="row-main"><div class="row-title">订阅</div>
+          <div class="row-sub">{{ S.subs.length }} 个订阅</div></div>
+        <span class="chev"><Icon name="chevron-right" :size="18" /></span>
+      </div>
       <div class="row">
         <div class="icon blue"><Icon name="link" :size="18" /></div>
         <div class="row-main"><div class="row-title">根据 Ping 排序</div>
@@ -423,7 +458,7 @@ const nodeCount = () => (S.proxies?.proxies?.['PROXY']?.all?.length ? (S.proxies
   <div class="section">
     <div class="section-header">更新</div>
     <div class="group">
-      <div role="button" tabindex="0" v-kb class="row clickable" @click="openConfigDir()" aria-label="row clickable">
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="openConfigDir()" aria-label="配置">
         <div class="icon blue"><Icon name="doc-text" :size="18" /></div>
         <div class="row-main"><div class="row-title">配置</div>
           <div class="row-sub">打开本地 config.yaml</div></div>
@@ -442,7 +477,7 @@ const nodeCount = () => (S.proxies?.proxies?.['PROXY']?.all?.length ? (S.proxies
           <div class="row-sub">模式切换、系统代理开关、内核异常退出时提醒</div></div>
         <button class="ios-switch" :class="{ on: S.settings?.notify !== false }" @click="patch({ notify: S.settings?.notify === false })" aria-label="状态通知"></button>
       </div>
-      <div role="button" tabindex="0" v-kb class="row clickable" @click="testNotify" aria-label="row clickable">
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="testNotify" aria-label="发送测试通知">
         <div class="icon blue"><Icon name="bell" :size="18" /></div>
         <div class="row-main"><div class="row-title">发送测试通知</div>
           <div class="row-sub">验证系统通知权限</div></div>
@@ -474,7 +509,7 @@ const nodeCount = () => (S.proxies?.proxies?.['PROXY']?.all?.length ? (S.proxies
   <div class="section">
     <div class="section-header">重置</div>
     <div class="group">
-      <div role="button" tabindex="0" v-kb class="row clickable" @click="resetAll()" aria-label="row clickable">
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="resetAll()" aria-label="重置">
         <div class="icon blue"><Icon name="refresh" :size="18" /></div>
         <div class="row-main"><div class="row-title">重置</div>
           <div class="row-sub">恢复默认设置并重启内核</div></div>
@@ -488,9 +523,9 @@ const nodeCount = () => (S.proxies?.proxies?.['PROXY']?.all?.length ? (S.proxies
     <div class="section-header">关于</div>
     <div class="group">
       <div class="row no-icon">
-        <img :src="logoUrl" alt="小火箭 Logo" class="sr-logo-img" />
-        <div class="row-main"><div class="row-title">小火箭 Desktop</div>
-          <div class="row-sub">mihomo {{ S.core?.version || '' }} · Shadowrocket 桌面复刻</div></div>
+        <img :src="logoUrl" alt="梦火箭 Logo" class="sr-logo-img" />
+        <div class="row-main"><div class="row-title">梦火箭</div>
+          <div class="row-sub">mihomo {{ S.core?.version || '' }} · macOS 桌面代理客户端</div></div>
         <span class="pill" :class="S.core?.running ? 'fast' : 'slow'">{{ S.core?.running ? '运行中' : '已停止' }}</span>
       </div>
     </div>

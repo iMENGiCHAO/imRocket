@@ -38,7 +38,6 @@ declare global {
       onNetScene: (cb: (d: any) => void) => () => void
       setSysProxy: (on: boolean) => Promise<any>
       getSysProxy: () => Promise<boolean>
-  guardStats: () => Promise<{ running: boolean; ticks: number; coreRestarts: number; nodeSwitches: number; proxyRestores: number; lastCheckAt: number; lastAction: string; lastError: string | null }>
       detectProxy: () => Promise<any>
       lanAddresses: () => Promise<any>
       connections: () => Promise<any>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
-import { S, loadRules, toast, go, switchTab, back } from '../state'
+import { S, loadRules, toast, back } from '../state'
 import Icon from '../components/Icon.vue'
 import IosSelect from '../components/IosSelect.vue'
 

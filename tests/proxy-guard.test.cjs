@@ -89,12 +89,22 @@ test('菜单栏系统代理切换段落确实存在且已拆开', () => {
   ok(c.indexOf('if (s.sysProxyOn) { await restoreServices() } else') < 0, '菜单栏入口仍未拆分')
   ok(/if \(s\.sysProxyOn\) \{\s*\n\s*await restoreServices\(\)/.test(c), '未找到拆开后的菜单栏分支')
 })
-test('托盘/快捷键系统代理切换也过护栏', () => {
+test('托盘系统代理切换过护栏', () => {
   const c = fs.readFileSync(path.join(base, 'src/main/index.ts'), 'utf-8')
-  const i = c.indexOf('const p = (want')
-  ok(i >= 0, '缺托盘代理切换入口')
-  const body = c.slice(i, i + 900)
-  ok(/assertProxySafe/.test(body), '托盘切换未过护栏')
+  const i = c.indexOf('bindTrayActions(async')
+  ok(i >= 0, '缺托盘动作绑定入口')
+  const body = c.slice(i, i + 2600)
+  ok(/detectForeignProxy/.test(body), '托盘系统代理切换未检测外来代理')
+  ok(/assertProxySafe/.test(body), '托盘系统代理切换未过护栏')
+  ok(body.indexOf('detectForeignProxy') < body.indexOf('assertProxySafe'), '托盘切换护栏顺序不对')
+})
+test('快捷键与托盘连接只启停内核，不改系统代理', () => {
+  const c = fs.readFileSync(path.join(base, 'src/main/index.ts'), 'utf-8')
+  const i = c.indexOf("globalShortcut.register('CommandOrControl+Shift+C'")
+  ok(i >= 0, '缺全局连接快捷键')
+  const body = c.slice(i, i + 360)
+  ok(/startKernel\(\)/.test(body) && /stopKernel\(\)/.test(body), '快捷键未切换内核')
+  ok(!/applyProxyAll|restoreServices|sysProxyOn/.test(body), '快捷键不应直接改系统代理')
 })
 test('IPC 暴露的 applyProxy 也过护栏（不能绕过后门）', () => {
   const c = fs.readFileSync(path.join(base, 'src/main/index.ts'), 'utf-8')

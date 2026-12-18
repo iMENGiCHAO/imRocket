@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
-import { S, toast, loadSettings, go, switchTab, back } from '../state'
+import { S, toast, back } from '../state'
 import Icon from '../components/Icon.vue'
 
 const nameserver = ref('')

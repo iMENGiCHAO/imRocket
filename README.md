@@ -9,7 +9,7 @@
 
 **v0.1.0**（首个基线版本）——
 
-[⬇️ imRocket-0.1.0.dmg（x64 · 139MB）](https://github.com/iMENGiCHAO/imRocket/releases/download/v0.1.0/imRocket-0.1.0.dmg)
+[⬇️ imRocket-0.1.0.dmg（x64 · 127MB）](https://github.com/iMENGiCHAO/imRocket/releases/download/v0.1.0/imRocket-0.1.0.dmg)
 
 | | |
 |---|---|
@@ -44,7 +44,7 @@
 | 数据与日志 | 实时流量、连接记录、内核日志、DNS 日志 |
 | MITM | 证书安装与 HTTPS 解密 |
 | TUN | 虚拟网卡接管（含授权流程） |
-| URL Scheme | `imrocket://` 外部唤起与动作分发 |
+| URL Scheme | `shadowrocket://` 外部唤起与动作分发（兼容 `sub://`） |
 | 自动更新 | 版本检查与更新 |
 
 ## 🛠 环境要求
@@ -66,7 +66,7 @@ npm run dist       # 构建并打出 DMG
 ## 🧪 测试
 
 ```bash
-bash tests/run-all.sh        # 全量门禁（39 套件 / 651 断言）
+bash tests/run-all.sh        # 全量门禁（40 套件 / 682 断言）
 bash scripts/check-no-secrets.sh   # 泄密门禁（需先 git add，只扫暂存区）
 ```
 
@@ -76,7 +76,7 @@ CI 会在每次 push / PR 自动跑这两道门禁。
 
 **本仓库不包含任何订阅链接、节点地址、凭证或用户数据。**
 
-- 运行时数据（订阅、节点、配置、日志）全部存放在 `~/Library/Application Support/imRocket/`，不进入版本库
+- 运行时数据（订阅、节点、配置、日志）全部存放在 macOS 应用数据目录（`~/Library/Application Support/` 下），不进入版本库
 - `.gitignore` 已排除 `config.yaml` / `subscriptions.json` / `settings.json` / `activity.jsonl` / `.config/` 等运行时文件
 - `scripts/check-no-secrets.sh` 在每次提交前扫描暂存区，拦截节点 URI、UUID、密钥类赋值等
 - 内部协作文档与过程截图不入库

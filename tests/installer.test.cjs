@@ -16,7 +16,8 @@ test.before(async () => {
   installer = await import(url)
 })
 
-const DMG = path.join(__dirname, '..', 'dist', '小火箭-0.1.0.dmg')
+const pkg = require('../package.json')
+const DMG = path.join(__dirname, '..', 'dist', `${pkg.productName}-${pkg.version}.dmg`)
 
 test('shell 转义：空格/中文/单引号都不破命令', () => {
   assert.equal(installer.shellQuote('/Volumes/小火箭 0.1.0'), "'/Volumes/小火箭 0.1.0'")

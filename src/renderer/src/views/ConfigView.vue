@@ -1,12 +1,11 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
-import { S, toast, loadSettings, loadRules, go, switchTab } from '../state'
+import { S, toast, loadSettings, loadRules, go } from '../state'
 import Icon from '../components/Icon.vue'
 import IosSelect from '../components/IosSelect.vue'
 
 const configPath = ref('')
 const ruleCount = ref(0)
-const testing = ref(false)
 const preview = ref<{ content: string; lines: number; path: string } | null>(null)
 const compileBusy = ref(false)
 const profiles = ref<any[]>([])
@@ -214,12 +213,7 @@ const dnsMode = computed(() => S.settings?.dns?.enhancedMode || 'fake-ip')
     <div class="group">
       <div role="button" tabindex="0" v-kb class="row clickable" @click="openNewProfile" aria-label="新建配置文件">
         <div class="icon"><Icon name="plus" :size="20" /></div>
-        <div class="row-main"><div class="row-title">新建配置文件</div><div class="row-sub">手写 [General] / [Rule] / [Hosts] / [MITM] 或粘贴远程链接</div></div>
-        <span class="chev"><Icon name="chevron-right" :size="18" /></span>
-      </div>
-      <div role="button" tabindex="0" v-kb class="row clickable" @click="openNewProfile" aria-label="添加远程配置">
-        <div class="icon"><Icon name="globe" :size="20" /></div>
-        <div class="row-main"><div class="row-title">添加远程配置</div><div class="row-sub">粘贴配置链接下载</div></div>
+        <div class="row-main"><div class="row-title">新建配置文件</div><div class="row-sub">手写配置，或粘贴远程配置链接下载</div></div>
         <span class="chev"><Icon name="chevron-right" :size="18" /></span>
       </div>
       <div role="button" tabindex="0" v-kb class="row clickable" @click="importProfileFile" aria-label="导入配置文件">
@@ -234,36 +228,36 @@ const dnsMode = computed(() => S.settings?.dns?.enhancedMode || 'fake-ip')
   <div class="section">
     <div class="section-header">配置入口</div>
     <div class="group">
-      <div role="button" tabindex="0" v-kb class="row clickable" @click="importConfigFile" aria-label="row clickable">
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="importConfigFile" aria-label="导入配置">
         <div class="icon"><Icon name="arrow-up-right" :size="18" /></div>
         <div class="row-main"><div class="row-title">导入配置</div>
           <div class="row-sub">Clash YAML：节点 / 规则 / 策略组</div></div>
         <span class="chev"><Icon name="chevron-right" :size="18" /></span>
       </div>
-      <div role="button" tabindex="0" v-kb class="row clickable" @click="resetConfig" aria-label="row clickable">
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="resetConfig" aria-label="恢复默认配置">
         <div class="icon"><Icon name="refresh" :size="18" /></div>
         <div class="row-main"><div class="row-title">恢复默认配置</div></div>
         <span class="chev"><Icon name="chevron-right" :size="18" /></span>
       </div>
-      <div role="button" tabindex="0" v-kb class="row clickable" @click="go('groups')" aria-label="row clickable">
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="go('groups')" aria-label="策略组">
         <div class="icon"><Icon name="list" :size="18" /></div>
         <div class="row-main"><div class="row-title">策略组</div>
           <div class="row-sub">测速选优 · 故障转移 · 负载均衡</div></div>
         <span class="chev"><Icon name="chevron-right" :size="18" /></span>
       </div>
-      <div role="button" tabindex="0" v-kb class="row clickable" @click="go('dns')" aria-label="row clickable">
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="go('dns')" aria-label="DNS">
         <div class="icon"><Icon name="globe" :size="18" /></div>
         <div class="row-main"><div class="row-title">DNS</div>
           <div class="row-sub">{{ dnsMode }}</div></div>
         <span class="chev"><Icon name="chevron-right" :size="18" /></span>
       </div>
-      <div role="button" tabindex="0" v-kb class="row clickable" @click="go('rules')" aria-label="row clickable">
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="go('rules')" aria-label="分流规则">
         <div class="icon"><Icon name="rules" :size="18" /></div>
         <div class="row-main"><div class="row-title">分流规则</div>
           <div class="row-sub">{{ ruleCount }} 条规则生效中</div></div>
         <span class="chev"><Icon name="chevron-right" :size="18" /></span>
       </div>
-      <div role="button" tabindex="0" v-kb class="row clickable" @click="testRule" aria-label="row clickable">
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="testRule" aria-label="测试规则">
         <div class="icon"><Icon name="flask" :size="18" /></div>
         <div class="row-main"><div class="row-title">测试规则</div></div>
         <span class="chev"><Icon name="chevron-right" :size="18" /></span>
@@ -275,7 +269,7 @@ const dnsMode = computed(() => S.settings?.dns?.enhancedMode || 'fake-ip')
   <div class="section">
     <div class="section-header">本地文件</div>
     <div class="group">
-      <div role="button" tabindex="0" v-kb class="row clickable" @click="openConfig" aria-label="row clickable">
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="openConfig" aria-label="config.yaml">
         <div class="icon warn"><Icon name="doc-text" :size="20" /></div>
         <div class="row-main">
           <div class="row-title">config.yaml</div>

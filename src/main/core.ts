@@ -6,7 +6,13 @@ import fs from 'node:fs'
 import { execFile, execFileSync, spawnSync } from 'node:child_process'
 import { notify } from './notify'
 
-export const controllerPort = 9090
+let controllerPortValue = 9090
+/** 设置控制器端口（来自 settings.controllerPort；多实例/端口冲突时可改） */
+export function setControllerPort(port: number): void {
+  const n = Number(port)
+  controllerPortValue = Number.isFinite(n) && n >= 1024 && n <= 65535 ? Math.round(n) : 9090
+}
+export function getControllerPort(): number { return controllerPortValue }
 export const mixedPort = 7897
 
 let child: ChildProcess | null = null
@@ -79,7 +85,7 @@ function pushLog(line: string): void {
 
 export function apiGet(p: string, timeout = 4000): Promise<any> {
   return new Promise((resolve, reject) => {
-    const req = http.get({ host: '127.0.0.1', port: controllerPort, path: p, timeout }, (res) => {
+    const req = http.get({ host: '127.0.0.1', port: getControllerPort(), path: p, timeout }, (res) => {
       let buf = ''
       res.on('data', (c) => (buf += c))
       res.on('end', () => {
@@ -95,7 +101,7 @@ export function apiRequest(method: string, p: string, body?: unknown): Promise<a
   return new Promise((resolve, reject) => {
     const data = body === undefined ? null : JSON.stringify(body)
     const req = http.request(
-      { host: '127.0.0.1', port: controllerPort, path: p, method, timeout: 6000, headers: data ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } : {} },
+      { host: '127.0.0.1', port: getControllerPort(), path: p, method, timeout: 6000, headers: data ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } : {} },
       (res) => {
         let buf = ''
         res.on('data', (c) => (buf += c))
@@ -114,7 +120,7 @@ export function apiRequest(method: string, p: string, body?: unknown): Promise<a
 export function apiRequestRaw(method: string, p: string, body: string, contentType: string): Promise<any> {
   return new Promise((resolve, reject) => {
     const req = http.request(
-      { host: '127.0.0.1', port: controllerPort, path: p, method, timeout: 10000, headers: { 'Content-Type': contentType, 'Content-Length': Buffer.byteLength(body) } },
+      { host: '127.0.0.1', port: getControllerPort(), path: p, method, timeout: 10000, headers: { 'Content-Type': contentType, 'Content-Length': Buffer.byteLength(body) } },
       (res) => {
         let buf = ''
         res.on('data', (c) => { (buf) += c })
@@ -178,7 +184,7 @@ export async function startCore(): Promise<void> {
     if (!intentionalStop && code !== 0) {
       // 不变量 I3：内核崩溃后系统代理必须恢复（先关掉指向死端口的代理，重启成功后自动恢复）
       try { coreCrashHook && coreCrashHook() } catch { /* 崩溃钩子失败不影响自动重连 */ }
-      try { notify('小火箭内核异常退出', '退出码 ' + code + '，2 秒后自动重连', true) } catch { /* 通知失败不影响重连 */ }
+      try { notify('梦火箭内核异常退出', '退出码 ' + code + '，2 秒后自动重连', true) } catch { /* 通知失败不影响重连 */ }
       setTimeout(() => { startCore().catch((e) => { coreState.lastError = String(e) }) }, 2000)
     }
   })
@@ -214,7 +220,7 @@ export function describeAdminAuthError(raw: unknown): string {
     return '已取消管理员授权（未输入 Mac 密码）'
   }
   if (lower.includes('not allowed to do a shell script') || lower.includes('not authorized') || lower.includes('not permitted')) {
-    return '系统未允许本应用执行提权操作。请到「系统设置 → 隐私与安全性」中允许小火箭后再试。'
+    return '系统未允许本应用执行提权操作。请到「系统设置 → 隐私与安全性」中允许梦火箭后再试。'
   }
   if (lower.includes('user timeout') || lower.includes('timed out') || lower.includes('timeout')) {
     return '等待管理员授权超时（120 秒内未响应），请重试'

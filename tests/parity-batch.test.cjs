@@ -41,7 +41,7 @@ function build(extra) {
 test('简单模式：PROXY 变成 url-test，不再生成 AUTO 组', () => {
   const cfg = yaml.load(build({ simpleMode: true }))
   const pg = cfg['proxy-groups'].find((g) => g.name === 'PROXY')
-  eq(pg.type, 'url-test'); eq(pg.proxies, ['N-A', 'N-B']); eq(pg.tolerance, 0); eq(pg.interval, 600)
+  eq(pg.type, 'url-test'); eq(pg.proxies, ['N-A', 'N-B']); eq(pg.tolerance, 50); eq(pg.interval, 300)
   ok(!cfg['proxy-groups'].some((g) => g.name === 'AUTO'), '简单模式不应生成 AUTO')
   const cfg2 = yaml.load(build({ simpleMode: false }))
   eq(cfg2['proxy-groups'].find((g) => g.name === 'PROXY').type, 'select')

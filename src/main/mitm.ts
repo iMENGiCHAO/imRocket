@@ -234,9 +234,6 @@ export function setMitmRules(rules: MitmRule[]): void { ruleCfg = Array.isArray(
 export function getMitmRules(): MitmRule[] { return ruleCfg }
 
 let server: http.Server | null = null
-let onRecord: ((r: MitmRecord) => void) | null = null
-
-export function setMitmListener(cb: (r: MitmRecord) => void): void { onRecord = cb }
 
 /** 启动中间人代理（监听 127.0.0.1:mitmState.port） */
 export function startMitm(userData: string, upstreamPort: number): Promise<number> {
@@ -245,8 +242,8 @@ export function startMitm(userData: string, upstreamPort: number): Promise<numbe
     loadCA(userData)
     const srv = http.createServer()
     server = srv
-    srv.on('request', (req, res) => { handleRequest(req, res, userData, upstreamPort) })
-    srv.on('connect', (req, clientSocket, head) => {
+    srv.on('request', (req, res) => { handleRequest(req, res, upstreamPort) })
+    srv.on('connect', (req, clientSocket) => {
       const hp = (req.url || '').split(':')
       const host = hp[0]
       const port = Number(hp[1] || 443)
@@ -294,7 +291,7 @@ function readBody(req: http.IncomingMessage): Promise<Buffer> {
   })
 }
 
-async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse, userData: string, upstreamPort: number): Promise<void> {
+async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse, upstreamPort: number): Promise<void> {
   const started = Date.now()
   const hostHeader = String(req.headers.host || '')
   const host = hostHeader.split(':')[0]
@@ -323,8 +320,7 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
       res.writeHead(out.status, { ...out.headers, 'content-length': String(out.body.length) })
       res.end(out.body)
       rec.ms = Date.now() - started
-      pushRecord(rec); try { if (onRecord) onRecord(rec) } catch { /* ignore */ }
-      return
+      pushRecord(rec);       return
     }
     // ---- URL 重写：命中直接 302/307 或 REJECT，不发上游 ----
     const ur = applyUrlRewrite(rewriteCfg.urlRewrites || [], url)
@@ -332,8 +328,7 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
       if (ur.kind === 'reject') { rec.status = 404; rec.respBody = 'REJECT'; res.writeHead(404); res.end() }
       else { rec.status = 302; rec.respBody = ur.value; res.writeHead(302, { location: ur.value }); res.end() }
       rec.ms = Date.now() - started
-      pushRecord(rec); try { if (onRecord) onRecord(rec) } catch { /* ignore */ }
-      return
+      pushRecord(rec);       return
     }
     // ---- 本地映射：命中直接返回本地内容 ----
     const ml = applyMapLocal(rewriteCfg.mapLocals || [], url)
@@ -342,8 +337,7 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
       res.writeHead(200, { 'content-type': ml.contentType, 'content-length': String(ml.body.length) })
       res.end(ml.body)
       rec.ms = Date.now() - started
-      pushRecord(rec); try { if (onRecord) onRecord(rec) } catch { /* ignore */ }
-      return
+      pushRecord(rec);       return
     }
     // ---- 请求头重写 ----
     let reqHeaders: Record<string, any> = applyHeaderRewrite(rewriteCfg.headerRewrites || [], 'http-request', req.headers, url)
@@ -365,8 +359,7 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
         if (o.reject || o.action === 'REJECT') {
           rec.status = 403; rec.respBody = 'REJECT BY RULE SCRIPT'
           res.writeHead(403); res.end('REJECT BY RULE SCRIPT')
-          rec.ms = Date.now() - started; pushRecord(rec); try { if (onRecord) onRecord(rec) } catch { /* ignore */ }
-          return
+          rec.ms = Date.now() - started; pushRecord(rec);           return
         }
         if (o.headers && typeof o.headers === 'object') reqHeaders = { ...reqHeaders, ...o.headers }
         if (typeof o.body === 'string') outBody = Buffer.from(o.body, 'utf-8')
@@ -377,8 +370,7 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
           h['content-length'] = String(Buffer.byteLength(body))
           rec.status = st; rec.respBytes = Buffer.byteLength(body); rec.respBody = body.slice(0, BODY_CAP)
           res.writeHead(st, h); res.end(body)
-          rec.ms = Date.now() - started; pushRecord(rec); try { if (onRecord) onRecord(rec) } catch { /* ignore */ }
-          return
+          rec.ms = Date.now() - started; pushRecord(rec);           return
         }
       }
     }
@@ -395,8 +387,7 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
         if (o.reject) {
           rec.status = 403; rec.respBody = 'REJECT BY DNS SCRIPT'
           res.writeHead(403); res.end('REJECT BY DNS SCRIPT')
-          rec.ms = Date.now() - started; pushRecord(rec); try { if (onRecord) onRecord(rec) } catch { /* ignore */ }
-          return
+          rec.ms = Date.now() - started; pushRecord(rec);           return
         }
         if (typeof o.address === 'string' && o.address) connectHost = o.address
       }
@@ -412,7 +403,7 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
         if (typeof o.url === 'string' && o.url) { /* 脚本改 URL：仅支持同 host 路径改写 */ }
         if (o.headers && typeof o.headers === 'object') reqHeaders = { ...reqHeaders, ...o.headers }
         if (typeof o.body === 'string') outBody = Buffer.from(o.body, 'utf-8')
-        if (o.reject) { rec.status = 403; rec.respBody = 'REJECT BY SCRIPT'; res.writeHead(403); res.end(); rec.ms = Date.now() - started; pushRecord(rec); try { if (onRecord) onRecord(rec) } catch { /* ignore */ } return }
+        if (o.reject) { rec.status = 403; rec.respBody = 'REJECT BY SCRIPT'; res.writeHead(403); res.end(); rec.ms = Date.now() - started; pushRecord(rec); return }
       }
     }
     if (isTls) {
@@ -443,8 +434,7 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
   }
   rec.ms = Date.now() - started
   pushRecord(rec)
-  try { if (onRecord) onRecord(rec) } catch { /* ignore */ }
-}
+  }
 
 function relay(upReq: http.ClientRequest, reqBody: Buffer, res: http.ServerResponse, rec: MitmRecord): Promise<void> {
   return new Promise((resolve) => {
