@@ -96,7 +96,7 @@
 
 | 项目 | 说明 |
 |---|---|
-| 安装包 | `梦火箭-0.2.0-universal.dmg`（Intel 与 Apple Silicon 共用一个包） |
+| 安装包 | [`imRocket-0.2.0-universal.dmg`](https://github.com/iMENGiCHAO/imRocket/releases/download/v0.2.0/imRocket-0.2.0-universal.dmg)（284 MB，Intel 与 Apple Silicon 共用一个包） |
 | 版本 | **v0.2.0**（发布硬化版本） |
 | 架构 | macOS **universal**（x86_64 + arm64 双架构，Electron 45 / Chromium 142） |
 | 系统要求 | macOS **13.0+**（Electron 45 的最低系统版本） |
