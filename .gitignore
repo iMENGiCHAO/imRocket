@@ -45,3 +45,8 @@ docs/REVIEW-redteam*.md
 docs/FINDINGS-MENGGG.md
 docs/AUDIT-DOUBAO*.md
 docs/VISUAL-REVIEW-DOUBAO*.md
+
+# geo 数据必须入库：缺了 clone 后打包会漏掉地理库，mihomo 启动会去 GitHub 下载被卡
+!resources/geo/ASN.mmdb
+!resources/geo/country.mmdb
+!resources/geo/geosite.dat
