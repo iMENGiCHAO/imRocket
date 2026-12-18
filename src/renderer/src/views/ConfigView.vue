@@ -258,10 +258,16 @@ const dnsMode = computed(() => S.settings?.dns?.enhancedMode || 'fake-ip')
           <div class="row-sub">{{ dnsMode }}</div></div>
         <span class="chev"><Icon name="chevron-right" :size="18" /></span>
       </div>
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="go('rules')" aria-label="站点分流">
+        <div class="icon"><Icon name="rules" :size="18" /></div>
+        <div class="row-main"><div class="row-title">站点分流（快速添加）</div>
+          <div class="row-sub">手动添加网站/域名 → 走代理 / 直连 / 拒绝</div></div>
+        <span class="chev"><Icon name="chevron-right" :size="18" /></span>
+      </div>
       <div role="button" tabindex="0" v-kb class="row clickable" @click="go('rules')" aria-label="分流规则">
         <div class="icon"><Icon name="rules" :size="18" /></div>
         <div class="row-main"><div class="row-title">分流规则</div>
-          <div class="row-sub">{{ ruleCount }} 条规则生效中</div></div>
+          <div class="row-sub">{{ ruleCount }} 条规则生效中 · 支持搜索、改策略、规则集</div></div>
         <span class="chev"><Icon name="chevron-right" :size="18" /></span>
       </div>
       <div role="button" tabindex="0" v-kb class="row clickable" @click="testRule" aria-label="测试规则">

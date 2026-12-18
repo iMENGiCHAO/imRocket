@@ -117,3 +117,64 @@ test('下载：HTTP 非 2xx 要报错且不留残骸', async () => {
   fs.rmSync(dir, { recursive: true, force: true })
   server.close()
 })
+
+test('默认更新源指向用户 GitHub 仓库 iMENGiCHAO/imRocket 的 latest release', () => {
+  assert.equal(updater.DEFAULT_UPDATE_FEED, 'https://api.github.com/repos/iMENGiCHAO/imRocket/releases/latest')
+})
+
+test('解析 GitHub Release：选 .dmg 资产 + tag_name + digest sha256 + notes', () => {
+  const rel = {
+    tag_name: 'v0.2.0',
+    body: '新增站点分流与测速排序',
+    published_at: '2026-12-18T00:00:00Z',
+    assets: [
+      { name: '梦火箭-0.2.0.zip', browser_download_url: 'https://github.com/iMENGiCHAO/imRocket/releases/download/v0.2.0/app.zip', size: 10 },
+      { name: '梦火箭-0.2.0.dmg', browser_download_url: 'https://github.com/iMENGiCHAO/imRocket/releases/download/v0.2.0/app.dmg', size: 123456, digest: 'sha256:' + 'A'.repeat(64) }
+    ]
+  }
+  const info = updater.parseFeed(rel)
+  assert.ok(info)
+  assert.equal(info.version, '0.2.0')
+  assert.match(info.url, /app\.dmg$/)
+  assert.equal(info.sha256, 'a'.repeat(64))
+  assert.equal(info.size, 123456)
+  assert.equal(info.notes, '新增站点分流与测速排序')
+  assert.equal(info.publishedAt, '2026-12-18T00:00:00Z')
+})
+
+test('GitHub Release：无 dmg 资产 / 无 tag / 非 http 链接一律拒绝', () => {
+  assert.equal(updater.parseFeed({ tag_name: 'v1.0.0', assets: [{ name: 'a.zip', browser_download_url: 'https://x/a.zip' }] }), null)
+  assert.equal(updater.parseFeed({ tag_name: '', assets: [{ name: 'a.dmg', browser_download_url: 'https://x/a.dmg' }] }), null)
+  assert.equal(updater.parseFeed({ tag_name: 'v1.0.0', assets: [{ name: 'a.dmg', browser_download_url: 'ftp://x/a.dmg' }] }), null)
+})
+
+test('GitHub Release：多 dmg 时优先 universal，其次 arm64；无 digest 也能解析（下载时仅回报实际 sha256）', () => {
+  const rel = {
+    tag_name: 'v0.10.0',
+    assets: [
+      { name: '梦火箭-x64.dmg', browser_download_url: 'https://x/x64.dmg' },
+      { name: '梦火箭-arm64.dmg', browser_download_url: 'https://x/arm64.dmg' },
+      { name: '梦火箭-universal.dmg', browser_download_url: 'https://x/universal.dmg' }
+    ]
+  }
+  const a = updater.parseFeed(rel)
+  assert.equal(a.url, 'https://x/universal.dmg')
+  assert.equal(a.sha256, undefined)
+  const b = updater.parseFeed({ tag_name: 'v0.10.0', assets: rel.assets.slice(0, 2) })
+  assert.equal(b.url, 'https://x/arm64.dmg')
+  const c = updater.parseFeed({ tag_name: 'v0.10.0', assets: rel.assets.slice(0, 1) })
+  assert.equal(c.url, 'https://x/x64.dmg')
+})
+
+test('fetchUpdateInfo：真实 HTTP 拉取 GitHub Release JSON 并支持留空默认源常量', async () => {
+  const server = http.createServer((req, res) => {
+    assert.equal(req.headers['user-agent'], 'iRocket-Updater')
+    res.setHeader('content-type', 'application/json')
+    res.end(JSON.stringify({ tag_name: 'v1.2.3', assets: [{ name: '梦火箭-1.2.3.dmg', browser_download_url: 'https://example.com/app.dmg', digest: 'sha256:' + 'b'.repeat(64) }] }))
+  })
+  await new Promise(r => server.listen(0, '127.0.0.1', r))
+  const info = await updater.fetchUpdateInfo('http://127.0.0.1:' + server.address().port + '/releases/latest')
+  assert.equal(info.version, '1.2.3')
+  assert.equal(info.sha256, 'b'.repeat(64))
+  server.close()
+})

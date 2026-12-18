@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
-import { S, toast, loadProxies, loadSubs, back, toggleSortByPing } from '../state'
+import { S, toast, loadProxies, loadSubs, back, toggleSortByPing, runGroupTest, delayRank } from '../state'
 import Icon from '../components/Icon.vue'
 import IosSelect from '../components/IosSelect.vue'
 
@@ -34,7 +34,6 @@ const newMembers = ref<string[]>([])
 const newRegex = ref('')
 const newSubId = ref('')
 const removeConfirm = ref('')
-const groupDelays = ref<Record<string, Record<string, number | 'timeout'>>>({})
 const testing = ref<string>('')
 const expanded = ref<Record<string, boolean>>({})
 
@@ -48,6 +47,21 @@ onMounted(async () => {
 async function togglePickFastest() {
   const next = !S.settings?.pickFastest
   try { S.settings = await window.api.setSettings({ pickFastest: next }); toast(next ? '已开启：测试并选择最快服务器' : '已关闭：测试并选择最快服务器') } catch { toast('保存失败', true) }
+}
+
+/** 分组展开成员排序：优先用本组测速结果（S.groupDelays），没有则回退节点延迟/历史；与首页/节点页共用同一排序偏好 */
+function sortedMembers(g: any): string[] {
+  const arr: string[] = Array.isArray(g?.all) ? [...g.all] : []
+  const mode = S.settings?.sortByPing ? 'delay' : S.sortMode
+  const rank = (name: string): number => {
+    const v = S.groupDelays[g.name]?.[name]
+    if (typeof v === 'number') return v
+    if (v === 'timeout') return Number.MAX_SAFE_INTEGER
+    return delayRank(name)
+  }
+  if (mode === 'delay') arr.sort((a, b) => rank(a) - rank(b))
+  else if (mode === 'name') arr.sort((a, b) => (a || '').localeCompare(b || ''))
+  return arr
 }
 
 function allNodes(): string[] {
@@ -66,24 +80,18 @@ function toggleMember(n: string) {
 async function testGroup(name: string) {
   testing.value = name
   try {
-    const r = await window.api.testGroup(name)
-    if (r && typeof r === 'object' && !r.message) {
-      groupDelays.value[name] = r
-      // 手册 §913「测试并选择最快服务器」开启时：测完直接切到本组延迟最低的节点
-      if (S.settings?.pickFastest) {
-        let best = '', bestDelay = Infinity
-        for (const [n, d] of Object.entries(r)) {
-          if (typeof d === 'number' && d < bestDelay) { best = n; bestDelay = d }
-        }
-        if (best) {
-          try { await window.api.selectGroup(name, best); await loadProxies(); toast('测速完成，已选最快：' + best + '（' + bestDelay + ' ms）'); testing.value = ''; return } catch { /* 自动组可能不接受手动指定，退回仅提示 */ }
-        }
-        toast(best ? '测速完成，最快：' + best + '（' + bestDelay + ' ms）' : '测速完成：没有可用节点', !best)
-      } else {
-        toast('测速完成')
-      }
-    } else toast('测速失败：' + (r?.message || ''), true)
-  } catch (e: any) { toast('测速失败', true) }
+    const pick = !!S.settings?.pickFastest
+    const r = await runGroupTest(name, pick)
+    if (!r.ok) {
+      toast('测速失败：' + (r.error || ''), true)
+    } else if (r.best && pick && r.selected) {
+      toast('测速完成，已选最快：' + r.best + '（' + r.bestDelay + ' ms）')
+    } else if (r.best) {
+      toast('测速完成，最快：' + r.best + '（' + r.bestDelay + ' ms）')
+    } else {
+      toast('测速完成：没有可用节点', true)
+    }
+  } catch (e: any) { toast('测速失败：' + (e?.message || ''), true) }
   testing.value = ''
 }
 
@@ -232,6 +240,7 @@ async function removeGroup(id: string) {
           <div class="row-title">{{ g.name }}</div>
           <div class="row-sub">{{ g.type }} · {{ g.all.length }} 个节点 · 当前 {{ g.now }}<template v-if="customGroups.find(c => c.name === g.name)?.regex"> · 正则 {{ customGroups.find(c => c.name === g.name)?.regex }}</template></div>
         </div>
+        <button v-if="canTest(g)" class="btn btn-sm" :disabled="!!testing" @click.stop="testGroup(g.name)" :aria-label="'测速分组 ' + g.name" title="测速：测试该分组全部成员延迟">{{ testing === g.name ? '…' : '测速' }}</button>
         <span class="chev" :style="{ transform: expanded[g.name] ? 'rotate(90deg)' : 'none', transition: 'transform .15s' }"><Icon name="chevron-right" :size="18" /></span>
       </div>
       <div class="row" v-if="expanded[g.name]" style="justify-content:flex-end;padding-top:0;min-height:0">
@@ -242,11 +251,11 @@ async function removeGroup(id: string) {
         <button class="btn btn-sm" @click.stop="hideGroup(g.name)" aria-label="隐藏分组">隐藏</button>
         <button v-if="customGroupId(g.name)" class="btn btn-sm" style="color:var(--red)" @click.stop="removeGroup(customGroupId(g.name))" :aria-label="removeConfirm === customGroupId(g.name) ? '确认删除分组' : '删除分组'">{{ removeConfirm === customGroupId(g.name) ? '确认删除' : '删除分组' }}</button>
       </div>
-      <div role="button" tabindex="0" v-kb v-if="expanded[g.name]" v-for="n in g.all" :key="n" class="node-row" :class="{ current: n === g.now }" @click="selectInGroup(g.name, n)" aria-label="node-row">
+      <div role="button" tabindex="0" v-kb v-if="expanded[g.name]" v-for="n in sortedMembers(g)" :key="n" class="node-row" :class="{ current: n === g.now }" @click="selectInGroup(g.name, n)" aria-label="node-row">
         <div class="node-main"><div class="node-name">{{ n }}</div></div>
-        <span class="pill" v-if="groupDelays[g.name]?.[n] !== undefined"
-          :class="typeof groupDelays[g.name][n] === 'number' ? ((groupDelays[g.name][n] as number) <= 200 ? 'fast' : (groupDelays[g.name][n] as number) <= 500 ? 'mid' : 'slow') : 'slow'">
-          {{ groupDelays[g.name][n] === 'timeout' ? '超时' : groupDelays[g.name][n] + ' ms' }}
+        <span class="pill" v-if="S.groupDelays[g.name]?.[n] !== undefined"
+          :class="typeof S.groupDelays[g.name][n] === 'number' ? ((S.groupDelays[g.name][n] as number) <= 200 ? 'fast' : (S.groupDelays[g.name][n] as number) <= 500 ? 'mid' : 'slow') : 'slow'">
+          {{ S.groupDelays[g.name][n] === 'timeout' ? '超时' : S.groupDelays[g.name][n] + ' ms' }}
         </span>
         <span class="sel-dot" v-if="n === g.now"></span>
       </div>

@@ -123,6 +123,14 @@ onMounted(async () => {
   offs.push(window.api.onNetScene((d: any) => { if (d && d.name) toast('已自动切换场景：' + d.name) }))
   offs.push(window.api.onNavigate((p: string) => { switchTab(p) }))
   offs.push(window.api.onSysProxy((on) => { S.settings.sysProxyOn = on }))
+  // 托盘 / 主进程切换 TUN 后同步设置页与首页，避免状态栏与主界面各说各话
+  offs.push(window.api.onTun((tun) => { if (S.settings && tun) S.settings.tun = tun; if (tun?.enable) S.settings.sysProxyOn = false; void loadCore() }))
+  // 托盘 / URL Scheme / 场景切换节点后，主窗口重新拉取代理列表，首页当前节点与延迟立即联动
+  offs.push(window.api.onProxiesChanged(() => { void loadProxies() }))
+  offs.push(window.api.onCoreRunning((running: boolean) => {
+    void loadCore().then(() => { if (running) return loadProxies() }).catch(() => {})
+  }))
+  offs.push(window.api.onSubsUpdated(() => { void loadSubs(); void loadProxies() }))
   // URL Scheme（shadowrocket:// / sub://）唤起：节点/订阅导入、连通性测试由渲染层执行，
   // 完成后 schemeDone 回执主进程（主进程据此决定 autoclose 与 X-callback-url 回调）
   offs.push(window.api.onSchemeUrl(async (d: any) => {

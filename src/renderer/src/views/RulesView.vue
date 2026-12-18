@@ -3,6 +3,7 @@ import { ref, computed, onMounted } from 'vue'
 import { S, loadRules, toast, back } from '../state'
 import Icon from '../components/Icon.vue'
 import IosSelect from '../components/IosSelect.vue'
+import { parseSiteRules, SITE_PRESETS, retargetRule, ruleTargetOf, type SiteTarget } from '../site-rules'
 
 const tab = ref<'custom' | 'all' | 'providers'>('custom')
 const newRule = ref('')
@@ -91,19 +92,68 @@ function buildRule(): string | null {
   return type === 'MATCH' ? 'MATCH,' + target : type + ',' + payload + ',' + target
 }
 
-async function persist(next: string[]): Promise<boolean> {
+async function persist(next: string[], okMsg = '规则已保存并生效'): Promise<boolean> {
   busy.value = true
   try {
     // 主进程保存前会用 mihomo -t 解析输出文本预校验，非法规则会抛错（不会落库、不会让内核崩溃）
     await window.api.setCustomRules(next)
     custom.value = next
     await loadRules()
-    toast('规则已保存并生效')
+    toast(okMsg)
     return true
   } catch (e: any) {
     toast('保存失败：' + errText(e), true)
     return false
   } finally { busy.value = false }
+}
+
+// ---- 快速添加站点分流（对齐小火箭：网站/域名 → 走代理 / 直连 / 拒绝）----
+const siteText = ref('')
+const siteTarget = ref<SiteTarget>('PROXY')
+const siteParsed = computed(() => parseSiteRules(siteText.value, siteTarget.value))
+const siteNewRules = computed(() => siteParsed.value.rules.filter((r) => !custom.value.includes(r)))
+const sitePreview = computed(() => siteParsed.value.rules.slice(0, 10))
+const customQuery = ref('')
+const customFiltered = computed(() => {
+  const q = customQuery.value.trim().toLowerCase()
+  return custom.value.map((r, idx) => ({ r, idx })).filter((x) => !q || x.r.toLowerCase().includes(q))
+})
+
+function fillSitePreset(p: { name: string; domains: string[] }) {
+  const cur = siteText.value.trim()
+  siteText.value = [cur, ...p.domains].filter(Boolean).join('\n')
+  toast('已填入「' + p.name + '」' + p.domains.length + ' 个域名，确认策略后添加')
+}
+
+async function addSiteRules() {
+  const parsed = siteParsed.value
+  if (!parsed.rules.length) {
+    toast(parsed.invalid.length ? '没有识别到有效域名或 URL（示例：youtube.com 或 https://www.google.com）' : '请先输入网站域名或 URL', true)
+    return
+  }
+  const fresh = parsed.rules.filter((r) => !custom.value.includes(r))
+  if (!fresh.length) { toast('这些站点分流规则已经存在', true); return }
+  const ok = await persist([...custom.value, ...fresh], '已添加 ' + fresh.length + ' 条站点分流' + (parsed.invalid.length ? '（忽略 ' + parsed.invalid.length + ' 项无效内容）' : ''))
+  if (ok) siteText.value = ''
+}
+
+function customTargetChoices(r: string): string[] {
+  const cur = ruleTargetOf(r)
+  const base = isMitmRule(r)
+    ? ['REJECT', 'REJECT-DROP', 'REJECT-200', 'REJECT-IMG', 'REJECT-VIDEO', 'REJECT-TINYGIF']
+    : ['PROXY', 'DIRECT', 'REJECT', 'REJECT-DROP', ...extraTargets.value]
+  const out = Array.from(new Set([...base, ...(cur ? [cur] : [])]))
+  return out
+}
+
+async function changeRuleTarget(idx: number, target: string): Promise<void> {
+  const cur = custom.value[idx]
+  if (!cur) return
+  const next = retargetRule(cur, target)
+  if (!next || next === cur) return
+  const arr = custom.value.slice()
+  arr[idx] = next
+  await persist(arr, '规则已改为：' + next)
 }
 
 async function addRule() {
@@ -298,6 +348,28 @@ onMounted(async () => {
 
   <template v-if="tab === 'custom'">
     <div class="section">
+      <div class="section-header">快速添加站点分流</div>
+      <div class="field-box">
+        <textarea class="field" v-model="siteText" rows="3" placeholder="输入网站域名或完整 URL，每行一个（自动提取域名）&#10;如 youtube.com / https://www.google.com/search" aria-label="站点域名或 URL"></textarea>
+        <div class="site-targets" role="tablist" aria-label="站点命中策略">
+          <button :class="{ active: siteTarget === 'PROXY' }" @click="siteTarget = 'PROXY'" aria-label="网站走代理">走代理</button>
+          <button :class="{ active: siteTarget === 'DIRECT' }" @click="siteTarget = 'DIRECT'" aria-label="网站直连">直连</button>
+          <button :class="{ active: siteTarget === 'REJECT' }" @click="siteTarget = 'REJECT'" aria-label="网站拒绝">拒绝</button>
+        </div>
+      </div>
+      <div class="site-presets" aria-label="常用站点预设">
+        <button v-for="p in SITE_PRESETS" :key="p.name" @click="fillSitePreset(p)" :aria-label="'填入预设 ' + p.name">{{ p.name }}</button>
+      </div>
+      <div v-if="sitePreview.length || siteParsed.invalid.length" class="site-preview">
+        <div class="section-footer" style="margin:0">将生成 {{ siteNewRules.length }} 条新规则（共识别 {{ siteParsed.rules.length }} 条<template v-if="siteParsed.invalid.length">，忽略 {{ siteParsed.invalid.length }} 项无效内容</template>）：</div>
+        <code v-for="r in sitePreview" :key="r">{{ r }}</code>
+        <div v-if="siteParsed.rules.length > sitePreview.length" class="section-footer" style="margin:0">…还有 {{ siteParsed.rules.length - sitePreview.length }} 条</div>
+      </div>
+      <button class="btn primary" style="width:100%;margin-top:10px" :disabled="busy || !siteNewRules.length" @click="addSiteRules" aria-label="添加站点分流">添加站点分流（{{ siteNewRules.length }}）</button>
+      <div class="section-footer">输入完整链接会自动提取主域名（去掉 www. 与路径），支持 IP；规则写在所有规则之前优先生效。</div>
+    </div>
+
+    <div class="section">
       <div class="section-header">新增规则</div>
       <div class="field-box">
         <div class="form-row">
@@ -321,13 +393,21 @@ onMounted(async () => {
 
     <div class="section">
       <div class="section-header">我的自定义规则<div style="display:flex;gap:8px;margin-left:auto"><button class="btn btn-sm" @click="doImport" aria-label="导入规则">导入</button><button class="btn btn-sm" @click="doExport" aria-label="导出规则">导出</button></div></div>
+      <div class="search-wrap" v-if="custom.length > 5" style="margin:0 0 8px">
+        <span class="search-icon"><Icon name="search" :size="16" /></span>
+        <input class="search-input" v-model="customQuery" placeholder="搜索自定义规则" aria-label="搜索自定义规则" />
+      </div>
       <div class="group">
         <div v-if="!custom.length" class="empty">还没有自定义规则</div>
-        <div v-for="(r, i) in custom" :key="i" class="row">
+        <div v-else-if="!customFiltered.length" class="empty">没有匹配「{{ customQuery }}」的规则</div>
+        <div v-for="item in customFiltered" :key="item.idx" class="row">
           <div class="row-main">
-            <div class="rule-line"><span v-if="isMitmRule(r)" class="rule-tag">MITM</span>{{ r }}</div>
+            <div class="rule-line"><span v-if="isMitmRule(item.r)" class="rule-tag">MITM</span>{{ item.r }}</div>
           </div>
-          <button class="btn btn-sm danger" @click="removeRule(i)" aria-label="删除">删除</button>
+          <IosSelect :modelValue="ruleTargetOf(item.r)" :label="'修改策略 ' + item.r" inline :disabled="busy" @update:modelValue="(v) => changeRuleTarget(item.idx, String(v))">
+            <option v-for="t in customTargetChoices(item.r)" :key="t" :value="t">{{ t }}</option>
+          </IosSelect>
+          <button class="btn btn-sm danger" :disabled="busy" @click="removeRule(item.idx)" aria-label="删除">删除</button>
         </div>
       </div>
     </div>
@@ -443,3 +523,13 @@ onMounted(async () => {
     </div>
   </div>
 </template>
+
+<style scoped>
+.site-targets { display: flex; gap: 3px; margin-top: 10px; padding: 3px; border-radius: 10px; background: var(--fill); }
+.site-targets button { flex: 1; border: none; background: none; padding: 8px 0; border-radius: 8px; font-size: 13.5px; font-weight: 600; color: var(--secondary); cursor: pointer; }
+.site-targets button.active { background: var(--card); color: var(--blue); box-shadow: 0 1px 4px rgba(15,23,42,.10); }
+.site-presets { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.site-presets button { border: none; background: var(--card); color: var(--label); padding: 6px 10px; border-radius: 9px; font-size: 12px; font-weight: 600; cursor: pointer; box-shadow: 0 1px 0 rgba(15,23,42,.06); }
+.site-preview { display: flex; flex-direction: column; gap: 4px; margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--fill); }
+.site-preview code { font-size: 11.5px; line-height: 1.45; color: var(--secondary); word-break: break-all; }
+</style>

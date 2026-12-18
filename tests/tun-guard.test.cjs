@@ -1,0 +1,193 @@
+/* TUN 安全护栏门禁（P0 安全红线）：
+ * 系统网络已被其他 VPN/TUN 接管时，拒绝开启本应用 TUN；升级后 tun.enable 默认 false。
+ * 只做纯函数/假数据验证，不执行任何会修改系统网络、路由或 DNS 的命令。
+ * 运行: node tests/tun-guard.test.cjs
+ */
+const fs = require('node:fs')
+const path = require('node:path')
+const { createRequire } = require('node:module')
+const base = path.resolve(__dirname, '..')
+const req = createRequire(path.join(base, 'package.json'))
+const esbuild = req('esbuild')
+const vm = require('node:vm')
+let pass = 0, fail = 0
+const failures = []
+function ok(v, msg) { if (!v) throw new Error(msg || 'expected truthy') }
+const tests = []
+function test(name, fn) { tests.push([name, fn]) }
+function loadBundle(entry) {
+  const out = esbuild.buildSync({ entryPoints: [path.join(base, entry)], bundle: true, write: false, format: 'cjs', platform: 'node', logLevel: 'silent', external: ['electron'] }).outputFiles[0].text
+  const module = { exports: {} }
+  const fn = vm.runInThisContext('(function(exports, module, require){' + out + '\n})')
+  fn(module.exports, module, require)
+  return module.exports
+}
+
+const tg = loadBundle('src/main/tun-guard.ts')
+const NETSTAT_TUN = `Routing tables
+
+Internet:
+Destination        Gateway            Flags               Netif Expire
+default            192.168.1.1        UGScg                 en1
+127                127.0.0.1          UCS                   lo0
+0/1                198.18.0.1         UGScg               utun4
+128.0/1            198.18.0.1         UGScg               utun4
+`
+const NETSTAT_CLEAN = `Routing tables
+
+Internet:
+Destination        Gateway            Flags               Netif Expire
+default            192.168.1.1        UGScg                 en1
+127                127.0.0.1          UCS                   lo0
+192.168.1          link#4             UCS                   en1
+`
+
+console.log('\n== A. 路由探测（纯解析）==')
+test('非 en* 网卡的 0/1 与 128.0/1 分流路由被识别为 TUN 接管', () => {
+  const routes = tg.parseTunRoutes(NETSTAT_TUN)
+  ok(routes.length === 2, '应识别到 2 条分流路由，实际 ' + routes.length)
+  ok(routes.every((r) => r.iface === 'utun4'), '网卡应为 utun4')
+  ok(routes.every((r) => r.split === true), '应标记为分流路由')
+  ok(routes.every((r) => r.gateway === '198.18.0.1'), '应记录网关')
+})
+test('正常 en1 默认路由不算接管', () => {
+  const routes = tg.parseTunRoutes(NETSTAT_CLEAN)
+  ok(routes.length === 0, '正常路由表不应命中，实际 ' + JSON.stringify(routes))
+})
+test('utun 持有 default 路由也算接管', () => {
+  const routes = tg.parseTunRoutes('default 198.18.0.1 UGScg utun3\n')
+  ok(routes.length === 1 && routes[0].isDefault === true && routes[0].iface === 'utun3', 'utun 默认路由未识别')
+})
+test('0.0.0.0/1 与 128.0.0.0/1 变体同样识别', () => {
+  const routes = tg.parseTunRoutes('0.0.0.0/1 10.0.0.1 UGScg utun9\n128.0.0.0/1 10.0.0.1 UGScg utun9\n')
+  ok(routes.length === 2, '未识别长格式分流路由')
+})
+
+console.log('\n== B. DNS 劫持探测（纯解析）==')
+test('从 scutil --dns 与 resolv.conf 提取 DNS 并去重', () => {
+  const scutil = `DNS configuration\n  resolver #1\n    nameserver[0] : 198.18.0.51\n    nameserver[1] : 114.114.114.114\n  resolver #2\n    nameserver[0] : 114.114.114.114\n`
+  const servers = tg.parseDnsServers(scutil, 'nameserver 223.5.5.5\n')
+  ok(servers.includes('198.18.0.51') && servers.includes('114.114.114.114') && servers.includes('223.5.5.5'), 'DNS 未全部提取: ' + JSON.stringify(servers))
+  ok(servers.filter((x) => x === '114.114.114.114').length === 1, 'DNS 未去重')
+})
+test('route -n get 输出解析接口名', () => {
+  ok(tg.parseRouteInterface('   route to: 198.18.0.51\ninterface: utun4\n') === 'utun4', '接口解析失败')
+})
+
+console.log('\n== C. 护栏拒绝逻辑 ==')
+test('无接管时放行', async () => {
+  const msg = tg.tunOccupancyMessage({ routes: [], dnsServers: ['114.114.114.114'], dnsHijacked: false, iface: '', gateway: '' })
+  ok(msg === null, '无接管却返回错误: ' + msg)
+})
+test('外部 TUN 占用时生成明确中文拒绝原因（含 utun/网关/系统网络已被接管）', () => {
+  const occ = {
+    routes: tg.parseTunRoutes(NETSTAT_TUN),
+    dnsServers: ['198.18.0.51'],
+    dnsHijacked: true,
+    iface: 'utun4',
+    gateway: '198.18.0.1'
+  }
+  const msg = tg.tunOccupancyMessage(occ)
+  ok(msg && msg.includes('系统网络已被接管'), '缺少「系统网络已被接管」: ' + msg)
+  ok(msg.includes('检测到其他代理软件正在接管系统网络'), '缺少统一提示语: ' + msg)
+  ok(msg.includes('utun4') && msg.includes('198.18.0.1'), '缺少接管网卡/网关: ' + msg)
+  ok(msg.includes('已拒绝开启 TUN'), '缺少拒绝说明: ' + msg)
+  ok(msg.includes('DNS'), '缺少 DNS 劫持说明: ' + msg)
+})
+test('仅 DNS 被劫持也会拒绝', () => {
+  const msg = tg.tunOccupancyMessage({ routes: [], dnsServers: ['198.18.0.2'], dnsHijacked: true, iface: '', gateway: '' })
+  ok(msg && msg.includes('DNS') && msg.includes('已拒绝开启 TUN'), 'DNS 劫持未拒绝: ' + msg)
+})
+
+console.log('\n== D. RED → GREEN：assertTunSafe 行为 ==')
+test('检测到外部 TUN 占用 → assertTunSafe 抛错拒绝（RED→GREEN）', async () => {
+  let threw = false, msg = ''
+  try {
+    await tg.assertTunSafe(async () => ({
+      routes: tg.parseTunRoutes(NETSTAT_TUN), dnsServers: [], dnsHijacked: false, iface: 'utun4', gateway: '198.18.0.1'
+    }))
+  } catch (e) { threw = true; msg = String(e && e.message || e) }
+  ok(threw, '检测到外部 TUN 占用却放行了 TUN（违反安全红线）')
+  ok(msg.includes('系统网络已被接管') && msg.includes('utun4'), '拒绝原因不明确: ' + msg)
+})
+test('系统干净 → assertTunSafe 放行', async () => {
+  await tg.assertTunSafe(async () => ({ routes: [], dnsServers: [], dnsHijacked: false, iface: '', gateway: '' }))
+})
+
+console.log('\n== E. 全链路接线（源码不变量）==')
+const core = fs.readFileSync(path.join(base, 'src/main/core.ts'), 'utf-8')
+const idx = fs.readFileSync(path.join(base, 'src/main/index.ts'), 'utf-8')
+const mig = fs.readFileSync(path.join(base, 'src/main/settings-migrate.ts'), 'utf-8')
+const preload = fs.readFileSync(path.join(base, 'src/preload/index.ts'), 'utf-8')
+const envd = fs.readFileSync(path.join(base, 'src/renderer/src/env.d.ts'), 'utf-8')
+const settingsVue = fs.readFileSync(path.join(base, 'src/renderer/src/views/SettingsView.vue'), 'utf-8')
+
+test('core.ts：startCoreElevated 在提权启动前调用 assertTunSafe', () => {
+  ok(/import \{ assertTunSafe \} from '\.\/tun-guard'/.test(core), 'core.ts 未导入 assertTunSafe')
+  const i = core.indexOf('export async function startCoreElevated')
+  ok(i >= 0, '缺 startCoreElevated')
+  const body = core.slice(i, i + 1600)
+  const g = body.indexOf('assertTunSafe')
+  const osa = body.indexOf('osaRun(')
+  ok(g >= 0, 'startCoreElevated 未调用 assertTunSafe')
+  ok(osa > g, '护栏必须在提权拉起内核之前调用')
+})
+test('index.ts：tun:set 在任何开启动作之前先过 assertTunSafe，且关闭 TUN 不被拦', () => {
+  const i = idx.indexOf("ipcMain.handle('tun:set'")
+  ok(i >= 0, '缺 tun:set')
+  const body = idx.slice(i, i + 1400)
+  const g = body.indexOf('assertTunSafe')
+  const live = body.indexOf('setTunLive')
+  ok(g >= 0 && live > g, 'tun:set 护栏必须在 setTunLive 之前')
+  ok(/if \(enable && !s\.tun\?\.enable\)/.test(body), '护栏只应拦「从未开启到开启」')
+  ok(body.indexOf('s.tun = prev') >= 0, '失败回滚逻辑丢失')
+})
+test('index.ts：启动流程使用护栏并回退普通模式（不叠加 TUN）', () => {
+  const i = idx.indexOf('async function startCoreBySettings')
+  ok(i >= 0, '缺 startCoreBySettings')
+  const body = idx.slice(i, i + 1200)
+  ok(/assertTunSafe/.test(body), '启动流程未调用 assertTunSafe')
+  ok(/enable: false/.test(body) && /saveSettings\(s\)/.test(body), '被接管时未关闭 tun.enable')
+  ok(/await startCore\(\)/.test(body), '被接管时未回退普通模式')
+  const k = idx.indexOf('async function startKernel')
+  ok(k >= 0 && /startCoreBySettings\(\)/.test(idx.slice(k, k + 240)), 'startKernel 未接入 startCoreBySettings')
+  ok(/await startCoreBySettings\(\)/.test(idx.slice(idx.indexOf('async function setCoreRunning'), idx.indexOf('async function setCoreRunning') + 1600)), 'setCoreRunning 未接入 startCoreBySettings')
+})
+test('index.ts：tun:status 提供接管状态与出口 IP', () => {
+  const i = idx.indexOf("ipcMain.handle('tun:status'")
+  ok(i >= 0, '缺 tun:status IPC')
+  const body = idx.slice(i, i + 2400)
+  ok(/readTunOccupancy/.test(body) && /probeExitIp/.test(body), 'tun:status 未探测接管或出口 IP')
+  ok(/foreignTun/.test(body) && /exitIp/.test(body) && /summary/.test(body), 'tun:status 返回字段不完整')
+})
+test('index.ts：托盘 TUN 开关同样过护栏并提示原因', () => {
+  const i = idx.indexOf('// 菜单栏「TUN 模式」')
+  ok(i >= 0, '缺托盘 TUN 分支')
+  const body = idx.slice(i, i + 1100)
+  ok(/if \(want\) await assertTunSafe\(\)/.test(body), '托盘开启 TUN 未过护栏')
+  ok(/已拒绝开启 TUN/.test(body), '托盘拒绝开启时未提示')
+})
+test('settings-migrate.ts：schema v4，升级后强制关闭 TUN（安全默认）', () => {
+  ok(/SETTINGS_SCHEMA_VERSION = 4/.test(mig), 'schema 版本应为 4')
+  ok(/function v3ToV4/.test(mig) && /enable: false/.test(mig), '缺少 v3→v4 关闭 TUN 的迁移')
+})
+test('preload / env.d.ts：暴露 tunStatus', () => {
+  ok(/tunStatus: \(\) => ipcRenderer\.invoke\('tun:status'\)/.test(preload), 'preload 未暴露 tunStatus')
+  ok(/tunStatus: \(\) => Promise<any>/.test(envd), 'env.d.ts 未声明 tunStatus')
+})
+test('设置页：TUN 开关旁显示接管状态与出口 IP', () => {
+  ok(/tunStatus/.test(settingsVue) && /window\.api\.tunStatus\(\)/.test(settingsVue), '设置页未调用 tunStatus')
+  ok(/网络接管状态/.test(settingsVue), '设置页缺接管状态展示')
+  ok(/当前出口 IP/.test(settingsVue) && /出口 IP：/.test(settingsVue), '设置页缺出口 IP 展示')
+  ok(/aria-label="TUN 模式开关"/.test(settingsVue), 'TUN 开关丢失')
+})
+
+;(async () => {
+  for (const [name, fn] of tests) {
+    try { await fn(); pass++; console.log('  PASS ' + name) }
+    catch (e) { fail++; failures.push(name + ': ' + e.message); console.log('  FAIL ' + name + ' -> ' + e.message) }
+  }
+  console.log('\nPASS=' + pass + ' FAIL=' + fail)
+  if (fail) { console.log('失败明细:'); failures.forEach((f) => console.log(' - ' + f)); process.exit(1) }
+  process.exit(0)
+})()

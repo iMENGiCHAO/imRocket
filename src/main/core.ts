@@ -4,19 +4,28 @@ import path from 'node:path'
 import http from 'node:http'
 import fs from 'node:fs'
 import { execFile, execFileSync, spawnSync } from 'node:child_process'
+import net from 'node:net'
 import { notify } from './notify'
+import { assertTunSafe } from './tun-guard'
 
 let controllerPortValue = 9090
+let mixedPortValue = 7897
 /** 设置控制器端口（来自 settings.controllerPort；多实例/端口冲突时可改） */
 export function setControllerPort(port: number): void {
   const n = Number(port)
   controllerPortValue = Number.isFinite(n) && n >= 1024 && n <= 65535 ? Math.round(n) : 9090
+}
+/** 设置混合代理端口（来自 settings.mixedPort），启动前做端口冲突探测用 */
+export function setMixedPort(port: number): void {
+  const n = Number(port)
+  mixedPortValue = Number.isFinite(n) && n >= 1024 && n <= 65535 ? Math.round(n) : 7897
 }
 export function getControllerPort(): number { return controllerPortValue }
 export const mixedPort = 7897
 
 let child: ChildProcess | null = null
 let intentionalStop = false
+let restartTimer: ReturnType<typeof setTimeout> | null = null
 let coreExitHook: (() => void) | null = null
 export function setCoreExitHook(fn: () => void): void { coreExitHook = fn }
 // 崩溃专用钩子：只在「非主动停止且退出码非 0」时触发（不变量 I3）
@@ -77,6 +86,13 @@ export function ensureGeoData(): void {
 export function configPath(): string {
   return path.join(coreHome(), 'config.yaml')
 }
+
+/** 提权内核的停止信号文件：普通用户可写，root 包装器只读检查，用于免管理员授权停止 TUN 内核 */
+export function stopFlagPath(): string {
+  return path.join(coreHome(), 'core.stop')
+}
+
+let elevatedStarted = false
 
 function pushLog(line: string): void {
   coreState.logs.push(line)
@@ -145,12 +161,13 @@ export function apiRequestRaw(method: string, p: string, body: string, contentTy
 export async function reloadConfig(): Promise<void> {
   await apiRequestRaw('PUT', '/configs?force=true', JSON.stringify({ path: configPath() }), 'application/json')
 }
-function waitReady(ms: number): Promise<boolean> {
+function waitReady(ms: number, alive?: () => boolean): Promise<boolean> {
   return new Promise((resolve) => {
     const t0 = Date.now()
     const tick = (): void => {
+      if (alive && !alive()) { resolve(false); return }
       apiGet('/version', 1200)
-        .then((v) => resolve(!!v))
+        .then((v) => resolve(!!v && (!alive || alive())))
         .catch(() => {
           if (Date.now() - t0 > ms) resolve(false)
           else setTimeout(tick, 400)
@@ -158,6 +175,148 @@ function waitReady(ms: number): Promise<boolean> {
     }
     tick()
   })
+}
+
+/** 探测本机端口是否已有监听（只看 127.0.0.1，不修改任何网络配置） */
+function portListening(port: number): Promise<boolean> {
+  if (!Number.isFinite(port) || port <= 0 || port > 65535) return Promise.resolve(false)
+  return new Promise((resolve) => {
+    const sock = net.connect({ host: '127.0.0.1', port })
+    let settled = false
+    const done = (v: boolean): void => {
+      if (settled) return
+      settled = true
+      sock.destroy()
+      resolve(v)
+    }
+    sock.setTimeout(500, () => done(false))
+    sock.once('connect', () => done(true))
+    sock.once('error', () => done(false))
+  })
+}
+
+/** 本项目可能使用过的用户数据目录（品牌更名/旧版残留内核仍可能占用端口） */
+function ownedCoreHomeDirs(): string[] {
+  const cur = coreHome()
+  const dirs = [cur]
+  const own = path.basename(cur)
+  // 只有正式品牌目录才把旧品牌目录算作自己的遗留内核；隔离测试/开发实例只匹配自己的 userData
+  if (own === '梦火箭' || own === 'imrocket' || own === 'xiaohuojian') {
+    let base = ''
+    try { base = app.getPath('appData') } catch { /* 忽略 */ }
+    if (base) for (const n of ['梦火箭', 'xiaohuojian', 'imrocket', '梦小火箭']) dirs.push(path.join(base, n))
+  }
+  return Array.from(new Set(dirs.filter(Boolean)))
+}
+
+interface StaleCoreProc { pid: number; uid: number; cmd: string }
+
+/** 找到本应用遗留的 mihomo 进程（只认 mihomo 且 -d 指向本项目用户数据目录，避免误伤其他代理软件） */
+function findStaleCoreProcesses(): Promise<StaleCoreProc[]> {
+  return new Promise((resolve) => {
+    execFile('/bin/ps', ['-axo', 'pid=,uid=,command='], { encoding: 'utf-8', maxBuffer: 4 * 1024 * 1024 }, (err, out) => {
+      if (err) { resolve([]); return }
+      const homes = ownedCoreHomeDirs()
+      const mePid = process.pid
+      const list: StaleCoreProc[] = []
+      for (const raw of String(out || '').split('\n')) {
+        const m = raw.trim().match(/^(\d+)\s+(\d+)\s+(.+)$/)
+        if (!m) continue
+        const pid = Number(m[1])
+        const uid = Number(m[2])
+        const cmd = m[3]
+        if (!pid || pid === mePid || pid === coreState.pid || (child && pid === child.pid)) continue
+        if (!/(^|\/)mihomo(\s|$)/.test(cmd)) continue
+        const homeHit = homes.some((h) => cmd.includes('-d ' + h) || cmd.includes('-d "' + h) || cmd.includes("-d '" + h))
+        if (!homeHit) continue
+        list.push({ pid, uid, cmd })
+      }
+      resolve(list)
+    })
+  })
+}
+
+function waitPidsGone(pids: number[], timeoutMs = 1500): Promise<boolean> {
+  if (!pids.length) return Promise.resolve(true)
+  return new Promise((resolve) => {
+    const t0 = Date.now()
+    const check = (): void => {
+      if (pids.every((pid) => !isPidAlive(pid))) { resolve(true); return }
+      if (Date.now() - t0 >= timeoutMs) { resolve(false); return }
+      setTimeout(check, 120)
+    }
+    check()
+  })
+}
+
+/** 清理本应用遗留内核：同用户进程直接结束；旧版以管理员身份运行的内核才请求一次管理员授权。
+ * deferRoot=true 时只返回 root 进程 PID，由调用方合并进同一次管理员授权命令里清理（避免连弹两次密码框）。 */
+async function reclaimStaleCores(stale: StaleCoreProc[], deferRoot = false): Promise<number[]> {
+  const sameUser = stale.filter((p) => p.uid !== 0)
+  if (sameUser.length) {
+    pushLog('[core] 清理同用户遗留内核 PID: ' + sameUser.map((p) => p.pid).join(' '))
+    for (const p of sameUser) { try { process.kill(p.pid, 'SIGTERM') } catch { /* 已退出 */ } }
+    if (!(await waitPidsGone(sameUser.map((p) => p.pid), 900))) {
+      for (const p of sameUser) { try { process.kill(p.pid, 'SIGKILL') } catch { /* 已退出 */ } }
+      await waitPidsGone(sameUser.map((p) => p.pid), 1000)
+    }
+  }
+  const rootLeft = (await findStaleCoreProcesses()).filter((p) => p.uid === 0)
+  if (!rootLeft.length) return []
+  const rootPids = rootLeft.map((p) => p.pid)
+  if (deferRoot) return rootPids
+  const pids = rootPids.join(' ')
+  pushLog('[core] 检测到管理员权限遗留内核 PID ' + pids + '，请求管理员权限清理')
+  try {
+    // launchctl 作业可能托管旧版提权内核；一并撤掉以防再次拉起
+    const cmd = 'launchctl remove ' + ELEVATED_LABEL + ' >/dev/null 2>&1 || true; kill -TERM ' + pids + ' >/dev/null 2>&1 || true; sleep 0.3; kill -KILL ' + pids + ' >/dev/null 2>&1 || true'
+    await osaRun('do shell script ' + JSON.stringify(cmd) + ' with administrator privileges')
+    await waitPidsGone(rootLeft.map((p) => p.pid), 1800)
+  } catch (e: any) {
+    const msg = '检测到旧版内核仍在后台运行（PID ' + pids + '），清理失败：' + String((e && e.message) || e)
+    coreState.lastError = msg
+    throw new Error(msg)
+  }
+  if ((await findStaleCoreProcesses()).length) {
+    const msg = '旧版内核未能完全退出（PID ' + pids + '），仍占用端口，请重启电脑后再试'
+    coreState.lastError = msg
+    throw new Error(msg)
+  }
+  return []
+}
+
+/**
+ * 启动前端口自检：若控制/代理端口被本应用遗留内核占用，先尝试清理；被其他程序占用时给出明确错误，
+ * 避免新内核绑定失败却因为旧服务仍在响应而被误判为启动成功。
+ */
+async function preflightCorePorts(opts?: { deferRootKill?: boolean }): Promise<number[]> {
+  const ports = Array.from(new Set([getControllerPort(), mixedPortValue]))
+  const busyOf = async (): Promise<number[]> => {
+    const busy: number[] = []
+    for (const p of ports) if (await portListening(p)) busy.push(p)
+    return busy
+  }
+  let busy = await busyOf()
+  if (!busy.length) return []
+  // 先给本应用上一代提权包装器一个免授权退出的机会（写 stop 文件并短暂等待），
+  // 避免应用异常退出后重启时把它当“外部遗留 root 内核”再弹一次管理员密码框。
+  try { fs.writeFileSync(stopFlagPath(), String(Date.now())) } catch { /* 忽略 */ }
+  await new Promise((r) => setTimeout(r, 700))
+  busy = await busyOf()
+  if (!busy.length) return []
+  const stale = await findStaleCoreProcesses()
+  let deferredRoot: number[] = []
+  if (stale.length) {
+    deferredRoot = await reclaimStaleCores(stale, !!opts?.deferRootKill)
+    busy = await busyOf()
+  }
+  if (busy.length && !(opts?.deferRootKill && deferredRoot.length)) {
+    const detail = busy.map((p) => (p === getControllerPort() ? '控制端口 ' + p : '代理端口 ' + p)).join('、')
+    const msg = '端口被占用：' + detail + ' 已被其他程序占用。请关闭占用端口的程序，或在「设置」中更换端口后重试'
+    coreState.lastError = msg
+    throw new Error(msg)
+  }
+  return deferredRoot
 }
 
 export async function startCore(): Promise<void> {
@@ -170,7 +329,10 @@ export async function startCore(): Promise<void> {
     coreState.lastError = '配置校验失败：' + cfgErr
     throw new Error(coreState.lastError)
   }
+  await preflightCorePorts()
+  if (restartTimer) { clearTimeout(restartTimer); restartTimer = null }
   intentionalStop = false
+  let started = false
   const proc = spawn(bin, ['-d', coreHome(), '-f', configPath()], { stdio: ['ignore', 'pipe', 'pipe'] })
   child = proc
   coreState.pid = proc.pid ?? 0
@@ -186,24 +348,33 @@ export async function startCore(): Promise<void> {
     coreState.lastExit = code === null ? null : code
     child = null
     if (!intentionalStop && code !== 0) {
-      // 不变量 I3：内核崩溃后系统代理必须恢复（先关掉指向死端口的代理，重启成功后自动恢复）
-      try { coreCrashHook && coreCrashHook() } catch { /* 崩溃钩子失败不影响自动重连 */ }
-      try { notify('梦火箭内核异常退出', '退出码 ' + code + '，2 秒后自动重连', true) } catch { /* 通知失败不影响重连 */ }
-      setTimeout(() => { startCore().catch((e) => { coreState.lastError = String(e) }) }, 2000)
+      // 只有成功就绪过的内核崩溃才自动重连；启动阶段就失败（缺端口/配置坏）由调用方报错，不能 2 秒循环重启
+      if (started) {
+        // 不变量 I3：内核崩溃后系统代理必须恢复（先关掉指向死端口的代理，重启成功后自动恢复）
+        try { coreCrashHook && coreCrashHook() } catch { /* 崩溃钩子失败不影响自动重连 */ }
+        try { notify('梦火箭内核异常退出', '退出码 ' + code + '，2 秒后自动重连', true) } catch { /* 通知失败不影响重连 */ }
+        if (restartTimer) clearTimeout(restartTimer)
+        restartTimer = setTimeout(() => { restartTimer = null; startCore().catch((e) => { coreState.lastError = String(e) }) }, 2000)
+      }
     }
   })
-  const ok = await waitReady(30000)
-  if (!ok) {
-    coreState.lastError = '内核启动超时: ' + coreState.logs.slice(-3).join(' | ')
+  const ok = await waitReady(30000, () => child === proc && proc.exitCode === null)
+  const exited = child !== proc || proc.exitCode !== null
+  if (!ok || exited) {
+    const tail = coreState.logs.slice(-4).join(' | ')
+    coreState.lastError = exited
+      ? '内核启动失败：' + (tail || '进程已退出')
+      : '内核启动超时: ' + (tail || '无日志')
     // 启动失败必须释放半死进程，否则后续重试会被 child 非空直接挡回
-    if (child === proc) {
+    if (!exited && child === proc) {
       try { proc.kill('SIGKILL') } catch { /* 已退出 */ }
-      child = null
     }
+    if (child === proc) child = null
     coreState.running = false
     coreState.pid = 0
     throw new Error(coreState.lastError)
   }
+  started = true
   coreState.running = true
   coreState.startedAt = Date.now()
   coreState.lastError = ''
@@ -212,6 +383,7 @@ export async function startCore(): Promise<void> {
 
 export async function stopCore(): Promise<void> {
   intentionalStop = true
+  if (restartTimer) { clearTimeout(restartTimer); restartTimer = null }
   const proc = child
   child = null
   coreState.running = false
@@ -280,53 +452,113 @@ function shQuote(s: string): string {
 export const ELEVATED_LABEL = 'com.xiaohuojian.core'
 
 /**
+ * 提权内核的 shell 包装脚本（纯函数导出便于单测）：以 root 运行 mihomo 的同时盯住两个退出条件：
+ *  1) 主程序 PID 消失（正常退出、崩溃、被强杀都算）—— 立刻 TERM/ KILL 内核，退出不留后台残留；
+ *  2) 普通用户写入 core.stop 停止信号文件 —— 免管理员授权即可停止/重启 TUN 内核。
+ * 这样退出/切 TUN/失败回滚都不需要再弹管理员授权框，也不会留下 root mihomo 占着 TUN 与端口。
+ */
+export function elevatedWrapperScript(): string {
+  return 'BIN="$1"; H="$2"; CFG="$3"; APP="$4"; STOP="$5"; rm -f "$STOP"; "$BIN" -d "$H" -f "$CFG" & MPID=$!; while kill -0 "$MPID" 2>/dev/null && kill -0 "$APP" 2>/dev/null && [ ! -e "$STOP" ]; do sleep 0.3; done; kill -TERM "$MPID" 2>/dev/null; i=0; while kill -0 "$MPID" 2>/dev/null && [ "$i" -lt 15 ]; do sleep 0.2; i=$((i+1)); done; kill -KILL "$MPID" 2>/dev/null; wait "$MPID" 2>/dev/null; rm -f "$STOP"; exit 0'
+}
+
+/** 构造一次管理员授权内完成的启动命令：先清理旧 job/遗留 root 内核（如有），再提交带自清理包装器的 launchd 作业 */
+export function buildElevatedLaunchCommand(opts: { bin: string; home: string; config: string; appPid: number; stopFile: string; killPids?: number[]; label?: string }): string {
+  const label = opts.label || ELEVATED_LABEL
+  const pids = (opts.killPids || []).filter((n) => Number.isInteger(n) && n > 0)
+  let prefix = ''
+  if (pids.length) {
+    const list = pids.join(' ')
+    prefix = 'kill -TERM ' + list + ' >/dev/null 2>&1 || true; sleep 0.4; kill -KILL ' + list + ' >/dev/null 2>&1 || true; sleep 0.3; '
+  }
+  const inner = '/bin/sh -c ' + shQuote(elevatedWrapperScript()) + ' xhj ' + [opts.bin, opts.home, opts.config, String(opts.appPid), opts.stopFile].map(shQuote).join(' ')
+  return prefix + 'launchctl remove ' + label + ' >/dev/null 2>&1 || true; launchctl submit -l ' + label + ' -- ' + inner
+}
+
 /** 以管理员权限启动内核（TUN 模式需要 root 才能创建 utun 设备与路由）
  *
- * 为什么要用 launchctl submit 而不是 nohup &：
- * `do shell script` 会在命令结束时终止它启动的所有子进程 —— nohup 也拦不住（终端不是 TTY，
- * nohup 只能打印「can't detach from console」）。结果是内核起来就被连带杀掉，表现为
- * 「TUN 启动失败」且每次重试都再弹一次密码框。
- * 交给 launchd 托管后，进程由系统管理，生命周期与这个 shell 完全解耦。
+ * 为什么用 launchctl submit + 自清理包装器：
+ * 1) `do shell script` 会在命令结束时终止它启动的所有子进程，nohup 也拦不住；
+ * 2) 直接把 mihomo 交给 launchd 后，退出/停止只能再弹一次管理员密码框（还经常关不干净）。
+ * 包装器在主程序退出或收到 core.stop 信号时自动收掉 mihomo，退出与切 TUN 不再需要重复授权。
  */
-export async function startCoreElevated(): Promise<void> {
+export async function startCoreElevated(opts?: { skipGuard?: boolean }): Promise<void> {
   if (child) return
+  if (coreState.running && !child) return
   const bin = coreBin()
   if (!fs.existsSync(bin)) throw new Error('内核二进制不存在: ' + bin)
   if (!fs.existsSync(configPath())) throw new Error('配置不存在: ' + configPath())
-  intentionalStop = false
-  // 先清掉可能残留的同名作业，避免重复启动
-  try { execFileSync('/bin/launchctl', ['remove', ELEVATED_LABEL], { stdio: 'ignore' }) } catch { /* 没有残留作业 */ }
-  const cmd = 'launchctl submit -l ' + ELEVATED_LABEL + ' -- ' + shQuote(bin) + ' -d ' + shQuote(coreHome()) + ' -f ' + shQuote(configPath())
-  await osaRun('do shell script ' + JSON.stringify(cmd) + ' with administrator privileges')
-  // PID 从 ps 读（任何用户都能看，不需要再提权一次）
-  coreState.pid = await findCorePid(bin)
-  const ok = await waitReady(30000)
-  if (!ok) {
-    coreState.lastError = 'TUN 内核启动超时（可能缺少管理员授权）'
-    // 起不来就把作业撤掉，别留一个反复重启的僵尸
-    try { await osaRun('do shell script "launchctl remove ' + ELEVATED_LABEL + '" with administrator privileges') } catch { /* ignore */ }
+  const cfgErr = validateConfig()
+  if (cfgErr) {
+    coreState.lastError = '配置校验失败：' + cfgErr
     throw new Error(coreState.lastError)
   }
+  // 遗留 root 内核不在这里单独弹框清理，合并进下面同一个管理员授权命令里执行
+  const deferredRoot = await preflightCorePorts({ deferRootKill: true })
+  // 安全红线：系统网络已被其他 VPN/TUN 接管时，绝不再叠加一层 TUN
+  if (!opts?.skipGuard) {
+    try {
+      await assertTunSafe()
+    } catch (e: any) {
+      coreState.lastError = String((e && e.message) || e)
+      throw e
+    }
+  }
+  intentionalStop = false
+  coreState.pid = 0
+  try { fs.rmSync(stopFlagPath(), { force: true }) } catch { /* 忽略 */ }
+  const cmd = buildElevatedLaunchCommand({
+    bin,
+    home: coreHome(),
+    config: configPath(),
+    appPid: process.pid,
+    stopFile: stopFlagPath(),
+    killPids: deferredRoot
+  })
+  await osaRun('do shell script ' + JSON.stringify(cmd) + ' with administrator privileges')
+  // PID 从 ps 轮询读取（任何用户都能看，不需要再提权一次）；只认真正带 -d/-f 参数的 mihomo，不能误认包装器 shell
+  const t0 = Date.now()
+  while (Date.now() - t0 < 8000) {
+    coreState.pid = findCorePid(bin, coreHome())
+    if (coreState.pid > 0) break
+    await new Promise((r) => setTimeout(r, 150))
+  }
+  const alive = (): boolean => coreState.pid > 0 && isPidAlive(coreState.pid)
+  const ok = await waitReady(30000, alive)
+  if (!ok) {
+    const gone = coreState.pid > 0 && !isPidAlive(coreState.pid)
+    coreState.lastError = gone ? 'TUN 内核启动失败（内核进程已退出，请检查配置或端口占用）' : 'TUN 内核启动超时（可能 TUN 配置未生效或未获得管理员授权）'
+    // 免授权收尾：写 stop 文件让包装器自己清理；不再为失败清理额外弹一次密码框
+    await stopCoreElevated({ allowPrompt: false, waitMs: 1500 })
+    throw new Error(coreState.lastError)
+  }
+  elevatedStarted = true
   coreState.running = true
   coreState.startedAt = Date.now()
   coreState.lastError = ''
   try { const v = await apiGet('/version', 1500); coreState.version = (v && v.version) || '' } catch { /* 版本号读不到不影响运行 */ }
 }
 
-/** 从进程表里找内核 PID（不需要提权） */
-function findCorePid(bin: string): number {
+/** 从进程表里找内核 PID（不需要提权）；必须匹配真正的 mihomo 进程，排除 -t 校验与包装器 shell */
+function findCorePid(bin: string, home?: string): number {
   try {
     const out = execFileSync('/bin/ps', ['-Ao', 'pid=,command='], { encoding: 'utf-8' })
-    const hit = out.split('\n').map(l => l.trim()).find(l => l.includes(bin))
-    if (!hit) return 0
-    return Number(hit.split(/\s+/)[0]) || 0
+    for (const raw of out.split('\n')) {
+      const m = raw.trim().match(/^(\d+)\s+(.+)$/)
+      if (!m) continue
+      const pid = Number(m[1])
+      const cmd = m[2]
+      if (!cmd.startsWith(bin + ' ')) continue
+      if (/\s-t(\s|$)/.test(cmd)) continue
+      if (!cmd.includes(' -d ')) continue
+      if (home && !cmd.includes(' -d ' + home + ' ')) continue
+      if (!cmd.includes(' -f ')) continue
+      if (pid > 0) return pid
+    }
+    return 0
   } catch { return 0 }
 }
 
-/**
-/** 热改 TUN 开关（mihomo PATCH /configs）。
- * 已经在以 root 运行的核心里切换时用它 —— 不用重启、不用重新授权、不断网。
- */
+/** 热改 TUN 开关（mihomo PATCH /configs）。已经在以 root 运行的核心里切换时用它 —— 不用重启、不用重新授权、不断网。 */
 export async function setTunLive(enable: boolean, stack?: string): Promise<boolean> {
   const body: Record<string, unknown> = { tun: { enable, ...(stack ? { stack } : {}) } }
   try {
@@ -335,25 +567,35 @@ export async function setTunLive(enable: boolean, stack?: string): Promise<boole
   } catch { return false }
 }
 
-export async function stopCoreElevated(): Promise<void> {
-  // 只有提权启动的内核才需要处理。普通内核由 stopCore() 处理，
-  // 否则每次普通重启（例如更新订阅）都会弹管理员授权框——实测痛点。
-  if (!isElevatedRunning()) return
+/** 停止提权内核：优先写 core.stop 信号让 root 包装器免授权收尾；只有包装器失联且允许时才回退到管理员 kill。
+ * 退出流程（before-quit）应传 allowPrompt:false —— 主程序退出后包装器也会凭 APP PID 消失自动清理。 */
+export async function stopCoreElevated(opts?: { allowPrompt?: boolean; waitMs?: number }): Promise<void> {
+  // 普通内核模式（未提权）且没有提权启动记录时直接返回：不能清 child/状态，否则随后 stopCore() 会丢掉子进程句柄造成残留
+  if (!isElevatedRunning() && !elevatedStarted) return
+  const pid = coreState.pid > 0 ? coreState.pid : findCorePid(coreBin(), coreHome())
   intentionalStop = true
-  // 先尝试不加密码地撤掉 launchd 作业（同一用户建立的作业可以直接撤）
-  try { execFileSync('/bin/launchctl', ['remove', ELEVATED_LABEL], { stdio: 'ignore' }) } catch { /* 撤不掉就退到提权 kill */ }
-  const pid = coreState.pid
-  if (pid > 0 && isPidAlive(pid)) {
-    try { await osaRun('do shell script "kill -TERM ' + pid + '" with administrator privileges') } catch { /* 可能已退出 */ }
+  try { fs.mkdirSync(coreHome(), { recursive: true }); fs.writeFileSync(stopFlagPath(), String(Date.now())) } catch { /* 忽略 */ }
+  let gone = pid > 0 ? await waitPidsGone([pid], opts?.waitMs ?? 4000) : true
+  if (gone) {
+    // 包装器已自行退出，顺手撤掉 launchd 作业标签（同用户调用失败也没关系，launchd 会在作业退出后清理）
+    try { execFileSync('/bin/launchctl', ['remove', ELEVATED_LABEL], { stdio: 'ignore' }) } catch { /* 忽略 */ }
+  } else if (opts?.allowPrompt !== false) {
+    // 最后兜底：包装器异常时请求一次管理员授权 kill，避免留下 TUN 后台残留
+    try {
+      await osaRun('do shell script "kill -TERM ' + pid + '; sleep 0.5; kill -KILL ' + pid + ' >/dev/null 2>&1 || true" with administrator privileges')
+      gone = await waitPidsGone([pid], 1500)
+    } catch { /* 用户拒绝授权，由调用方决定是否提示 */ }
   }
+  if (gone) { try { fs.rmSync(stopFlagPath(), { force: true }) } catch { /* 忽略 */ } }
+  elevatedStarted = false
   coreState.running = false
   coreState.pid = 0
   child = null
 }
 
-/** 进程是否还活着 */
+/** 进程是否还活着（其他用户的进程 kill(pid,0) 会返回 EPERM，同样说明进程存在） */
 function isPidAlive(pid: number): boolean {
-  try { process.kill(pid, 0); return true } catch { return false }
+  try { process.kill(pid, 0); return true } catch (e: any) { return e && e.code === 'EPERM' }
 }
 
 export function isElevatedRunning(): boolean {

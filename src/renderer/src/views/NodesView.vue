@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
-import { S, nodeList, currentNode, delayClass, delayText, testOne, testAll, selectNode, loadProxies, loadSubs, toast, back, sortNodes, setSortMode } from '../state'
+import { ref, computed, onMounted, watch } from 'vue'
+import { S, nodeList, currentNode, delayClass, delayText, delayRank, testOne, testAll, selectNode, loadProxies, loadSubs, toast, back, sortNodes, setSortMode, runGroupTest, groupAvailable, groupDelayClass } from '../state'
 import Icon from '../components/Icon.vue'
 import ConfirmSheet from '../components/ConfirmSheet.vue'
 import IosSelect from '../components/IosSelect.vue'
@@ -8,13 +8,29 @@ import qrcode from 'qrcode-generator'
 
 const q = ref('')
 
-// 组内成员里，有 all 的是策略组（如 AUTO、低延迟优选），其余是具体节点
-const groupMembers = computed<any[]>(() => {
+// 策略组列表：简单模式下 PROXY 本身就是自动测速组；复杂模式下包含 PROXY 内嵌的策略组
+function isTestableGroup(g: any): boolean {
+  return !!g && (g.type === 'URLTest' || g.type === 'Fallback' || g.type === 'LoadBalance')
+}
+const policyGroups = computed<any[]>(() => {
   const g = S.proxies?.proxies?.['PROXY']
   if (!g) return []
   const all = S.proxies?.proxies || {}
-  return (g.all || []).filter((n: string) => all[n]?.all).map((n: string) => all[n])
+  const out: any[] = []
+  if (isTestableGroup(g)) out.push({ ...g, __self: true })
+  for (const n of g.all || []) {
+    const x = all[n]
+    if (x?.all && !out.some((y) => y.name === x.name)) out.push(x)
+  }
+  return out
 })
+
+async function onGroupTest(g: any) {
+  const r = await runGroupTest(g.name)
+  if (!r.ok) { toast('分组测速失败：' + (r.error || ''), true); return }
+  if (!r.available) { toast('分组测速完成：没有可用节点', true); return }
+  toast('分组测速完成：' + r.available + '/' + r.total + ' 可用' + (r.best ? '，最快 ' + r.best + '（' + r.bestDelay + ' ms）' : ''))
+}
 
 const plainNodes = computed<any[]>(() => nodeList().filter((n: any) => !n.all))
 
@@ -280,11 +296,16 @@ async function confirmDeleteNode() {
   } catch (e: any) { toast('删除失败：' + (e.message || e), true) }
 }
 
+// 快速筛选：大订阅动辄几百个节点，配合排序与搜索先把不可用/慢节点筛掉
+const delayFilter = ref<'all' | 'alive' | 'fast' | 'timeout'>('all')
 const filtered = computed(() => {
   const kw = q.value.trim().toLowerCase()
   let list = plainNodes.value.filter((n: any) => !foldedNames.value.has(n.name))
   if (kw) list = list.filter((n: any) => (n.name || '').toLowerCase().includes(kw))
   if (providerNodes.value) list = list.filter((n: any) => providerNodes.value!.has(n.name))
+  if (delayFilter.value === 'alive') list = list.filter((n: any) => delayRank(n.name) < Number.MAX_SAFE_INTEGER)
+  else if (delayFilter.value === 'fast') list = list.filter((n: any) => delayRank(n.name) <= 200)
+  else if (delayFilter.value === 'timeout') list = list.filter((n: any) => S.delays[n.name] === 'timeout')
   return sortNodes(list)
 })
 
@@ -317,6 +338,8 @@ const NODE_PAGE = 50
 const shown = ref(NODE_PAGE)
 const visible = computed(() => filtered.value.slice(0, shown.value))
 function loadMore() { shown.value = Math.min(shown.value + NODE_PAGE, filtered.value.length) }
+// provider 声明之后再建立 watch，避免 const 暂时性死区导致节点页白屏
+watch([q, provider, delayFilter], () => { shown.value = NODE_PAGE })
 
 onMounted(async () => {
   try { subNodesMap.value = await window.api.subNodes() } catch { /* 订阅节点缓存按需加载 */ }
@@ -338,11 +361,20 @@ onMounted(async () => {
   <div class="section">
     <div class="group">
       <div class="row no-icon">
-        <div class="row-main"><div class="row-title">排序</div></div>
+        <div class="row-main"><div class="row-title">排序</div><div class="row-sub">测速完成后自动按延迟从低到高排序并记住</div></div>
         <div class="segmented" style="width:200px">
           <button :class="{ active: S.sortMode === 'default' }" @click="setSortMode('default')" aria-label="默认">默认</button>
           <button :class="{ active: S.sortMode === 'delay' }" @click="setSortMode('delay')" aria-label="按延迟">延迟</button>
           <button :class="{ active: S.sortMode === 'name' }" @click="setSortMode('name')" aria-label="按名称">名称</button>
+        </div>
+      </div>
+      <div class="row no-icon">
+        <div class="row-main"><div class="row-title">筛选</div><div class="row-sub">当前显示 {{ filtered.length }} / {{ plainNodes.length }} 个</div></div>
+        <div class="segmented" style="width:250px">
+          <button :class="{ active: delayFilter === 'all' }" @click="delayFilter = 'all'" aria-label="全部节点">全部</button>
+          <button :class="{ active: delayFilter === 'alive' }" @click="delayFilter = 'alive'" aria-label="仅可用节点">可用</button>
+          <button :class="{ active: delayFilter === 'fast' }" @click="delayFilter = 'fast'" aria-label="仅低延迟节点">快</button>
+          <button :class="{ active: delayFilter === 'timeout' }" @click="delayFilter = 'timeout'" aria-label="仅超时节点">超时</button>
         </div>
       </div>
     </div>
@@ -360,23 +392,25 @@ onMounted(async () => {
     </div>
   </div>
 
-  <!-- 策略组：当前使用的组 -->
-  <div class="section" v-if="groupMembers.length">
+  <!-- 策略组：可切换出站，也可直接对分组测速 -->
+  <div class="section" v-if="policyGroups.length">
     <div class="section-header">策略组（点击切换出站）</div>
     <div class="group">
-      <div role="button" tabindex="0" v-kb v-for="g in groupMembers" :key="g.name" class="node-row" :class="{ current: g.name === currentNode() }" @click="selectNode(g.name)" aria-label="node-row">
+      <div role="button" tabindex="0" v-kb v-for="g in policyGroups" :key="g.name" class="node-row" :class="{ current: g.__self || g.name === currentNode() }" @click="g.__self ? undefined : selectNode(g.name)" aria-label="node-row">
         <div class="node-main">
           <div class="node-name">{{ g.name }}</div>
           <div class="node-meta">{{ g.type }} · {{ g.all?.length || 0 }} 个节点 · 当前 {{ g.now }}</div>
         </div>
-        <span class="pill" :class="g.type === 'URLTest' ? 'fast' : 'none'">{{ g.type === 'URLTest' ? '自动' : '手动' }}</span>
+        <span v-if="groupAvailable(g.name) >= 0" class="pill" :class="groupDelayClass(g.name)" title="最近一次分组测速可用节点数">{{ groupAvailable(g.name) }} 可用</span>
+        <span v-else class="pill" :class="g.type === 'URLTest' ? 'fast' : 'none'">{{ g.type === 'URLTest' ? '自动' : '手动' }}</span>
+        <button v-if="isTestableGroup(g)" class="btn btn-sm" :disabled="!!S.testingGroup" @click.stop="onGroupTest(g)" :aria-label="'测速分组 ' + g.name" title="测速：测试该策略组全部成员延迟">{{ S.testingGroup === g.name ? '…' : '测速' }}</button>
       </div>
     </div>
   </div>
 
   <div class="section">
     <div class="segmented">
-      <button class="active" aria-label="节点列表">节点 ({{ plainNodes.length }})</button>
+      <button class="active" aria-label="节点列表">节点 ({{ filtered.length }}/{{ plainNodes.length }})</button>
       <button @click="testAll" aria-label="全部测速">{{ S.testingAll ? '测速中…' : '全部测速' }}</button>
       <button :class="{ active: editMode }" @click="toggleEdit" aria-label="编辑节点">{{ editMode ? '完成' : '编辑' }}</button>
     </div>

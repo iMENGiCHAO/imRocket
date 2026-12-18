@@ -4,14 +4,14 @@ import { execFile, execFileSync, spawn } from 'node:child_process'
 import yaml from 'js-yaml'
 import fs from 'node:fs'
 import { writeWithBackup } from './atomic-file'
-import {startCore, stopCore, startCoreElevated, stopCoreElevated, apiGet, apiRequest, coreState, coreBin, configPath, validateConfigText, reloadConfig, ensureGeoData, setCoreExitHook, setCoreCrashHook, setTunLive, isElevatedRunning, setControllerPort } from './core'
+import {startCore, stopCore, startCoreElevated, stopCoreElevated, apiGet, apiRequest, coreState, coreBin, configPath, validateConfigText, reloadConfig, ensureGeoData, setCoreExitHook, setCoreCrashHook, setTunLive, isElevatedRunning, setControllerPort, setMixedPort } from './core'
 import { loadSettings, saveSettings, DEFAULTS } from './store'
-import { loadSubs, saveSubContent, rebuildAll, fetchUrl, parseSubscriptionText, proxyMeta, checkSubContent, toNodeUri, applySubFilter } from './subscription'
+import { loadSubs, saveSubContent, rebuildAll, fetchUrl, parseSubscriptionText, proxyMeta, checkSubContent, toNodeUri, applySubFilter, detectImportInput } from './subscription'
 import { applyProxyAll, restoreServices, snapshotServices, saveSnapshot, detectForeignProxy, assertProxySafe } from './sysproxy'
 import { startHealthGuard, stopHealthGuard } from './health-guard'
 import { formatRuleFile, parseRuleFile } from './rules-io'
 import { getActivityStore } from './activity'
-import { fetchUpdateInfo, isNewer, downloadUpdate } from './updater'
+import { fetchUpdateInfo, isNewer, downloadUpdate, DEFAULT_UPDATE_FEED } from './updater'
 import { installAppFromDmg, shellQuote } from './installer'
 import { fetchLatestCoreRelease, downloadCoreAsset, installCoreBinary, rollbackCoreBinary, detectPlatform } from './core-updater'
 import { apiRequestRaw } from './core'
@@ -28,6 +28,7 @@ import { parseModuleRewrites } from './rewrite'
 import { splitRulesForMihomo, resolveMitmRules } from './ruletypes'
 import { startMitm, stopMitm, mitmState, ensureCA, clearRecords, setHostnames, setRewriteConfig, setMitmRules, getMitmRules } from './mitm'
 import { notify } from './notify'
+import { assertTunSafe, readTunOccupancy, tunOccupancyMessage, probeExitIp } from './tun-guard'
 import { detectProxy } from './detect'
 import os from 'node:os'
 import { evaluateRules } from './rule-test'
@@ -209,7 +210,10 @@ async function applyNetScene(scene: NetScene | null): Promise<void> {
   const plan = sceneApplyPlan(scene)
   try { await apiRequest('PATCH', '/configs', { mode: plan.mode }) } catch { /* 内核没启动：下次启动会读 config.yaml 里已解析的 mode */ }
   if (plan.select) {
-    try { await apiRequest('PUT', '/proxies/' + encodeURIComponent(plan.select.group), { name: plan.select.name }) } catch { /* 节点/分组不存在时保持原选择 */ }
+    try {
+      await apiRequest('PUT', '/proxies/' + encodeURIComponent(plan.select.group), { name: plan.select.name })
+      void syncProxiesAfterSwitch(true, 'scene', plan.select.group, plan.select.name)
+    } catch { /* 节点/分组不存在时保持原选择 */ }
   }
   refreshTrayMenu(() => win)
   if (win && !win.isDestroyed()) {
@@ -242,6 +246,7 @@ function writeConfig(): number {
   // mode='scene' 时按当前网络命中场景解析成 rule/global/direct（mihomo 只认这三种）
   const settings = withSceneMode(loadSettings(), netCtx)
   setControllerPort(Number(settings.controllerPort) || 9090)
+  setMixedPort(Number(settings.mixedPort) || 7897)
   const subs = loadSubs()
   const { config, proxyCount } = rebuildAll(subs, settings)
   fs.mkdirSync(path.dirname(configPath()), { recursive: true })
@@ -380,13 +385,11 @@ async function applyConfigHot(): Promise<number> {
   let old = ''
   try { old = fs.readFileSync(p, 'utf-8') } catch { /* 首次无旧配置 */ }
   const count = writeConfig()
-  const settings = loadSettings()
-  // 内核没跑：只能启动（不提权，除非 TUN 开着）
+  // 内核没跑：只能启动（TUN 开启前先过安全护栏，被外部接管则回退普通模式）
   if (!coreState.running) {
-    if (settings.tun?.enable) await startCoreElevated()
-    else await startCore()
+    await startCoreBySettings()
     setDnsLogConfig(!!loadSettings().dnsLog, loadSettings().dns?.nameserver || [])
-  startStreams()
+    startStreams()
     refreshTrayMenu(() => win)
     return count
   }
@@ -432,16 +435,38 @@ async function syncTrayState(): Promise<void> {
   }
 }
 
+/** 节点/策略组切换后：刷新托盘快照与菜单，必要时通知渲染层重新拉取代理列表（打通状态栏与主窗口） */
+async function syncProxiesAfterSwitch(broadcast: boolean, reason = '', group = '', name = ''): Promise<void> {
+  try { await syncTrayState() } catch { /* 托盘同步失败不影响本次切换结果 */ }
+  refreshTrayMenu(() => win)
+  if (broadcast && win && !win.isDestroyed()) {
+    win.webContents.send('evt:proxies-changed', { reason, group, name })
+  }
+}
+
 async function rebuildAndRestart(): Promise<number> {
   const count = writeConfig()
   applyEffectiveMitmHostnames()
   const settings = loadSettings()
   if (settings.tun?.enable) {
-    await stopCoreElevated()
+    const wasElevated = isElevatedRunning()
+    // TUN 与系统代理互斥：TUN 接管系统全部流量，旧系统代理必须先还原，避免双接管冲突报错
+    if (settings.sysProxyOn) {
+      try { await restoreServices() } catch (e: any) {
+        const msg = '无法还原原有系统代理，已取消应用配置：' + String((e && e.message) || e)
+        coreState.lastError = msg
+        throw new Error(msg)
+      }
+      settings.sysProxyOn = false
+      saveSettings(settings)
+      if (win && !win.isDestroyed()) win.webContents.send('evt:sysproxy', false)
+    }
+    await stopCoreElevated({ allowPrompt: false, waitMs: 2500 })
     await stopCore()
-    await startCoreElevated()
+    // 内部重启既有 TUN（例如切换栈）：这是自己的 TUN，不再当作外部接管拦截
+    await startCoreElevated({ skipGuard: wasElevated })
   } else {
-    await stopCoreElevated()
+    await stopCoreElevated({ allowPrompt: false, waitMs: 2500 })
     await stopCore()
     await startCore()
   }
@@ -534,11 +559,48 @@ function assertCoreReady(): void {
     throw new Error('内核尚未就绪，已拒绝修改系统代理（否则浏览器会断网）')
   }
 }
-async function startKernel(): Promise<void> {
+/** 按设置启动内核：开启 TUN 前先过安全护栏；系统网络已被其他代理接管时拒绝 TUN 并回退普通模式，绝不叠加 TUN */
+async function startCoreBySettings(): Promise<void> {
   const s = loadSettings()
-  if (s.tun?.enable) await startCoreElevated()
-  else await startCore()
-  setDnsLogConfig(!!s.dnsLog, s.dns?.nameserver || [])
+  if (s.tun?.enable) {
+    // 老版本可能留下 tun.enable 与 sysProxyOn 同时为 true：启动 TUN 前先还原系统代理
+    if (s.sysProxyOn) {
+      try { await restoreServices() } catch (e: any) {
+        // 还原失败时不丢失 sysProxyOn 跟踪，也不叠加 TUN；回退普通模式，系统代理仍指向本机混合端口
+        const msg = '无法还原原有系统代理，已取消开启 TUN：' + String((e && e.message) || e)
+        s.tun = { ...s.tun, enable: false }
+        saveSettings(s)
+        coreState.lastError = msg
+        try { writeConfig() } catch { /* 回退普通模式优先 */ }
+        try { notify('已拒绝开启 TUN', msg, true) } catch { /* 通知失败不影响回退 */ }
+        await startCore()
+        return
+      }
+      s.sysProxyOn = false
+      saveSettings(s)
+      if (win && !win.isDestroyed()) win.webContents.send('evt:sysproxy', false)
+    }
+    try {
+      await assertTunSafe()
+    } catch (e: any) {
+      const msg = String((e && e.message) || e)
+      s.tun = { ...s.tun, enable: false }
+      saveSettings(s)
+      coreState.lastError = msg
+      try { writeConfig() } catch { /* 回退普通模式优先 */ }
+      try { notify('已拒绝开启 TUN', msg, true) } catch { /* 通知失败不影响回退 */ }
+      await startCore()
+      return
+    }
+    await startCoreElevated()
+  } else {
+    await startCore()
+  }
+}
+
+async function startKernel(): Promise<void> {
+  await startCoreBySettings()
+  setDnsLogConfig(!!loadSettings().dnsLog, loadSettings().dns?.nameserver || [])
   startStreams()
   // 网络自愈看门狗：内核崩了自动拉起、节点挂了自动切最快活节点、全挂了还原代理保命
   startAppHealthGuard()
@@ -550,6 +612,16 @@ async function startKernel(): Promise<void> {
 async function stopKernel(): Promise<void> {
   // 用户主动断开时必须停掉看门狗，否则 30 秒后它会把内核重新拉起来
   stopHealthGuard()
+  // 断开时系统代理必须先还原，否则代理仍指向死端口导致整机断网
+  try {
+    if (loadSettings().sysProxyOn) {
+      await restoreServices()
+      const s = loadSettings(); s.sysProxyOn = false; saveSettings(s)
+      if (win && !win.isDestroyed()) win.webContents.send('evt:sysproxy', false)
+    }
+  } catch { /* 还原失败也要把内核停掉 */ }
+  // TUN 模式主程序以 root 运行内核：必须先走 stopCoreElevated（写 core.stop 免授权收尾），再 stopCore
+  try { await stopCoreElevated({ allowPrompt: false, waitMs: 2500 }) } catch { /* ignore */ }
   await stopCore()
   try { stopMitm() } catch { /* ignore */ }
   stopStreams()
@@ -563,12 +635,19 @@ async function setCoreRunning(on: boolean): Promise<boolean> {
   try {
     if (on) {
       if (!coreState.running) {
-        if (s.tun?.enable) await startCoreElevated()
-        else await startCore()
+        await startCoreBySettings()
         setDnsLogConfig(!!s.dnsLog, s.dns?.nameserver || [])
         startStreams()
       }
-      if (!s.sysProxyOn) {
+      // TUN 模式已接管系统全部流量，不能再同时启用系统代理（会互相抢路由/报错）
+      if (s.tun?.enable) {
+        if (s.sysProxyOn) {
+          await restoreServices()
+          s.sysProxyOn = false
+          saveSettings(s)
+          if (win && !win.isDestroyed()) win.webContents.send('evt:sysproxy', false)
+        }
+      } else if (!s.sysProxyOn) {
         // 安全护栏：内核没就绪、或用户已有别的代理在用系统代理时，都不接管
         const foreign = await detectForeignProxy(proxyPort())
         assertProxySafe({ coreRunning: coreState.running, foreign })
@@ -583,11 +662,10 @@ async function setCoreRunning(on: boolean): Promise<boolean> {
         s.sysProxyOn = false
         saveSettings(s)
       }
-      if (coreState.running) {
-        try { stopMitm() } catch { /* ignore */ }
-        await stopCore()
-        stopStreams()
-      }
+      try { stopMitm() } catch { /* ignore */ }
+      await stopCoreElevated({ allowPrompt: false, waitMs: 2500 })
+      await stopCore()
+      stopStreams()
     }
     return true
   } catch (e: any) {
@@ -601,49 +679,88 @@ async function setCoreRunning(on: boolean): Promise<boolean> {
 }
 // ---- URL Scheme / IPC 共用动作实现 ----
 
-/** 订阅入库（IPC sub:add 与 URL Scheme add/* 共用） */
-async function addSubscriptionPayload(payload: { name: string; url?: string; content?: string }): Promise<{ ok: boolean; proxyCount: number }> {
-  let content = payload.content || ''
-  if (payload.url && !content) content = await fetchUrl(payload.url, loadSettings().subUserAgent)
+interface AddSubResult { ok: boolean; proxyCount: number; kind: 'subscription' | 'content'; name: string; updated: boolean }
+interface SubUpdateFailure { id: string; name: string; error: string }
+
+function safeSubName(s: any): string {
+  const n = String((s && s.name) || '')
+  if (/^https?:\/\//i.test(n)) { try { return new URL(n).hostname || '订阅' } catch { /* 保留原值 */ } }
+  return n || '订阅'
+}
+
+/** 订阅入库（IPC sub:add 与 URL Scheme add/* 共用）：单一入口自动识别订阅 URL / 节点链接 / 配置内容 */
+async function addSubscriptionPayload(payload: { name?: string; url?: string; content?: string }): Promise<AddSubResult> {
+  const rawUrl = String(payload.url || '').trim()
+  let rawContent = String(payload.content || '').trim()
+  let sourceUrl = rawUrl
+  let fetchNeeded = false
+  if (rawUrl) {
+    // 兼容旧调用：传 url 无内容 → 下载订阅；url 与 content 相同时同样按订阅下载
+    if (!rawContent) fetchNeeded = true
+    else if (rawContent === rawUrl) { rawContent = ''; fetchNeeded = true }
+  } else if (rawContent) {
+    const det = detectImportInput(rawContent)
+    if (det.kind === 'url') {
+      sourceUrl = det.value
+      rawContent = ''
+      fetchNeeded = true
+    }
+  } else {
+    throw new Error('请粘贴订阅链接、节点链接或配置内容')
+  }
+  let content = rawContent
+  if (fetchNeeded) {
+    if (!/^https?:\/\//i.test(sourceUrl)) throw new Error('订阅链接必须以 http:// 或 https:// 开头')
+    content = await fetchUrl(sourceUrl, loadSettings().subUserAgent)
+  }
   const bad = checkSubContent(content)
   if (bad) throw new Error(bad)
   let parsed: any
   try { parsed = parseSubscriptionText(content) } catch (e: any) {
-    throw new Error('无法解析订阅内容：' + (e.message || e) + '（内容开头：' + String(content).slice(0, 80).replace(/\s+/g, ' ') + '）')
+    throw new Error('无法解析导入内容：' + (e.message || e))
   }
-  if (!parsed.proxies.length) throw new Error('订阅解析后没有可用节点')
+  if (!parsed.proxies.length) throw new Error('解析后没有可用节点，请检查链接或内容')
+  const nodeCount = parsed.proxies.length
   const subs = loadSubs()
   const st = loadSettings()
-  const existing = subs.find((s) => payload.url && s.url === payload.url)
+  const existing = sourceUrl ? subs.find((s) => String(s.url || '').trim() === sourceUrl) : undefined
+  const filteredCount = (s: any): number => { try { return applySubFilter(parsed.proxies, s.filter).length } catch { return nodeCount } }
+  let finalName = ''
   if (existing && !st.overwriteExisting) {
     // 保留原内容：只更新节点数，不覆盖订阅内容
-    existing.nodeCount = parsed.proxies.length
+    existing.nodeCount = filteredCount(existing)
+    finalName = safeSubName(existing)
   } else if (existing) {
     existing.content = content
-    existing.nodeCount = parsed.proxies.length
+    existing.nodeCount = filteredCount(existing)
     existing.updatedAt = new Date().toISOString()
+    if (payload.name && payload.name.trim()) existing.name = payload.name.trim()
+    else if (/^https?:\/\//i.test(existing.name || '')) existing.name = safeSubName(existing)
+    finalName = existing.name
   } else {
-    // 默认用订阅域名作标题（与 Shadowrocket 一致），而不是整条 URL
-    let fallbackName = payload.url || '导入订阅'
-    if (payload.url) { try { fallbackName = new URL(payload.url).hostname || fallbackName } catch { /* 非法 URL 保留原串 */ } }
+    // 订阅默认用域名作标题（与 Shadowrocket 一致），而不是整条 URL；本地节点用「本地节点」
+    let fallbackName = '本地节点'
+    if (sourceUrl) { try { fallbackName = new URL(sourceUrl).hostname || '远程订阅' } catch { fallbackName = '远程订阅' } }
+    finalName = String(payload.name || '').trim() || fallbackName
     subs.push({
       id: 'sub-' + Date.now(),
-      name: payload.name || fallbackName,
-      url: payload.url,
+      name: finalName,
+      url: sourceUrl || undefined,
       content,
-      nodeCount: parsed.proxies.length,
+      nodeCount: filteredCount({ filter: '' }),
       updatedAt: new Date().toISOString()
     })
   }
   saveSubContent(subs)
   const count = await applyConfigHot()
-  return { ok: true, proxyCount: count }
+  return { ok: true, proxyCount: count, kind: sourceUrl && fetchNeeded ? 'subscription' : 'content', name: finalName, updated: !!existing }
 }
 
-/** 更新全部远程订阅（IPC sub:updateAll 与 URL Scheme update-subs 共用） */
-async function updateAllSubscriptions(): Promise<{ ok: number; fail: number }> {
+/** 更新全部远程订阅（IPC sub:updateAll 与 URL Scheme update-subs 共用）；单条失败不吞原因 */
+async function updateAllSubscriptions(): Promise<{ ok: number; fail: number; failures: SubUpdateFailure[] }> {
   const subs = loadSubs()
-  let ok = 0, fail = 0
+  let ok = 0, fail = 0, changed = 0
+  const failures: SubUpdateFailure[] = []
   for (const s of subs) {
     if (!s.url) continue
     try {
@@ -655,11 +772,17 @@ async function updateAllSubscriptions(): Promise<{ ok: number; fail: number }> {
       s.nodeCount = (() => { try { return applySubFilter(parsed.proxies, s.filter).length } catch { return parsed.proxies.length } })()
       s.updatedAt = new Date().toISOString()
       ok++
-    } catch { fail++ }
+      changed++
+    } catch (e: any) {
+      fail++
+      failures.push({ id: s.id, name: safeSubName(s), error: String((e && e.message) || e || '未知错误') })
+    }
   }
-  saveSubContent(subs)
-  await applyConfigHot()
-  return { ok, fail }
+  if (changed > 0) {
+    saveSubContent(subs)
+    await applyConfigHot()
+  }
+  return { ok, fail, failures }
 }
 
 /** 从远程地址安装模块并启用（URL Scheme install?module={url}） */
@@ -754,8 +877,7 @@ function startAppHealthGuard(): void {
     isCoreRunning: () => coreState.running,
     restartCore: async () => {
       try {
-        if (loadSettings().tun?.enable) await startCoreElevated()
-        else await startCore()
+        await startCoreBySettings()
         setDnsLogConfig(!!loadSettings().dnsLog, loadSettings().dns?.nameserver || [])
         startStreams()
       } catch (e: any) {
@@ -1064,7 +1186,7 @@ function registerIpc(): void {
     }
     return out
   })
-  ipcMain.handle('sub:add', async (_e, payload: { name: string; url?: string; content?: string }) => addSubscriptionPayload(payload))
+  ipcMain.handle('sub:add', async (_e, payload: { name?: string; url?: string; content?: string }) => addSubscriptionPayload(payload))
   ipcMain.handle('sub:refresh', async (_e, id: string) => {
     const subs = loadSubs()
     const s = subs.find((x) => x.id === id)
@@ -1139,9 +1261,11 @@ function registerIpc(): void {
     } catch { /* ignore */ }
     return r
   })
-  ipcMain.handle('proxy:select', (_e, group: string, name: string) =>
-    apiRequest('PUT', '/proxies/' + encodeURIComponent(group), { name })
-  )
+  ipcMain.handle('proxy:select', async (_e, group: string, name: string) => {
+    const r = await apiRequest('PUT', '/proxies/' + encodeURIComponent(group), { name })
+    await syncProxiesAfterSwitch(false)
+    return r
+  })
   ipcMain.handle('proxy:delay', async (_e, name: string, method?: string) => {
     const st = loadSettings()
     const u = st.delayTestUrl || 'https://www.gstatic.com/generate_204'
@@ -1153,7 +1277,7 @@ function registerIpc(): void {
     const q = m === 'TCP'
       ? 'timeout=' + tmo + '&expected=0'
       : 'timeout=' + tmo + '&url=' + encodeURIComponent(u)
-    return apiGet('/proxies/' + encodeURIComponent(name) + '/delay?' + q)
+    return apiGet('/proxies/' + encodeURIComponent(name) + '/delay?' + q, Math.max(8000, tmo + 3000))
   })
   ipcMain.handle('proxy:providers', () => apiGet('/providers/proxies'))
 
@@ -1177,6 +1301,7 @@ function registerIpc(): void {
   })
   ipcMain.handle('groups:select', async (_e, group: string, name: string) => {
     await apiRequest('PUT', '/proxies/' + encodeURIComponent(group), { name })
+    await syncProxiesAfterSwitch(false)
     return true
   })
   // 组测速并返回结果
@@ -1195,13 +1320,17 @@ function registerIpc(): void {
     const tmo = Math.max(1, Number(st.delayTestTimeout) || 5) * 1000
     try {
       const res = await apiGet('/group/' + encodeURIComponent(group) + '/delay?timeout=' + tmo + '&url=' + encodeURIComponent(u), Math.max(60000, tmo * 4))
-      if (!res || typeof res !== 'object' || res.message) return { ok: false, message: '测速失败' }
+      if (!res || typeof res !== 'object' || res.message) {
+        const msg = String(res?.message || '')
+        return { ok: false, message: /timeout|deadline exceeded/i.test(msg) ? '没有可用节点（全部超时）' : '测速失败' }
+      }
       let best = '', bestDelay = Infinity
       for (const [name, d] of Object.entries(res)) {
         if (typeof d === 'number' && d < bestDelay) { best = name; bestDelay = d }
       }
       if (!best) return { ok: false, message: '没有可用节点' }
       await apiRequest('PUT', '/proxies/' + encodeURIComponent(group), { name: best })
+      await syncProxiesAfterSwitch(false)
       return { ok: true, name: best, delay: bestDelay }
     } catch (e: any) { return { ok: false, message: String(e.message || e) } }
   })
@@ -1234,6 +1363,7 @@ function registerIpc(): void {
           out.push({ name, now: g.now, type: g.type, ok: false })
         }
       }
+      await syncProxiesAfterSwitch(false)
       return out
     } catch (e: any) { return [] }
   })
@@ -1290,6 +1420,10 @@ function registerIpc(): void {
     const s = loadSettings()
     const port = proxyPort()
     if (on) {
+      // TUN 与系统代理互斥：TUN 已接管系统全部流量时不再叠加系统代理（会互相覆盖/报错）
+      if (s.tun?.enable) {
+        throw new Error('TUN 模式已接管系统全部流量，无需再开启系统代理；请先关闭 TUN 模式')
+      }
       // 安全护栏：别的代理软件（v2rayN 等）已在用系统代理时硬拒绝接管，不再「记日志后照样抢」——
       // 抢过来会让用户浏览器断网。同时要求内核已就绪，避免代理指向没人监听的端口。
       const foreign = await detectForeignProxy(port)
@@ -1414,8 +1548,30 @@ function registerIpc(): void {
   ipcMain.handle('tun:set', async (_e, enable: boolean, stack?: string) => {
     const s = loadSettings()
     const prev = { ...s.tun }
+    const rollbackTun = (): void => { s.tun = prev }
+    // P0 安全红线：开启 TUN 前先确认系统网络没有被其他代理/TUN 接管（关闭 TUN 不拦）
+    if (enable && !s.tun?.enable) {
+      try {
+        await assertTunSafe()
+      } catch (e: any) {
+        coreState.lastError = String((e && e.message) || e)
+        throw new Error(String((e && e.message) || e))
+      }
+    }
     const st = (stack === 'system' || stack === 'gvisor' || stack === 'mixed' ? stack : undefined) as 'system' | 'gvisor' | 'mixed' | undefined
     const next = { ...s.tun, enable, ...(st ? { stack: st } : {}) }
+    // TUN 与系统代理互斥：开启 TUN 时先还原系统代理，避免两套接管叠加报错
+    if (enable && s.sysProxyOn) {
+      try {
+        await restoreServices()
+      } catch (e: any) {
+        coreState.lastError = String((e && e.message) || e)
+        throw new Error('无法还原原有系统代理，已取消开启 TUN：' + String((e && e.message) || e))
+      }
+      s.sysProxyOn = false
+      saveSettings(s)
+      if (win && !win.isDestroyed()) win.webContents.send('evt:sysproxy', false)
+    }
     // 已经以 root 运行的内核：直接热改配置，零重启、零授权弹窗、不断网
     if (coreState.running && isElevatedRunning()) {
       const live = await setTunLive(enable, st)
@@ -1423,6 +1579,8 @@ function registerIpc(): void {
         s.tun = next
         saveSettings(s)
         writeConfig()
+        refreshTrayMenu(() => win)
+        if (win && !win.isDestroyed()) win.webContents.send('evt:tun', s.tun)
         return s.tun
       }
     }
@@ -1431,14 +1589,60 @@ function registerIpc(): void {
     try {
       await rebuildAndRestart()
     } catch (e: any) {
-      // 授权被取消或 TUN 起不来 → 回滚标志并恢复原内核
-      s.tun = prev
+      // 授权被取消或 TUN 起不来 → 回滚标志并恢复原内核（清理不再弹管理员授权框）
+      rollbackTun()
       saveSettings(s)
       writeConfig()
-      try { await stopCoreElevated(); await stopCore(); await startCore(); startStreams() } catch { /* ignore */ }
+      try {
+        await stopCoreElevated({ allowPrompt: false, waitMs: 1200 })
+        await stopCore()
+        if (prev.enable) await startCoreElevated({ skipGuard: true })
+        else { await startCore(); startStreams() }
+      } catch { /* ignore */ }
+      refreshTrayMenu(() => win)
+      if (win && !win.isDestroyed()) win.webContents.send('evt:tun', s.tun)
       throw new Error('TUN 启动失败：' + (e.message || e))
     }
     return s.tun
+  })
+
+  // 网络接管状态：谁在接管系统网络 + 当前出口 IP（只读探测，不改任何系统设置）
+  ipcMain.handle('tun:status', async () => {
+    try {
+      const s = loadSettings()
+      const [occ, foreign] = await Promise.all([
+        readTunOccupancy(),
+        detectForeignProxy(proxyPort()).catch(() => null)
+      ])
+      const occupied = occ.routes.length > 0 || occ.dnsHijacked
+      const ownTun = coreState.running && isElevatedRunning() && !!s.tun?.enable
+      const foreignTun = occupied && !ownTun
+      let summary = ''
+      if (foreignTun) {
+        const bits: string[] = []
+        if (occ.iface) bits.push(occ.iface + (occ.gateway ? '，网关 ' + occ.gateway : ''))
+        if (occ.dnsHijacked) bits.push('DNS 被接管' + (occ.dnsServers.length ? '（' + occ.dnsServers.slice(0, 2).join('、') + '）' : ''))
+        summary = '系统网络已被接管：其他代理软件正在接管系统网络' + (bits.length ? '（' + bits.join('；') + '）' : '')
+      } else if (ownTun) {
+        summary = '当前由梦火箭 TUN 接管系统网络' + (occ.iface ? '（' + occ.iface + (occ.gateway ? '，网关 ' + occ.gateway : '') + '）' : '')
+      } else {
+        summary = '未检测到其他代理接管系统网络'
+      }
+      if (foreign) {
+        summary += (summary ? '；' : '') + '系统代理被 ' + foreign.service + ' 的 ' + foreign.proto + ' 占用（' + foreign.server + ':' + foreign.port + '）'
+      }
+      const exitIp = await probeExitIp(coreState.running ? proxyPort() : undefined)
+      return {
+        occupied, ownTun, foreignTun, interfaceName: occ.iface, gateway: occ.gateway,
+        dnsServers: occ.dnsServers, dnsHijacked: occ.dnsHijacked, foreignProxy: foreign,
+        exitIp, summary, tunEnabled: !!s.tun?.enable, running: coreState.running,
+        guardMessage: tunOccupancyMessage(occ) || ''
+      }
+    } catch (e: any) {
+      let tunEnabled = false
+      try { tunEnabled = !!loadSettings().tun?.enable } catch { /* ignore */ }
+      return { occupied: false, ownTun: false, foreignTun: false, exitIp: '', summary: '状态检测失败：' + String((e && e.message) || e), tunEnabled, running: coreState.running }
+    }
   })
 
   // 测试规则（手册 §测试规则）：读取当前实际生成的 config.yaml 中 rules，本地匹配
@@ -1639,19 +1843,17 @@ function registerIpc(): void {
 
   // ---- 软件更新（检查 / 下载 / 安装）----
   ipcMain.handle('updater:check', async (_e, opts?: { feedUrl?: string }) => {
-    const feedUrl = String(opts?.feedUrl || loadSettings().updateFeedUrl || '').trim()
-    if (!feedUrl) return { ok: false, reason: '未配置更新源（设置 → 软件更新里填入更新 JSON 地址）' }
+    const feedUrl = String(opts?.feedUrl || loadSettings().updateFeedUrl || '').trim() || DEFAULT_UPDATE_FEED
     try {
       const info = await fetchUpdateInfo(feedUrl)
       const current = app.getVersion()
-      return { ok: true, current, info, hasUpdate: isNewer(info.version, current) }
+      return { ok: true, current, info, hasUpdate: isNewer(info.version, current), feed: feedUrl }
     } catch (e: any) {
       return { ok: false, reason: String(e?.message || e) }
     }
   })
   ipcMain.handle('updater:download', async (_e, opts?: { feedUrl?: string }) => {
-    const feedUrl = String(opts?.feedUrl || loadSettings().updateFeedUrl || '').trim()
-    if (!feedUrl) return { ok: false, reason: '未配置更新源' }
+    const feedUrl = String(opts?.feedUrl || loadSettings().updateFeedUrl || '').trim() || DEFAULT_UPDATE_FEED
     try {
       const info = await fetchUpdateInfo(feedUrl)
       const current = app.getVersion()
@@ -2127,6 +2329,7 @@ async function executeSchemeAction(action: SchemeAction): Promise<{ ok: boolean;
         const all: string[] = Array.isArray(g && g.all) ? g.all : []
         if (!all.includes(action.name)) return { ok: false, code: 'no-node', message: '找不到节点或分组：' + action.name }
         await apiRequest('PUT', '/proxies/PROXY', { name: action.name })
+        await syncProxiesAfterSwitch(true, 'scheme', 'PROXY', action.name)
         return { ok: true, message: '已切换到节点：' + action.name }
       } catch (e: any) {
         return { ok: false, code: 'select-failed', message: '切换节点失败：' + String((e && e.message) || e) }
@@ -2135,7 +2338,11 @@ async function executeSchemeAction(action: SchemeAction): Promise<{ ok: boolean;
     case 'update-subs': {
       const r = await updateAllSubscriptions()
       if (!r.ok && !r.fail) return { ok: false, code: 'no-subs', message: '没有可更新的远程订阅' }
-      if (r.fail) return { ok: false, code: 'partial', message: '订阅更新完成：成功 ' + r.ok + ' 个，失败 ' + r.fail + ' 个' }
+      if (r.fail) {
+        const first = Array.isArray(r.failures) && r.failures.length ? r.failures[0] : null
+        const why = first ? '（' + first.name + '：' + first.error + '）' : ''
+        return { ok: false, code: 'partial', message: '订阅更新完成：成功 ' + r.ok + ' 个，失败 ' + r.fail + ' 个' + why }
+      }
       return { ok: true, message: '订阅已更新：' + r.ok + ' 个' }
     }
     case 'config-add': {
@@ -2254,15 +2461,21 @@ app.whenReady().then(async () => {
     try {
       if (s.sysProxyOn) {
         await restoreServices()
+        s.sysProxyOn = false
       } else {
+        if (s.tun?.enable) throw new Error('TUN 模式已接管系统全部流量，请先关闭 TUN 模式')
         // 护栏：内核没就绪或用户已有别的代理在用，都不接管
         const foreign = await detectForeignProxy(proxyPort())
         assertProxySafe({ coreRunning: coreState.running, foreign })
         saveSnapshot(await snapshotServices())
         await applyProxyAll(proxyPort())
+        s.sysProxyOn = true
       }
-      s.sysProxyOn = !s.sysProxyOn; saveSettings(s)
-    } catch { /* ignore */ }
+      saveSettings(s)
+    } catch (e: any) {
+      try { notify('无法开启系统代理', String((e && e.message) || e), true) } catch { /* ignore */ }
+    }
+    await syncTrayState()
     refreshTrayMenu(() => win)
     if (win) win.webContents.send('evt:sysproxy', s.sysProxyOn)
   }, async (nodeName: string) => {
@@ -2270,8 +2483,8 @@ app.whenReady().then(async () => {
     // 托盘直接切换节点（写回内核 PROXY 组）
     try {
       await apiRequest('PUT', '/proxies/PROXY', { name: nodeName })
-      refreshTrayMenu(() => win)
-      if (win) win.webContents.send('evt:proxies-changed')
+      // 立刻刷新托盘快照（勾选/当前节点）并通知主窗口重新拉取代理列表，首页实时联动
+      await syncProxiesAfterSwitch(true, 'tray', 'PROXY', nodeName)
     } catch (e: any) {
       console.error('[tray] node switch failed:', e)
     }
@@ -2290,25 +2503,21 @@ app.whenReady().then(async () => {
     const s = loadSettings()
     const want = !s.tun?.enable
     try {
+      if (want) await assertTunSafe()
+      // TUN 与系统代理互斥：开启 TUN 前先还原系统代理
+      if (want && s.sysProxyOn) { await restoreServices(); s.sysProxyOn = false; saveSettings(s); if (win) win.webContents.send('evt:sysproxy', false) }
       if (coreState.running && isElevatedRunning()) {
         const live = await setTunLive(want, s.tun?.stack)
-        if (live) {
-          s.tun = { ...s.tun, enable: want }
-          saveSettings(s)
-          writeConfig()
-          refreshTrayMenu(() => win)
-          if (win) win.webContents.send('evt:tun', s.tun)
-          return
-        }
+        if (live) { s.tun = { ...s.tun, enable: want }; saveSettings(s); writeConfig(); refreshTrayMenu(() => win); if (win) win.webContents.send('evt:tun', s.tun); void syncTrayState(); return }
       }
-      s.tun = { ...s.tun, enable: want }
-      saveSettings(s)
-      await rebuildAndRestart()
+      s.tun = { ...s.tun, enable: want }; saveSettings(s); await rebuildAndRestart(); if (win) win.webContents.send('evt:tun', s.tun)
     } catch (e: any) {
-      s.tun = { ...s.tun, enable: !want }
-      saveSettings(s)
-      writeConfig()
-      refreshTrayMenu(() => win)
+      const msg = String((e && e.message) || e)
+      if (want) { try { notify('已拒绝开启 TUN', msg, true) } catch { /* ignore */ } }
+      coreState.lastError = msg
+      s.tun = { ...s.tun, enable: !want }; saveSettings(s); writeConfig(); refreshTrayMenu(() => win)
+      if (win) win.webContents.send('evt:tun', s.tun)
+      try { if (!coreState.running) await startCoreBySettings(); startStreams() } catch { /* ignore */ }
     }
   })
   // 托盘节点快照：定时抓 PROXY 组，供右键菜单选节点
@@ -2342,11 +2551,18 @@ app.on('before-quit', async (e) => {
   try {
     const s = loadSettings()
     stopHealthGuard()
-    if (s.sysProxyOn) await restoreServices()
+    if (s.sysProxyOn) {
+      await restoreServices()
+      s.sysProxyOn = false
+      saveSettings(s)
+    }
   } catch { /* best effort */ }
   stopStreams()
-  try { await stopCoreElevated() } catch { /* ignore */ }
-  await stopCore()
+  try { stopMitm() } catch { /* ignore */ }
+  // 退出流程绝不弹管理员授权框：优先写 core.stop 让 root 包装器免授权收尾；
+  // 即使包装器未及时退出，主进程一退出包装器也会因 APP PID 消失而自动 TERM/KILL 内核并撤销 TUN。
+  try { await stopCoreElevated({ allowPrompt: false, waitMs: 2500 }) } catch { /* ignore */ }
+  try { await stopCore() } catch { /* ignore */ }
   const next = relaunchTarget
   relaunchTarget = ''
   if (next) {
@@ -2354,6 +2570,16 @@ app.on('before-quit', async (e) => {
   }
   app.exit(0)
 })
+
+// 系统注销/关机或被 SIGTERM/SIGINT/SIGHUP 结束时也走统一退出流程（清理内核/TUN/系统代理/DNS）
+for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
+  try {
+    process.on(sig, () => {
+      if (quitting) { app.exit(0); return }
+      try { app.quit() } catch { app.exit(0) }
+    })
+  } catch { /* ignore */ }
+}
 
 
 /** 订阅自动更新一轮：只拉取已到期的订阅（按各自 updatedAt 计算），更新后热重载配置 */

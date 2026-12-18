@@ -1,7 +1,7 @@
 // 配置 schema 迁移：应用升级后旧配置必须能安全升级到当前 schema
 // 规则：迁移只做「加字段 / 改语义 / 删已废弃字段」，不丢用户数据；迁移前由 atomic-file 备份。
 
-export const SETTINGS_SCHEMA_VERSION = 3
+export const SETTINGS_SCHEMA_VERSION = 4
 
 export interface MigrationResult {
   settings: Record<string, any>
@@ -26,9 +26,17 @@ function v2ToV3(s: Record<string, any>): Record<string, any> {
   return next
 }
 
+/** v3 → v4：安全默认 —— 升级后先关闭 TUN，必须由用户显式重新开启（即使旧版本残留 tun.enable=true） */
+function v3ToV4(s: Record<string, any>): Record<string, any> {
+  const next = { ...s }
+  next.tun = { ...(next.tun && typeof next.tun === 'object' ? next.tun : {}), enable: false }
+  return next
+}
+
 const MIGRATIONS: Record<number, (s: Record<string, any>) => Record<string, any>> = {
   1: v1ToV2,
   2: v2ToV3,
+  3: v3ToV4,
 }
 
 export function migrateSettings(raw: unknown): MigrationResult {

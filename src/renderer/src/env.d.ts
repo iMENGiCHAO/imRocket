@@ -51,6 +51,7 @@ declare global {
       getDns: () => Promise<any>
       setDns: (dns: any) => Promise<any>
       setTun: (enable: boolean, stack?: string) => Promise<any>
+      tunStatus: () => Promise<any>
       listRuleProviders: () => Promise<any>
       addRuleProvider: (p: any) => Promise<any>
       removeRuleProvider: (name: string) => Promise<any>
@@ -135,6 +136,10 @@ declare global {
       modulesDownload: (url: string) => Promise<any>
       notifyTest: () => Promise<any>
       onSysProxy: (cb: (on: boolean) => void) => () => void
+      onTun: (cb: (tun: any) => void) => () => void
+      onProxiesChanged: (cb: (d: any) => void) => () => void
+      onCoreRunning: (cb: (running: boolean) => void) => () => void
+      onSubsUpdated: (cb: (d: any) => void) => () => void
     }
   }
 }

@@ -6,15 +6,19 @@
  * 「版本比较正确 / 下载包完整 / 替换失败能回滚 / 不降级 / 不装错包」这四件事。
  * 用 Node 内置能力实现这四件事，代码量小、可审计、零供应链风险。
  *
- * 更新源是「自己的一份 JSON」，与发布平台解耦：
+ * 默认更新源是项目自己的 GitHub Releases（iMENGiCHAO/imRocket 的 latest release），
+ * 直接解析 GitHub API 返回的 Release JSON：tag_name + assets 里的 .dmg（含可选 sha256 digest）。
+ * 也兼容自定义更新 JSON：
  *   { "version": "1.0.1", "url": "https://.../梦火箭-1.0.1.dmg", "sha256": "...", "notes": "..." }
- * 放到 GitHub Releases / 对象存储 / 自建静态站都行 —— 填进设置即可生效。
+ * 填进设置即可覆盖默认源。
  */
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
+
+export const DEFAULT_UPDATE_FEED = 'https://api.github.com/repos/iMENGiCHAO/imRocket/releases/latest'
 
 export interface UpdateInfo {
   version: string
@@ -85,10 +89,39 @@ export function isNewer(remote: string, local: string): boolean {
   return compareVersions(remote, local) > 0
 }
 
-/** 解析更新源 JSON。字段缺失或类型不对一律返回 null（失败即不更新，不猜） */
+/** 解析 GitHub Releases API 的 latest release JSON；优先选 .dmg 资产 */
+export function parseGitHubRelease(raw: unknown): UpdateInfo | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const o = raw as Record<string, any>
+  if (typeof o.tag_name !== 'string' || !o.tag_name.trim()) return null
+  const version = o.tag_name.trim().replace(/^v/i, '')
+  const assets: any[] = Array.isArray(o.assets) ? o.assets : []
+  const dmgs = assets.filter((a) => {
+    const name = String(a?.name || '')
+    const url = String(a?.browser_download_url || '')
+    return /\.dmg$/i.test(name) && /^https?:\/\//i.test(url)
+  })
+  if (!dmgs.length) return null
+  // 多架构时优先 universal / arm64，其次第一个 dmg
+  const pick = dmgs.find((a) => /universal/i.test(String(a.name))) || dmgs.find((a) => /arm64|aarch64/i.test(String(a.name))) || dmgs[0]
+  const url = String(pick.browser_download_url).trim()
+  if (!/^https?:\/\//i.test(url)) return null
+  const info: UpdateInfo = { version, url }
+  const digest = typeof pick.digest === 'string' ? pick.digest.trim() : ''
+  const m = digest.match(/^sha256:([0-9a-f]{64})$/i)
+  if (m) info.sha256 = m[1].toLowerCase()
+  if (typeof o.body === 'string' && o.body.trim()) info.notes = o.body
+  if (typeof pick.size === 'number' && Number.isFinite(pick.size)) info.size = pick.size
+  if (typeof o.published_at === 'string') info.publishedAt = o.published_at
+  return info
+}
+
+/** 解析更新源 JSON（自定义 feed 或 GitHub Release）。字段缺失或类型不对一律返回 null（失败即不更新，不猜） */
 export function parseFeed(raw: unknown): UpdateInfo | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const o = raw as Record<string, unknown>
+  // GitHub Releases API 响应带 tag_name/assets（没有自定义 version/url）
+  if ((!o.version || !o.url) && typeof (o as any).tag_name === 'string') return parseGitHubRelease(raw)
   const version = typeof o.version === 'string' ? o.version.trim() : ''
   const url = typeof o.url === 'string' ? o.url.trim() : ''
   if (!version || !url) return null
@@ -101,18 +134,32 @@ export function parseFeed(raw: unknown): UpdateInfo | null {
   return info
 }
 
-/** 拉取更新源（GET，15 秒超时） */
+/** 拉取更新源（GET，15 秒超时）；留空默认走项目 GitHub Releases（iMENGiCHAO/imRocket） */
 export async function fetchUpdateInfo(feedUrl: string, timeoutMs = 15000): Promise<UpdateInfo> {
+  const url = String(feedUrl || '').trim() || DEFAULT_UPDATE_FEED
   const ac = new AbortController()
   const timer = setTimeout(() => ac.abort(), timeoutMs)
   try {
-    const res = await fetch(feedUrl, { signal: ac.signal, redirect: 'follow' })
-    if (!res.ok) throw new Error('更新源返回 HTTP ' + res.status)
+    const isGhApi = /api\.github\.com/i.test(url)
+    const res = await fetch(url, {
+      signal: ac.signal,
+      redirect: 'follow',
+      headers: {
+        'User-Agent': 'iRocket-Updater',
+        ...(isGhApi ? { Accept: 'application/vnd.github+json' } : {})
+      }
+    })
+    if (!res.ok) {
+      const hint = isGhApi && (res.status === 403 || res.status === 429)
+        ? '（GitHub API 可能限流，请稍后重试或填写自定义更新源）'
+        : isGhApi && res.status === 404 ? '（仓库还没有发布 Release）' : ''
+      throw new Error('更新源返回 HTTP ' + res.status + hint)
+    }
     const text = await res.text()
     let json: unknown
     try { json = JSON.parse(text) } catch { throw new Error('更新源不是合法 JSON') }
     const info = parseFeed(json)
-    if (!info) throw new Error('更新源缺少 version/url 或 url 非法')
+    if (!info) throw new Error('更新源缺少版本/安装包信息（需要 GitHub Release 含 .dmg 资产，或自定义 JSON 的 version/url）')
     return info
   } finally { clearTimeout(timer) }
 }

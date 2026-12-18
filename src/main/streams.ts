@@ -3,6 +3,7 @@ import { getActivityStore, extractHost, connBytes } from './activity'
 import { BrowserWindow } from 'electron'
 import { dnsLogHost } from './dnslog'
 import { getControllerPort } from './core'
+import { updateTrayTraffic } from './tray'
 
 let streamGen = 0
 let stopFlag = true
@@ -63,6 +64,7 @@ export function startStreams(): void {
   lastUpTotal = 0
   lastDownTotal = 0
   send('evt:traffic', { ...trafficState })
+  updateTrayTraffic(0, 0)
 
   connect('/traffic', (d) => {
     trafficState.up = Number(d.up) || 0
@@ -73,6 +75,7 @@ export function startStreams(): void {
     if (typeof d.downTotal === 'number' && d.downTotal >= 0) trafficState.downTotal = d.downTotal
     else trafficState.downTotal += Number(d.down) || 0
     send('evt:traffic', { ...trafficState })
+    updateTrayTraffic(trafficState.up, trafficState.down)
     // 每 60 秒落一条流量增量（分钟级流量历史）
     const now = Date.now()
     if (now - lastTrafficSample >= 60000) {

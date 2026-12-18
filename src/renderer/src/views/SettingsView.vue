@@ -1,6 +1,6 @@
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted, onActivated } from 'vue'
 import { S, toast, toggleSysProxy, toggleTun, go, switchTab, toggleSortByPing, loadSettings, loadCore, loadProxies } from '../state'
 import Icon from '../components/Icon.vue'
 import ConfirmSheet from '../components/ConfirmSheet.vue'
@@ -23,6 +23,20 @@ async function resetAll() {
 
 const autoStart = ref(false)
 const resetConfirm = ref(false)
+// TUN 开关旁的网络接管状态（谁在接管 + 出口 IP）；只读探测，定时刷新
+const tunStatus = ref<any>(null)
+let tunTimer: ReturnType<typeof setInterval> | null = null
+async function loadTunStatus() {
+  try { tunStatus.value = await window.api.tunStatus() } catch { /* 保留下次刷新 */ }
+}
+async function onToggleTun() {
+  await toggleTun()
+  await loadTunStatus()
+}
+async function onToggleSysProxy() {
+  if (S.settings?.tun?.enable) { toast('TUN 模式已接管系统全部流量，请先关闭 TUN 模式'); return }
+  await toggleSysProxy()
+}
 
 // ---- 软件更新 ----
 const appVersion = ref('')
@@ -33,7 +47,7 @@ async function saveFeedUrl() {
   const url = feedUrl.value.trim()
   if ((S.settings as any)?.updateFeedUrl === url) return
   await patch({ updateFeedUrl: url })
-  toast(url ? '更新源已保存' : '已清空更新源')
+  toast(url ? '更新源已保存' : '已恢复默认更新源（GitHub: iMENGiCHAO/imRocket）')
 }
 
 async function checkUpdate() {
@@ -156,6 +170,8 @@ async function saveUrlTest() {
 }
 onMounted(async () => {
   autoStart.value = await window.api.getAutoStart()
+  void loadTunStatus()
+  tunTimer = setInterval(() => { void loadTunStatus() }, 15000)
   try {
     const s: any = await window.api.getSettings()
     delayMethod.value = s.delayMethod || 'CONNECT'
@@ -166,6 +182,8 @@ onMounted(async () => {
     lanInfo.value = await window.api.lanAddresses()
   } catch {}
 })
+onActivated(() => { void loadTunStatus() })
+onUnmounted(() => { if (tunTimer) { clearInterval(tunTimer); tunTimer = null } })
 
 async function toggleAutoStart() {
   const next = !autoStart.value
@@ -241,10 +259,10 @@ async function copyLan(url: string) {
       <div class="row">
         <div class="icon blue"><Icon name="cloud" :size="18" /></div>
         <div class="row-main"><div class="row-title">更新源</div>
-          <div class="row-sub">填入更新 JSON 地址后才可检查更新</div></div>
+          <div class="row-sub">默认使用 GitHub Releases（iMENGiCHAO/imRocket），留空即可</div></div>
       </div>
       <div class="row no-icon">
-        <input class="field-box" style="width:100%" v-model="feedUrl" placeholder="https://example.com/update.json" aria-label="更新源地址" @blur="saveFeedUrl" />
+        <input class="field-box" style="width:100%" v-model="feedUrl" placeholder="https://api.github.com/repos/iMENGiCHAO/imRocket/releases/latest" aria-label="更新源地址" @blur="saveFeedUrl" />
       </div>
       <div class="row">
         <div class="icon blue"><Icon name="refresh" :size="18" /></div>
@@ -311,14 +329,17 @@ async function copyLan(url: string) {
       <div class="row">
         <div class="icon blue"><Icon name="wifi" :size="18" /></div>
         <div class="row-main"><div class="row-title">系统代理</div>
-          <div class="row-sub">127.0.0.1:{{ S.settings?.mixedPort }}</div></div>
-        <button class="ios-switch" :class="{ on: S.settings?.sysProxyOn }" @click="toggleSysProxy" aria-label="系统代理开关"></button>
+          <div class="row-sub">127.0.0.1:{{ S.settings?.mixedPort }}<template v-if="S.settings?.tun?.enable"> · TUN 模式接管全局，自动停用系统代理</template></div></div>
+        <button class="ios-switch" :class="{ on: S.settings?.sysProxyOn && !S.settings?.tun?.enable }" :style="S.settings?.tun?.enable ? 'opacity:.45' : ''" @click="onToggleSysProxy" aria-label="系统代理开关"></button>
       </div>
       <div class="row">
         <div class="icon blue"><Icon name="shield" :size="18" /></div>
         <div class="row-main"><div class="row-title">TUN 模式</div>
-          <div class="row-sub">接管所有流量，需管理员授权</div></div>
-        <button class="ios-switch" :class="{ on: S.settings?.tun?.enable }" @click="toggleTun" aria-label="TUN 模式开关"></button>
+          <div class="row-sub">接管所有流量，需管理员授权</div>
+          <div class="row-sub" :style="tunStatus?.foreignTun ? 'color:var(--red)' : ''" aria-label="网络接管状态">{{ tunStatus ? tunStatus.summary : '正在检测网络接管状态…' }}</div>
+          <div class="row-sub" v-if="tunStatus" aria-label="当前出口 IP">{{ tunStatus.exitIp ? '出口 IP：' + tunStatus.exitIp : '出口 IP：暂不可用' }}</div>
+        </div>
+        <button class="ios-switch" :class="{ on: S.settings?.tun?.enable }" @click="onToggleTun" aria-label="TUN 模式开关"></button>
       </div>
       <div class="row no-icon">
         <div class="row-main"><div class="row-title">允许局域网连接</div></div>

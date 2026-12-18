@@ -1,15 +1,12 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
-import { S, loadSubs, loadProxies, toast, back } from '../state'
+import { S, loadSubs, loadProxies, toast, back, setSortMode } from '../state'
 import Icon from '../components/Icon.vue'
 import ConfirmSheet from '../components/ConfirmSheet.vue'
 import jsQR from 'jsqr'
 
-const url = ref('')
-const name = ref('')
-const text = ref('')
-const nodeLink = ref('')
-const nodeName = ref('')
+const addText = ref('')
+const addName = ref('')
 const busy = ref('')
 const autoSubText = computed(() => {
   const m = Number((S.settings as any)?.autoUpdateMin) || 0
@@ -19,34 +16,40 @@ const autoSubText = computed(() => {
   return '每 ' + m + ' 分钟自动更新'
 })
 
-async function add() {
-  if (!url.value.trim() && !text.value.trim()) { toast('请填订阅链接或粘贴配置', true); return }
+/** 单一输入口：订阅链接、节点链接、Clash/mihomo YAML、base64、SSD 都由后台自动识别 */
+async function importInput() {
+  const raw = addText.value.trim()
+  if (!raw) { toast('请粘贴订阅链接、节点链接或配置内容', true); return }
   busy.value = 'add'
   try {
-    const r = await window.api.addSub({ name: name.value.trim() || undefined, url: url.value.trim() || undefined, content: text.value.trim() || undefined })
-    toast('订阅已导入，共 ' + r.proxyCount + ' 个节点')
-    url.value = ''; name.value = ''; text.value = ''
+    const r = await window.api.addSub({ name: addName.value.trim() || undefined, content: raw })
+    const label = r?.updated ? '已更新订阅，共 ' : (r?.kind === 'subscription' ? '订阅已导入，共 ' : '节点已导入，共 ')
+    toast(label + (r?.proxyCount || 0) + ' 个节点')
+    addText.value = ''; addName.value = ''
     await loadSubs(); await loadProxies()
   } catch (e: any) { toast('导入失败：' + (e.message || e), true) }
   busy.value = ''
 }
 
-async function addNode() {
-  const link = nodeLink.value.trim()
-  if (!link) { toast('请粘贴节点链接', true); return }
-  busy.value = 'node'
-  try {
-    const r = await window.api.addSub({ name: nodeName.value.trim() || undefined, content: link })
-    toast('节点已添加，共 ' + r.proxyCount + ' 个节点')
-    nodeLink.value = ''; nodeName.value = ''
-    await loadSubs(); await loadProxies()
-  } catch (e: any) { toast('节点链接导入失败：' + (e.message || e), true) }
-  busy.value = ''
-}
-
 // ---- 二维码图片扫码导入（MATRIX 能力边界：扫码导入） ----
 const qrPreview = ref<{ kind: 'node' | 'sub'; text: string; file: string } | null>(null)
-const NODE_URI_RE = /^(vmess|vless|ss|ssr|trojan|hysteria2|hy2|tuic|anytls|snell|socks5|socks):\/\//i
+const NODE_URI_RE = /^(vmess|vless|ss|ssr|trojan|hysteria|hysteria2|hy2|tuic|anytls|snell|socks5|socks):\/\//i
+
+function classifyQrText(text: string): 'node' | 'sub' {
+  if (NODE_URI_RE.test(text)) return 'node'
+  if (/^https?:\/\//i.test(text)) {
+    try {
+      const u = new URL(text)
+      const path = u.pathname || '/'
+      const authority = text.replace(/^https?:\/\//i, '').split(/[/?#]/)[0]
+      const hasCred = !!u.username || !!u.password
+      const explicitPort = /:\d+$/.test(authority)
+      // 带路径/查询参数的 https 链接几乎都是订阅地址；无路径且带账号或端口的才当 HTTP 代理节点
+      return (hasCred || explicitPort) && path === '/' && !u.search && !u.hash ? 'node' : 'sub'
+    } catch { return 'sub' }
+  }
+  return 'node'
+}
 
 async function decodeQrFromDataUrl(dataUrl: string): Promise<string> {
   const img = new Image()
@@ -81,8 +84,7 @@ async function scanQr() {
     if (!r.ok || !r.dataUrl) { toast('读取图片失败：' + (r.message || ''), true); busy.value = ''; return }
     const text = await decodeQrFromDataUrl(r.dataUrl)
     if (!text) { toast('图片里没有识别到二维码', true); busy.value = ''; return }
-    if (NODE_URI_RE.test(text)) qrPreview.value = { kind: 'node', text, file: r.name || '' }
-    else if (/^https?:\/\//i.test(text)) qrPreview.value = { kind: 'sub', text, file: r.name || '' }
+    if (NODE_URI_RE.test(text) || /^https?:\/\//i.test(text)) qrPreview.value = { kind: classifyQrText(text), text, file: r.name || '' }
     else { toast('二维码内容不是节点或订阅链接：' + text.slice(0, 60), true) }
   } catch (e: any) { toast('扫码失败：' + (e.message || e), true) }
   busy.value = ''
@@ -93,11 +95,10 @@ async function importQr() {
   if (!p) return
   busy.value = 'qr-import'
   try {
-    const payload: any = { name: p.kind === 'sub' ? '扫码订阅' : '扫码节点' }
-    if (p.kind === 'sub') payload.url = p.text
-    else payload.content = p.text
+    // 也走统一识别：扫码内容交给后台判断订阅 / 节点 / 配置
+    const payload: any = { name: p.kind === 'node' ? '扫码节点' : undefined, content: p.text }
     const r = await window.api.addSub(payload)
-    toast('扫码导入成功，共 ' + r.proxyCount + ' 个节点')
+    toast((p.kind === 'sub' ? '扫码订阅导入成功，共 ' : '扫码节点导入成功，共 ') + (r?.proxyCount || 0) + ' 个节点')
     qrPreview.value = null
     await loadSubs(); await loadProxies()
   } catch (e: any) { toast('扫码导入失败：' + (e.message || e), true) }
@@ -113,15 +114,25 @@ async function refresh(id: string) {
 
 async function updateAll() {
   busy.value = 'all'
-  try { const r = await window.api.updateAllSubs(); toast('更新完成：成功 ' + r.ok + '，失败 ' + r.fail); await loadSubs(); await loadProxies() }
-  catch (e: any) { toast('更新失败', true) }
+  try {
+    const r = await window.api.updateAllSubs()
+    const ok = Number(r?.ok) || 0
+    const fail = Number(r?.fail) || 0
+    if (!ok && !fail) toast('没有可更新的远程订阅')
+    else if (fail > 0) {
+      const first = Array.isArray(r?.failures) && r.failures.length ? r.failures[0] : null
+      const why = first ? '（' + first.name + '：' + first.error + '）' : ''
+      toast('更新完成：成功 ' + ok + '，失败 ' + fail + why, true)
+    } else toast('更新完成：成功 ' + ok + '，失败 0')
+    await loadSubs(); await loadProxies()
+  } catch (e: any) { toast('更新失败：' + (e.message || e), true) }
   busy.value = ''
 }
 
 async function remove(id: string) {
   busy.value = id
   try { await window.api.removeSub(id); toast('订阅已删除'); await loadSubs(); await loadProxies() }
-  catch (e: any) { toast('删除失败', true) }
+  catch (e: any) { toast('删除失败：' + (e.message || e), true) }
   busy.value = ''
 }
 
@@ -154,7 +165,8 @@ async function testSub(s: any) {
         } catch { S.delays[n.name] = 'timeout' }
       }))
     }
-    toast('测试完成：' + ok + '/' + nodes.length + ' 可用')
+    if (S.sortMode !== 'name') await setSortMode('delay')
+    toast('测试完成：' + ok + '/' + nodes.length + ' 可用' + (S.sortMode === 'delay' ? '，已按延迟排序' : ''))
   } catch (e: any) { toast('测试失败：' + (e.message || e), true) }
   busy.value = ''
 }
@@ -232,14 +244,16 @@ async function confirmRemove() {
 
 
   <div class="section">
-    <div class="section-header">添加节点链接</div>
+    <div class="section-header">添加订阅 / 节点</div>
     <div class="group">
-      <div class="row"><div class="row-main"><input class="field" v-model="nodeName" placeholder="备注名（可选）" /></div></div>
+      <div class="row"><div class="row-main"><input class="field" v-model="addName" placeholder="备注名（可选，留空自动命名）" /></div></div>
       <div class="row"><div class="row-main">
-        <textarea class="field" v-model="nodeLink" rows="3" placeholder="vmess:// vless:// ss:// trojan:// hysteria:// hysteria2:// tuic:// anytls:// ssr:// snell:// socks5:// http(s):// 可多行"></textarea>
+        <textarea class="field" v-model="addText" rows="3" aria-label="订阅或节点导入内容"
+          placeholder="粘贴订阅链接、节点链接或配置内容（自动识别类型，节点链接可多行）"></textarea>
       </div></div>
     </div>
-    <button class="btn primary" style="width:100%;margin-top:10px" :disabled="busy === 'node'" @click="addNode" aria-label="导入操作">{{ busy === 'node' ? '添加中…' : '添加节点链接' }}</button>
+    <div class="section-footer" style="text-align:left;margin:8px 2px 0">支持 vmess / vless / ss / ssr / trojan / hysteria2 / tuic / anytls / snell / socks5 / http(s) 节点，以及 Clash/mihomo YAML、base64 节点列表和 SSD。</div>
+    <button class="btn primary" style="width:100%;margin-top:10px" :disabled="busy === 'add'" @click="importInput" aria-label="导入订阅或节点">{{ busy === 'add' ? '识别并导入中…' : '导入订阅 / 节点' }}</button>
     <div class="group" style="margin-top:10px">
       <div role="button" tabindex="0" v-kb class="row clickable" @click="scanQr" aria-label="二维码图片扫码导入">
         <div class="icon"><Icon name="scan" :size="20" /></div>
@@ -247,18 +261,6 @@ async function confirmRemove() {
         <span class="chev"><Icon name="chevron-right" :size="18" /></span>
       </div>
     </div>
-  </div>
-
-  <div class="section">
-    <div class="section-header">添加订阅</div>
-    <div class="group">
-      <div class="row"><div class="row-main"><input class="field" v-model="name" placeholder="备注名（可选）" /></div></div>
-      <div class="row"><div class="row-main"><input class="field" v-model="url" placeholder="订阅链接 https://…" /></div></div>
-      <div class="row"><div class="row-main">
-        <textarea class="field" v-model="text" rows="3" placeholder="或粘贴 clash YAML / base64 节点 / 节点链接"></textarea>
-      </div></div>
-    </div>
-    <button class="btn primary" style="width:100%;margin-top:10px" :disabled="busy === 'add'" @click="add" aria-label="add">{{ busy === 'add' ? '导入中…' : '导入订阅' }}</button>
   </div>
 
   <!-- 订阅右键菜单 -->

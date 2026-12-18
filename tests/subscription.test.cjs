@@ -147,6 +147,35 @@ test('parseNodeUri 对非法 URI 返回 null', () => {
   eq(m.parseNodeUri('unknown://x'), null)
 })
 
+console.log('\n== 7. 统一导入输入识别（订阅 URL / HTTP 节点 / 配置内容） ==')
+test('单条订阅链接识别为 url', () => {
+  const r = m.detectImportInput('  https://sub.example.com/api/v1/client/subscribe?token=abc  ')
+  eq(r.kind, 'url')
+  eq(r.value, 'https://sub.example.com/api/v1/client/subscribe?token=abc')
+})
+test('根路径无端口域名按订阅链接处理', () => {
+  eq(m.detectImportInput('https://sub.example.com').kind, 'url')
+  eq(m.detectImportInput('https://sub.example.com/').kind, 'url')
+})
+test('无路径且带显式端口的 http URL 识别为 HTTP 代理节点内容', () => {
+  const r = m.detectImportInput('http://1.2.3.4:8080')
+  eq(r.kind, 'content')
+  eq(m.parseSubscriptionText(r.value).proxies[0].type, 'http')
+})
+test('带账号密码的 https 代理链接识别为节点内容', () => {
+  eq(m.detectImportInput('https://user:pass@proxy.example.com:443').kind, 'content')
+})
+test('节点 URI / 多行链接 / base64 / Clash YAML 识别为内容', () => {
+  eq(m.detectImportInput('vmess://eyJ2IjoiMiJ9').kind, 'content')
+  eq(m.detectImportInput('vmess://a\nvless://b').kind, 'content')
+  eq(m.detectImportInput('c3M6Ly9hYmNAMS4yLjMuNDo4MDgw').kind, 'content')
+  eq(m.detectImportInput('proxies:\n  - name: n\n    type: ss').kind, 'content')
+})
+test('空输入返回空内容而不误判为 URL', () => {
+  eq(m.detectImportInput('   ').kind, 'content')
+  eq(m.detectImportInput('   ').value, '')
+})
+
 fs.rmSync(tmp, { recursive: true, force: true })
 console.log('\n==============================')
 console.log('PASS=' + pass + ' FAIL=' + fail)

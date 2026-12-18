@@ -144,14 +144,19 @@ async function testSub(id: string) {
   if (!nodes.length) return
   testing.value = true
   let ok = 0
-  await Promise.all(nodes.map(async (n: any) => {
-    try {
-      const r = await window.api.testDelay(n.name)
-      if (typeof r?.delay === 'number') { S.delays[n.name] = r.delay; ok++ }
-      else S.delays[n.name] = 'timeout'
-    } catch { S.delays[n.name] = 'timeout' }
-  }))
-  toast('测试完成：' + ok + '/' + nodes.length + ' 可用')
+  // 订阅节点通常很多：分批 16 并发测速，避免瞬间打满句柄/网络
+  for (let i = 0; i < nodes.length; i += 16) {
+    const batch = nodes.slice(i, i + 16)
+    await Promise.all(batch.map(async (n: any) => {
+      try {
+        const r = await window.api.testDelay(n.name)
+        if (typeof r?.delay === 'number') { S.delays[n.name] = r.delay; ok++ }
+        else S.delays[n.name] = 'timeout'
+      } catch { S.delays[n.name] = 'timeout' }
+    }))
+  }
+  if (S.sortMode !== 'name') await setSortMode('delay')
+  toast('测试完成：' + ok + '/' + nodes.length + ' 可用' + (S.sortMode === 'delay' ? '，已按延迟排序' : ''))
   testing.value = false
 }
 
@@ -169,7 +174,14 @@ async function refreshAll() {
   try {
     const r = await window.api.updateAllSubs()
     await loadSubs(); subNodes.value = await window.api.subNodes(); await loadProxies()
-    toast('订阅已更新：成功 ' + (r?.ok ?? 0) + ' 个' + (r?.fail ? '，失败 ' + r.fail + ' 个' : ''))
+    const ok = Number(r?.ok) || 0
+    const fail = Number(r?.fail) || 0
+    if (fail > 0) {
+      const first = Array.isArray(r?.failures) && r.failures.length ? r.failures[0] : null
+      const why = first ? '（' + first.name + '：' + first.error + '）' : ''
+      toast('订阅更新：成功 ' + ok + ' 个，失败 ' + fail + ' 个' + why, true)
+    } else if (!ok) toast('没有可更新的远程订阅')
+    else toast('订阅已更新：成功 ' + ok + ' 个')
   } catch (e: any) { toast('更新失败：' + (e.message || e), true) }
   testing.value = false
 }
@@ -183,14 +195,18 @@ async function connectivityTest() {
     const all = S.proxies?.proxies || {}
     const nodes = (g?.all || []).filter((n: string) => !all[n]?.all).map((n: string) => all[n])
     let ok = 0, fail = 0
-    await Promise.all(nodes.map(async (n: any) => {
-      try {
-        const r = await window.api.testDelay(n.name)
-        if (typeof r?.delay === 'number') { S.delays[n.name] = r.delay; ok++ }
-        else { S.delays[n.name] = 'timeout'; fail++ }
-      } catch { S.delays[n.name] = 'timeout'; fail++ }
-    }))
-    toast('连通性测试：' + ok + ' 个可用，' + fail + ' 个超时')
+    for (let i = 0; i < nodes.length; i += 16) {
+      const batch = nodes.slice(i, i + 16)
+      await Promise.all(batch.map(async (n: any) => {
+        try {
+          const r = await window.api.testDelay(n.name)
+          if (typeof r?.delay === 'number') { S.delays[n.name] = r.delay; ok++ }
+          else { S.delays[n.name] = 'timeout'; fail++ }
+        } catch { S.delays[n.name] = 'timeout'; fail++ }
+      }))
+    }
+    if (S.sortMode !== 'name') await setSortMode('delay')
+    toast('连通性测试：' + ok + ' 个可用，' + fail + ' 个超时' + (S.sortMode === 'delay' ? '，已按延迟排序' : ''))
   } catch { toast('测试失败', true) }
   testing.value = false
 }
@@ -323,6 +339,11 @@ async function toggleConnection() { await toggleConnect() }
   <div class="section" v-if="S.subs.length">
     <div class="srv-header">
       <span class="srv-title">服务器</span>
+      <div class="home-sort" role="tablist" aria-label="节点排序">
+        <button :class="{ active: S.sortMode === 'default' }" @click="setSortMode('default')" aria-label="默认排序">默认</button>
+        <button :class="{ active: S.sortMode === 'delay' }" @click="setSortMode('delay')" aria-label="按延迟排序">延迟</button>
+        <button :class="{ active: S.sortMode === 'name' }" @click="setSortMode('name')" aria-label="按名称排序">名称</button>
+      </div>
       <button class="cg-iconbtn" @click="showMore = true" aria-label="排序与更多" title="排序与更多"><Icon name="ellipsis" :size="18" /></button>
     </div>
     <div class="group">
@@ -442,6 +463,9 @@ async function toggleConnection() { await toggleConnect() }
 
 
 <style scoped>
+.home-sort { display: flex; gap: 2px; margin-left: auto; padding: 2px; border-radius: 9px; background: var(--fill); }
+.home-sort button { border: none; background: none; padding: 4px 9px; border-radius: 7px; font-size: 11.5px; font-weight: 600; color: var(--secondary); cursor: pointer; }
+.home-sort button.active { background: var(--card); color: var(--blue); box-shadow: 0 1px 4px rgba(15,23,42,.10); }
 .home-empty { margin: 14px 16px 0; padding: 34px 20px 30px; text-align: center; border-radius: 20px; background: var(--card); box-shadow: 0 4px 16px rgba(31,56,102,.05); }
 .home-empty-orb { width: 64px; height: 64px; margin: 0 auto; border-radius: 50%; background: linear-gradient(145deg,#E6F0FC,#F4F8FE); display: flex; align-items: center; justify-content: center; color: #3B82D8; }
 .home-empty-title { font-size: 16px; font-weight: 700; margin-top: 12px; color: var(--label); }

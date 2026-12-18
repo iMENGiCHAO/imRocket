@@ -763,6 +763,41 @@ test('成品回归：Toast 可见性 / 切页滚动与流量历史 / 删除二�
   ok(toolTitles.length === 3 && toolTitles.some((t) => t.includes('测速')) && toolTitles.some((t) => t.includes('更新')), '首页三个工具小图标缺中文悬停提示')
 })
 
+test('全栈联动：内核端口自检 / 托盘选节点同步 / 统一导入 / 分组测速', () => {
+  const core = fs.readFileSync(path.join(base, 'src/main/core.ts'), 'utf-8')
+  ok(core.includes('preflightCorePorts') && core.includes('findStaleCoreProcesses') && core.includes('portListening'), '内核启动前缺少端口/遗留进程自检')
+  ok(/waitReady\(30000,\s*\(\)\s*=>\s*child === proc && proc\.exitCode === null\)/.test(core), 'waitReady 未绑定子进程存活校验（会误认旧内核就绪）')
+  ok(/if \(started\) \{[\s\S]{0,500}restartTimer/.test(core), '启动阶段失败仍会自动重连（应仅成功就绪后崩溃才重连）')
+  const idx = fs.readFileSync(path.join(base, 'src/main/index.ts'), 'utf-8')
+  ok(idx.includes('detectImportInput') && idx.includes('failures: SubUpdateFailure[]'), '订阅导入未使用统一识别或全量更新未返回失败原因')
+  ok(idx.includes('syncProxiesAfterSwitch(true, \'tray\', \'PROXY\', nodeName)'), '托盘选节点后未刷新快照并通知主窗口')
+  ok(idx.includes("win.webContents.send('evt:proxies-changed'"), '主进程缺 evt:proxies-changed 广播')
+  const pre = fs.readFileSync(path.join(base, 'src/preload/index.ts'), 'utf-8')
+  const env = fs.readFileSync(path.join(base, 'src/renderer/src/env.d.ts'), 'utf-8')
+  const app = fs.readFileSync(path.join(base, 'src/renderer/src/App.vue'), 'utf-8')
+  ok(pre.includes("on('evt:proxies-changed'") && env.includes('onProxiesChanged') && app.includes('window.api.onProxiesChanged'), 'evt:proxies-changed 未贯通 preload / env / App')
+  ok(pre.includes('addSub: (payload: { name?: string;'), 'preload addSub.name 仍为必填')
+
+  const subs = fs.readFileSync(path.join(base, 'src/renderer/src/views/SubsView.vue'), 'utf-8')
+  ok(subs.includes('aria-label="订阅或节点导入内容"') && subs.includes('importInput'), '订阅页未合并为单一输入口')
+  ok(!/添加节点链接/.test(subs) && !/>添加订阅</.test(subs) && !/const nodeLink = ref/.test(subs), '订阅页仍保留多套添加输入口')
+  ok(subs.includes('r?.failures') && subs.includes('更新失败：'), '订阅页全部更新未展示失败原因')
+
+  const state = fs.readFileSync(path.join(base, 'src/renderer/src/state.ts'), 'utf-8')
+  ok(state.includes('export async function runGroupTest') && state.includes('testingGroup') && state.includes('groupDelays'), 'state 缺共享分组测速状态')
+  const nodes = fs.readFileSync(path.join(base, 'src/renderer/src/views/NodesView.vue'), 'utf-8')
+  ok(nodes.includes('policyGroups') && nodes.includes('onGroupTest') && nodes.includes('groupAvailable'), '节点页缺少策略组分组测速入口')
+  const groups = fs.readFileSync(path.join(base, 'src/renderer/src/views/GroupsView.vue'), 'utf-8')
+  ok(groups.includes('runGroupTest') && groups.includes('S.groupDelays') && !groups.includes('const groupDelays'), '策略组页未接入共享测速状态')
+  ok(groups.includes('已选最快'), '策略组页仍缺测试并选择最快提示')
+
+  // 测速超时语义：单节点超时探测要大于用户设置的测速超时；组测速全超时不是接口失败
+  ok(idx.includes('Math.max(8000, tmo + 3000)'), '单节点测速的 HTTP 等待时间未跟随用户超时设置')
+  ok(state.includes("/timeout|deadline exceeded/i"), '组测速未识别内核「全部超时」语义')
+  ok(state.includes('rawMsg && !/timeout|deadline exceeded/i.test(rawMsg)'), '组测速仍会把全超时误判为失败')
+  ok(idx.includes("没有可用节点（全部超时）"), '自动选优缺全超时提示')
+})
+
 console.log('\n==============================')
 console.log('PASS=' + pass + ' FAIL=' + fail)
 if (fail) { console.log('\n失败明细:'); failures.forEach(f => console.log(' - ' + f)); process.exit(1) }

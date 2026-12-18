@@ -30,10 +30,62 @@ function saveSubs(s: Subscription[]): void {
   writeWithBackup(subFile(), JSON.stringify(s, null, 2) + '\n')
 }
 
+function fetchErrorMessage(e: any): string {
+  const msg = String((e && e.message) || e || '')
+  const cause = String((e && e.cause && (e.cause.code || e.cause.message)) || '')
+  const all = (msg + ' ' + cause).toLowerCase()
+  if (all.includes('timeout') || all.includes('aborted') || (e && e.name === 'TimeoutError')) return '下载超时（20 秒），请检查网络或稍后重试'
+  if (all.includes('enotfound') || all.includes('eai_again') || all.includes('getaddrinfo')) return '域名解析失败，请检查网络或链接是否正确'
+  if (all.includes('econnrefused')) return '连接被拒绝，目标服务器未响应'
+  if (all.includes('econnreset')) return '连接被重置，请检查网络或稍后重试'
+  if (all.includes('certificate') || all.includes('ssl') || all.includes('tls')) return '证书校验失败：' + (cause || msg).slice(0, 80)
+  if (all.includes('fetch failed') || all.includes('network')) return '网络请求失败，请检查网络连接'
+  return (msg || cause || '未知网络错误').slice(0, 160)
+}
+
 export async function fetchUrl(url: string, userAgent?: string): Promise<string> {
-  const res = await fetch(url, { headers: { 'User-Agent': userAgent || 'clash-verge/1.6.6' }, signal: AbortSignal.timeout(20000) })
-  if (!res.ok) throw new Error('订阅下载失败 HTTP ' + res.status)
-  return res.text()
+  let res: Response
+  try {
+    res = await fetch(url, { headers: { 'User-Agent': userAgent || 'clash-verge/1.6.6' }, signal: AbortSignal.timeout(20000) })
+  } catch (e: any) {
+    throw new Error('订阅下载失败：' + fetchErrorMessage(e))
+  }
+  if (!res.ok) throw new Error('订阅下载失败：HTTP ' + res.status + (res.status === 404 ? '（链接不存在或已失效）' : res.status === 403 ? '（被服务器拒绝，链接可能已失效）' : ''))
+  try {
+    return await res.text()
+  } catch (e: any) {
+    throw new Error('订阅下载失败：读取响应内容失败（' + fetchErrorMessage(e) + '）')
+  }
+}
+
+/**
+ * 统一导入入口的类型识别：
+ * - 单条 http(s) 链接默认按「订阅地址」处理；
+ * - 仅当它结构上明显是 HTTP 代理节点（带账号密码或显式端口，且没有路径/查询参数）时按节点解析；
+ * - 其余（节点 URI、多行链接、Clash/mihomo YAML、base64、SSD）一律按内容解析。
+ */
+export function detectImportInput(raw: string): { kind: 'url' | 'content'; value: string } {
+  const text = String(raw ?? '').replace(/^\uFEFF/, '').trim()
+  if (!text) return { kind: 'content', value: '' }
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+  if (lines.length === 1 && /^https?:\/\//i.test(text) && !looksLikeHttpProxyUri(text)) {
+    return { kind: 'url', value: text }
+  }
+  return { kind: 'content', value: text }
+}
+
+function looksLikeHttpProxyUri(uri: string): boolean {
+  try {
+    const u = new URL(uri)
+    if (!u.hostname) return false
+    const pathname = u.pathname || '/'
+    const hasPath = pathname !== '/' && pathname !== ''
+    if (hasPath || u.search || u.hash) return false
+    const hasCred = !!u.username || !!u.password
+    const authority = uri.replace(/^https?:\/\//i, '').split(/[/?#]/)[0]
+    const explicitPort = /:\d+$/.test(authority)
+    return hasCred || explicitPort
+  } catch { return false }
 }
 
 import { PROTO_URI_RE, parseExtraUri, toExtraUri, b64DecodeLoose } from './share-protocols'

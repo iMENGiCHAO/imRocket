@@ -50,6 +50,14 @@ async function main() {
   const r6 = migrateSettings({ ...r5.settings, autoUpdateMin: 0, simpleMode: false })
   ok(r6.changed === false && r6.settings.autoUpdateMin === 0 && r6.settings.simpleMode === false, '已升级用户的选择应被尊重')
 
+  // v3 → v4：安全默认，升级后 TUN 先关闭，必须用户显式重新开启
+  const r7 = migrateSettings({ schemaVersion: 3, tun: { enable: true, stack: 'mixed' }, mixedPort: 7897 })
+  ok(r7.changed === true && r7.from === 3 && r7.to === SETTINGS_SCHEMA_VERSION, 'v3 → v' + SETTINGS_SCHEMA_VERSION)
+  ok(r7.settings.tun && r7.settings.tun.enable === false, '升级后 tun.enable 应强制为 false: ' + JSON.stringify(r7.settings.tun))
+  ok(r7.settings.tun.stack === 'mixed' && r7.settings.mixedPort === 7897, 'v4 迁移不得丢 TUN 栈/端口设置')
+  const r8 = migrateSettings({ ...r7.settings, tun: { enable: true, stack: 'mixed' } })
+  ok(r8.changed === false && r8.settings.tun.enable === true, 'v4 用户显式重新开启 TUN 后应被尊重（不再被迁移关闭）')
+
   console.log('\nPASS=' + pass + ' FAIL=' + fail)
   process.exit(fail > 0 ? 1 : 0)
 }

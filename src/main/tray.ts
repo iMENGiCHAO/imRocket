@@ -6,12 +6,31 @@ let tray: Tray | null = null
 
 /** 菜单栏实时状态：连接状态 + 上下行速率 */
 let trayState: { running: boolean; hasNode: boolean; up: number; down: number; tun: boolean } = { running: false, hasNode: false, up: 0, down: 0, tun: false }
+let trafficMenuItem: Electron.MenuItem | null = null
+let statusMenuItem: Electron.MenuItem | null = null
 
-/** 更新菜单栏状态（由主进程在流量/状态变化时调用） */
+function fmtRate(v: number): string {
+  if (!v || v <= 0) return '0 B/s'
+  if (v < 1024) return v + ' B/s'
+  if (v < 1024 * 1024) return (v / 1024).toFixed(1) + ' KB/s'
+  return (v / 1024 / 1024).toFixed(1) + ' MB/s'
+}
+
+/** 更新菜单栏状态（由主进程在状态变化时调用） */
 export function setTrayState(st: Partial<typeof trayState>): void {
   trayState = { ...trayState, ...st }
   applyTrayImage()
   refreshTrayMenu(getWinRef)
+}
+
+/** 每秒流量推送时只原地更新托盘菜单里的速率与状态两项（不重建菜单，打开菜单时数字也实时跳动，与主界面联动） */
+export function updateTrayTraffic(up: number, down: number): void {
+  if (trafficMenuItem && trayState.up === up && trayState.down === down) return
+  trayState.up = Math.max(0, Number(up) || 0)
+  trayState.down = Math.max(0, Number(down) || 0)
+  if (trafficMenuItem) trafficMenuItem.label = '↑ ' + fmtRate(trayState.up) + '   ↓ ' + fmtRate(trayState.down)
+  if (statusMenuItem) statusMenuItem.label = trayState.running && trayState.hasNode ? '状态：已连接' : (trayState.running ? '状态：内核运行（无节点）' : '状态：未连接')
+  applyTrayImage()
 }
 
 /** 菜单栏点击动作绑定 */
@@ -58,12 +77,6 @@ export function refreshTrayMenu(getWin: () => BrowserWindow | null): void {
   if (!tray) return
   const s = loadSettings()
   const nodeMenu = proxySnapshot ? buildNodeMenu(proxySnapshot) : { label: '节点（内核未运行）', enabled: false }
-  const fmtRate = (v: number): string => {
-    if (!v || v <= 0) return '0 B/s'
-    if (v < 1024) return v + ' B/s'
-    if (v < 1024 * 1024) return (v / 1024).toFixed(1) + ' KB/s'
-    return (v / 1024 / 1024).toFixed(1) + ' MB/s'
-  }
   const menu = Menu.buildFromTemplate([
     /* ── 快捷操作区（最常用置顶）── */
     {
@@ -102,6 +115,8 @@ export function refreshTrayMenu(getWin: () => BrowserWindow | null): void {
     { type: 'separator' },
     { label: '退出梦火箭', click: () => app.quit() }
   ])
+  trafficMenuItem = menu.items.find((i) => String(i.label || '').startsWith('↑ ')) || null
+  statusMenuItem = menu.items.find((i) => String(i.label || '').startsWith('状态：')) || null
   tray.setContextMenu(menu)
 }
 
