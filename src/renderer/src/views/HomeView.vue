@@ -280,11 +280,11 @@ async function toggleConnection() { await toggleConnect() }
 <template>
   <div class="navbar">
     <div class="nav-left">
-      <button class="nav-iconbtn" @click="openScan" aria-label="扫码导入"><Icon name="scan" :size="22" /></button>
+      <button class="nav-iconbtn" @click="openScan" aria-label="扫码导入" title="扫码导入订阅或节点"><Icon name="scan" :size="22" /></button>
     </div>
     <div class="nav-title">梦火箭</div>
     <div class="nav-right">
-      <button class="nav-iconbtn" @click="go('subs')" aria-label="添加订阅或节点"><Icon name="plus" :size="23" /></button>
+      <button class="nav-iconbtn" @click="go('subs')" aria-label="添加订阅或节点" title="添加订阅或节点"><Icon name="plus" :size="23" /></button>
     </div>
   </div>
 
@@ -294,7 +294,7 @@ async function toggleConnection() { await toggleConnect() }
       <Icon name="rocket" :size="22" class="sr-ic" />
       <div class="sr-top-name">{{ running ? '已连接' : '未连接' }}</div>
       <span v-if="running && currentGate && currentGate !== '—'" class="sr-top-sub">{{ currentGate }}</span>
-      <button class="sr-switch" :class="{ on: running }" @click.stop="toggleConnection" :aria-label="running ? '断开连接' : '连接'"></button>
+      <button class="sr-switch" :class="{ on: running }" @click.stop="toggleConnection" :aria-label="running ? '断开连接' : '连接'" :title="running ? '点击断开连接' : '点击开始连接'"></button>
     </div>
     <div role="button" tabindex="0" v-kb class="sr-top-row" @click="go('route')" aria-label="全局路由">
       <Icon name="compass" :size="20" class="sr-ic" />
@@ -314,29 +314,29 @@ async function toggleConnection() { await toggleConnect() }
 
   <!-- ===== 灰带工具区（右对齐：测速 / 更新订阅 / 更多） ===== -->
   <div class="home-tools">
-    <button class="home-tool" :disabled="testing || S.testingAll" @click="testAll" aria-label="测试全部节点延迟"><Icon name="timer" :size="22" /></button>
-    <button class="home-tool" :disabled="testing" @click="refreshAll" aria-label="更新全部订阅"><Icon name="refresh" :size="20" /></button>
-    <button class="home-tool" @click="showMore = true" aria-label="更多操作"><Icon name="ellipsis" :size="22" /></button>
+    <button class="home-tool" :disabled="testing || S.testingAll" @click="testAll" aria-label="测试全部节点延迟" title="测速：测试全部节点延迟"><Icon name="timer" :size="22" /></button>
+    <button class="home-tool" :disabled="testing" @click="refreshAll" aria-label="更新全部订阅" title="更新全部订阅"><Icon name="refresh" :size="20" /></button>
+    <button class="home-tool" @click="showMore = true" aria-label="更多操作" title="更多：排序 / 刷新 / 全部测速"><Icon name="ellipsis" :size="22" /></button>
   </div>
 
   <!-- ===== 服务器分组：所有订阅 + 节点在同一个分组列表里 ===== -->
   <div class="section" v-if="S.subs.length">
     <div class="srv-header">
       <span class="srv-title">服务器</span>
-      <button class="cg-iconbtn" @click="showMore = true" aria-label="排序与更多"><Icon name="ellipsis" :size="18" /></button>
+      <button class="cg-iconbtn" @click="showMore = true" aria-label="排序与更多" title="排序与更多"><Icon name="ellipsis" :size="18" /></button>
     </div>
     <div class="group">
       <template v-for="s in S.subs" :key="s.id">
         <div class="row sub-head-row" @contextmenu.prevent="subMenu = subMenu?.id === s.id ? null : s">
-          <button class="sub-expand" :class="{ open: expanded[s.id] }" @click="toggleExpand(s.id)" aria-label="展开或折叠订阅节点">
+          <button class="sub-expand" :class="{ open: expanded[s.id] }" @click="toggleExpand(s.id)" aria-label="展开或折叠订阅节点" :title="expanded[s.id] ? '收起订阅节点' : '展开订阅节点'">
             <span class="rot"><Icon name="chevron-right" :size="16" /></span>
           </button>
           <div role="button" tabindex="0" v-kb class="sub-head-main" @click="toggleExpand(s.id)" aria-label="展开订阅">
             <div class="sub-head-name">{{ s.name }}</div>
             <div class="sub-head-time">{{ fmtSubTime(s.updatedAt) }}</div>
           </div>
-          <button class="row-act" @click.stop="refreshSub(s.id)" aria-label="刷新订阅"><Icon name="refresh" :size="17" /></button>
-          <button class="row-act" @click.stop="subMenu = subMenu?.id === s.id ? null : s" aria-label="订阅详情"><Icon name="info" :size="18" /></button>
+          <button class="row-act" @click.stop="refreshSub(s.id)" aria-label="刷新订阅" title="更新该订阅"><Icon name="refresh" :size="17" /></button>
+          <button class="row-act" @click.stop="subMenu = subMenu?.id === s.id ? null : s" aria-label="订阅详情" title="订阅详情与操作"><Icon name="info" :size="18" /></button>
         </div>
 
         <template v-if="expanded[s.id]">
@@ -347,8 +347,8 @@ async function toggleConnection() { await toggleConnect() }
               <div class="node-item-name">{{ n.name }}</div>
               <div class="node-item-proto">{{ protoLine(n) }}</div>
             </div>
-            <span class="node-delay" :class="delayCls(n.name)" role="button" tabindex="0" v-kb @click.stop="singleTest(n.name)" aria-label="测试该节点延迟">{{ testingNode === n.name ? '…' : (delayOf(n.name) || '—') }}</span>
-            <button class="row-act" @click.stop="openDetail(n)" aria-label="节点详情"><Icon name="info" :size="18" /></button>
+            <span class="node-delay" :class="delayCls(n.name)" role="button" tabindex="0" v-kb @click.stop="singleTest(n.name)" aria-label="测试该节点延迟" title="测速：测试该节点延迟">{{ testingNode === n.name ? '…' : (delayOf(n.name) || '—') }}</span>
+            <button class="row-act" @click.stop="openDetail(n)" aria-label="节点详情" title="节点详情"><Icon name="info" :size="18" /></button>
           </div>
           <div v-if="(subNodes[s.id] || []).length > (nodeLimit[s.id] || 40)" class="row load-more"
             @click="loadMoreNodes(s.id, (subNodes[s.id] || []).length)">

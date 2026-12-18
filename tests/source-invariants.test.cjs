@@ -758,6 +758,9 @@ test('成品回归：Toast 可见性 / 切页滚动与流量历史 / 删除二�
   ok(!/__xhjQrTestPath/.test(subs), '订阅页仍残留调试二维码后门')
   const nodes = fs.readFileSync(path.join(base, 'src/renderer/src/views/NodesView.vue'), 'utf-8')
   ok(nodes.includes("String(n.type || '').toUpperCase()") && nodes.includes("'节点 ' + n.name"), '节点协议名未统一大写或行缺少可读标签')
+  const home = fs.readFileSync(path.join(base, 'src/renderer/src/views/HomeView.vue'), 'utf-8')
+  const toolTitles = [...home.matchAll(/class="home-tool"[^>]*title="([^"]+)"/g)].map((m) => m[1])
+  ok(toolTitles.length === 3 && toolTitles.some((t) => t.includes('测速')) && toolTitles.some((t) => t.includes('更新')), '首页三个工具小图标缺中文悬停提示')
 })
 
 console.log('\n==============================')
