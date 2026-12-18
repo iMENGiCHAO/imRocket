@@ -2175,6 +2175,9 @@ input.sr-inline-input.w150 { width: 150px !important; }
   --neu-press: rgba(20,22,30,0.035);
   --neu-glow: 0 0 0 1px rgba(255,122,26,0.28), 0 6px 18px rgba(255,122,26,0.30);
   --neu-blob: radial-gradient(120% 90% at 92% 0%, rgba(255,122,26,0.18), rgba(255,122,26,0) 58%);
+  --neu-accent-edge: rgba(255,255,255,0.22);
+  --neu-accent-soft: rgba(255,122,26,0.12);
+  --neu-knob-shadow: 0 3px 8px rgba(0,0,0,0.30);
   --motion-liquid: cubic-bezier(.22,.9,.28,1.18);
 }
 
@@ -2190,6 +2193,9 @@ input.sr-inline-input.w150 { width: 150px !important; }
     --neu-press: rgba(255,255,255,0.035);
     --neu-glow: 0 0 0 1px rgba(255,122,26,0.38), 0 6px 22px rgba(255,122,26,0.35);
     --neu-blob: radial-gradient(120% 90% at 92% 0%, rgba(255,122,26,0.22), rgba(255,122,26,0) 58%);
+    --neu-accent-edge: rgba(255,255,255,0.18);
+    --neu-accent-soft: rgba(255,122,26,0.16);
+    --neu-knob-shadow: 0 3px 8px rgba(0,0,0,0.55);
   }
 }
 
@@ -2204,6 +2210,9 @@ input.sr-inline-input.w150 { width: 150px !important; }
   --neu-press: rgba(255,255,255,0.035);
   --neu-glow: 0 0 0 1px rgba(255,122,26,0.38), 0 6px 22px rgba(255,122,26,0.35);
   --neu-blob: radial-gradient(120% 90% at 92% 0%, rgba(255,122,26,0.22), rgba(255,122,26,0) 58%);
+  --neu-accent-edge: rgba(255,255,255,0.18);
+  --neu-accent-soft: rgba(255,122,26,0.16);
+  --neu-knob-shadow: 0 3px 8px rgba(0,0,0,0.55);
 }
 
 /* 卡片与列表：同一块软胶，去掉玻璃的半透明叠加 */
@@ -2260,7 +2269,7 @@ input.sr-inline-input.w150 { width: 150px !important; }
 }
 .sr-switch.on {
   background: linear-gradient(135deg, var(--neu-accent-2), var(--neu-accent)) !important;
-  border-color: rgba(255,255,255,0.22) !important;
+  border-color: var(--neu-accent-edge) !important;
   box-shadow: var(--neu-glow) !important;
 }
 .sr-switch::after {
@@ -2268,8 +2277,8 @@ input.sr-inline-input.w150 { width: 150px !important; }
   height: 28px !important;
   top: 2px !important;
   left: 2px !important;
-  background: #fff !important;
-  box-shadow: 0 3px 8px rgba(0,0,0,0.30) !important;
+  background: var(--knob) !important;
+  box-shadow: var(--neu-knob-shadow) !important;
   transition: left 260ms var(--motion-liquid), width 180ms var(--motion-liquid) !important;
 }
 .sr-switch.on::after { left: 24px !important; }
@@ -2375,7 +2384,7 @@ input.sr-inline-input.w150 { width: 150px !important; }
 }
 .config-hero-ico,
 .config-empty-ico {
-  background: rgba(255,122,26,0.12) !important;
+  background: var(--neu-accent-soft) !important;
   color: var(--neu-accent) !important;
   box-shadow: var(--neu-out-sm);
   border-radius: 13px !important;

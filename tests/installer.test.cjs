@@ -19,12 +19,13 @@ test.before(async () => {
 const pkg = require('../package.json')
 function findDmg() {
   const dir = path.join(__dirname, '..', 'dist')
+  // 构建产物可能叫「梦火箭-0.2.0-universal.dmg」，发布时也可能改为 ASCII 名「imRocket-0.2.0-universal.dmg」
+  let all = []
+  try { all = fs.readdirSync(dir).filter((f) => f.endsWith('.dmg') && f.includes(pkg.version)) } catch { all = [] }
   const prefix = `${pkg.productName}-${pkg.version}`
-  let files = []
-  try { files = fs.readdirSync(dir).filter((f) => f.startsWith(prefix) && f.endsWith('.dmg')) } catch { return path.join(dir, prefix + '.dmg') }
-  // 优先 universal 包；旧测试产物（-x64 / 无后缀）只在没有 universal 时使用
-  const universal = files.find((f) => f.includes('universal'))
-  return path.join(dir, universal || files[0] || `${prefix}.dmg`)
+  // 优先 universal 包；再退到同版本任意 dmg；最后回退到约定文件名（用于给出明确报错）
+  const universal = all.find((f) => f.includes('universal'))
+  return path.join(dir, universal || all[0] || `${prefix}.dmg`)
 }
 const DMG = findDmg()
 

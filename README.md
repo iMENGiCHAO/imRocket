@@ -101,7 +101,7 @@
 | 架构 | macOS **universal**（x86_64 + arm64 双架构，Electron 45 / Chromium 142） |
 | 系统要求 | macOS **13.0+**（Electron 45 的最低系统版本） |
 | 内核 | mihomo **v1.19.35**，按 CPU 架构分别加载 `mihomo-x64` / `mihomo-arm64` |
-| 签名 | 本机构建为 **ad-hoc 签名**，未做 Apple 公证；对外分发前需换 Developer ID 证书重签并公证（见「开发与构建」） |
+| 签名 | 发布包为 **ad-hoc 签名**（没有 Developer ID、未公证），首次打开按下方步骤放行即可 |
 
 **首次打开（未签名应用）**
 
@@ -231,7 +231,8 @@ docs/                     界面截图与项目文档
 
 - macOS 13.0+
 - Node.js 20+（CI 使用 Node 20；本机也可用更新的 LTS）
-- 仓库已内置 `resources/bin/mihomo-x64`、`mihomo-arm64` 与 `resources/geo/`，无需首次启动再下载
+- **Git LFS**（`brew install git-lfs && git lfs install`）：`resources/bin/*`（两份内核，约 118 MB）与 `resources/geo/*`（约 21 MB）由 Git LFS 托管，克隆前装好即可自动还原
+- 仓库已内置 `resources/bin/mihomo-x64`、`mihomo-arm64` 与 `resources/geo/`，无需首次启动再下载；如果克隆后这些文件只有一百多字节（`version https://git-lfs.github.com/spec/v1` 开头的指针文本），执行 `git lfs pull` 还原真实文件
 - 打包 universal 包时 electron-builder 会下载 x64 / arm64 两份 Electron；国内网络可设置 `ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/`
 
 ```bash
