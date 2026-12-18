@@ -2,6 +2,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { S, toggleConnect, loadProxies, loadSubs, toast, delayClass, delayText, testAll, go, sortNodes, setSortMode } from '../state'
 import Icon from '../components/Icon.vue'
+import ConfirmSheet from '../components/ConfirmSheet.vue'
 
 const running = computed(() => !!S.core?.running)
 const currentGate = computed(() => {
@@ -19,6 +20,7 @@ const testing = ref(false)
 const testingNode = ref('')
 const detail = ref<any | null>(null)
 const subMenu = ref<any | null>(null)
+const confirmRemoveSub = ref<any | null>(null)
 const showMore = ref(false)
 
 async function reloadHome() {
@@ -219,7 +221,7 @@ async function copySubUrl(s: any) {
 }
 
 async function removeSub(id: string) {
-  try { await window.api.removeSub(id); await loadSubs(); subNodes.value = await window.api.subNodes(); toast('已删除订阅') }
+  try { await window.api.removeSub(id); await loadSubs(); await loadProxies(); subNodes.value = await window.api.subNodes(); toast('已删除订阅') }
   catch (e: any) { toast('删除失败：' + (e.message || e), true) }
 }
 
@@ -366,13 +368,17 @@ async function toggleConnection() { await toggleConnect() }
         <div role="button" tabindex="0" v-kb class="sr-sheet-row" @click="testSub(subMenu.id); subMenu = null" aria-label="测试延迟"><span>测试延迟</span></div>
         <div role="button" tabindex="0" v-kb class="sr-sheet-row" @click="copySubUrl(subMenu); subMenu = null" aria-label="复制链接"><span>复制链接</span></div>
         <div role="button" tabindex="0" v-kb class="sr-sheet-row" @click="go('subs'); subMenu = null" aria-label="管理订阅"><span>管理订阅</span></div>
-        <div role="button" tabindex="0" v-kb class="sr-sheet-row" @click="removeSub(subMenu.id); subMenu = null" aria-label="删除订阅"><span style="color:var(--red)">删除订阅</span></div>
+        <div role="button" tabindex="0" v-kb class="sr-sheet-row" @click="confirmRemoveSub = subMenu; subMenu = null" aria-label="删除订阅"><span style="color:var(--red)">删除订阅</span></div>
       </div>
       <div class="sr-sheet-btns">
         <button class="sr-sheet-btn" @click="subMenu = null" aria-label="取消">取消</button>
       </div>
     </div>
   </div>
+
+  <ConfirmSheet :open="!!confirmRemoveSub" title="删除订阅"
+    :message="'将删除「' + (confirmRemoveSub?.name || '') + '」及其节点，本地节点数据无法恢复。'"
+    confirm-text="删除" @cancel="confirmRemoveSub = null" @confirm="confirmRemoveSub && removeSub(confirmRemoveSub.id); confirmRemoveSub = null" />
 
   <div v-if="!S.subs.length" class="home-empty">
     <div class="home-empty-orb"><Icon name="rocket" :size="34" /></div>

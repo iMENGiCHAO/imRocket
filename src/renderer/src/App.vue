@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { onMounted, onBeforeUnmount, watch } from 'vue'
-import { S, loadSettings, loadCore, loadProxies, loadSubs, switchTab, toast, testAll } from './state'
+import { onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
+import { S, loadSettings, loadCore, loadProxies, loadSubs, switchTab, toast, testAll, recordTrafficHistory } from './state'
 import Icon from './components/Icon.vue'
 import HomeView from './views/HomeView.vue'
 import NodesView from './views/NodesView.vue'
@@ -44,11 +44,35 @@ watch(
 
 let offs: Array<() => void> = []
 let poll: any = null
+let histTimer: any = null
+
+/** 每个页面记住自己的滚动位置：切 Tab 从顶部开始，返回上一级恢复原位置 */
+const scrollByPage: Record<string, number> = {}
+watch(
+  () => S.page,
+  async (to, from) => {
+    const cur = document.querySelector('.screen') as HTMLElement | null
+    if (!cur) return
+    if (from) scrollByPage[from] = cur.scrollTop
+    await nextTick()
+    const el = document.querySelector('.screen') as HTMLElement | null
+    if (!el) return
+    const saved = scrollByPage[to] || 0
+    // 全局 .screen 开启了 scroll-behavior: smooth；切页恢复必须瞬时跳转，否则会看到页面自己滚动
+    const prev = el.style.scrollBehavior
+    el.style.scrollBehavior = 'auto'
+    el.scrollTop = Math.min(saved, Math.max(0, el.scrollHeight - el.clientHeight))
+    void el.offsetHeight
+    el.style.scrollBehavior = prev
+  }
+)
 
 /** 机身等比缩放：窗口装不下 424×896 时整体缩小，保证 iPhone 机身始终完整可见 */
 
 onMounted(async () => {
   await Promise.all([loadSettings(), loadCore(), loadProxies(), loadSubs()])
+  // 流量曲线历史独立于「数据」页生命周期：切走再切回仍有最近 48 秒曲线，开机即开始采样
+  histTimer = setInterval(() => recordTrafficHistory(S.traffic.up, S.traffic.down), 1000)
 
   // 资源护栏：mihomo 每秒推送一次流量/连接/日志。
   // 直接逐条写响应式状态会让 Vue 每秒重算整棵依赖树 —— 改为节流 + 批量合并。
@@ -150,7 +174,7 @@ onMounted(async () => {
   }, 2000)
 })
 
-onBeforeUnmount(() => { offs.forEach((f) => f()); if (poll) clearInterval(poll) })
+onBeforeUnmount(() => { offs.forEach((f) => f()); if (poll) clearInterval(poll); if (histTimer) clearInterval(histTimer) })
 </script>
 
 <template>
@@ -179,7 +203,7 @@ onBeforeUnmount(() => { offs.forEach((f) => f()); if (poll) clearInterval(poll) 
       </div>
 
       <div class="tabbar">
-        <div role="button" tabindex="0" v-kb v-for="t in tabs" :key="t.id" class="tab" :class="{ active: (rootOf[S.page] || S.page) === t.id }" @click="switchTab(t.id)" aria-label="tab">
+        <div role="button" tabindex="0" v-kb v-for="t in tabs" :key="t.id" class="tab" :class="{ active: (rootOf[S.page] || S.page) === t.id }" @click="switchTab(t.id)" :aria-label="t.label">
           <Icon :name="t.icon" :size="24" />
           <span class="tab-label">{{ t.label }}</span>
         </div>

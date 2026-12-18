@@ -728,6 +728,38 @@ test('死功能接线：自定义分组删除 / 节点长按测速菜单 / 分�
   ok(pre.includes("shareAllNodes: () => ipcRenderer.invoke('nodes:shareAll')"), 'preload 缺分享全部接口')
 })
 
+test('成品回归：Toast 可见性 / 切页滚动与流量历史 / 删除二次确认 / 内核 pid 清理', () => {
+  const css = fs.readFileSync(path.join(base, 'src/renderer/src/style.css'), 'utf-8')
+  // 末尾玻璃组不得再把 .toast 盖成浅色底（会配白字变空白框）
+  const glassGroups = [...css.matchAll(/([^{}]+)\{\s*background:\s*var\(--lg-surface-strong\)\s*!important/g)]
+  ok(glassGroups.length > 0 && glassGroups.every((m) => !/\.toast\b/.test(m[1])), '浅色玻璃组又覆盖了 .toast 背景')
+  ok(/\.toast\s*\{[^}]*background:\s*var\(--lg-toast-bg\)\s*!important[^}]*color:\s*var\(--lg-toast-text\)\s*!important/.test(css), '.toast 必须同时指定深色背景与白字')
+  ok(/\.log-msg\s*\{[^}]*word-break:\s*normal/.test(css), '日志正文不应 break-all 拆词')
+
+  const app = fs.readFileSync(path.join(base, 'src/renderer/src/App.vue'), 'utf-8')
+  ok(app.includes('recordTrafficHistory') && app.includes('scrollByPage'), 'App 未统一采样流量历史或记忆切页滚动')
+  ok(app.includes(':aria-label="t.label"'), '底部 Tab 仍缺少可读 aria-label')
+  const state = fs.readFileSync(path.join(base, 'src/renderer/src/state.ts'), 'utf-8')
+  ok(state.includes('export const trafficHistory') && state.includes('TRAFFIC_HISTORY_POINTS'), 'state 未共享流量曲线历史')
+  const data = fs.readFileSync(path.join(base, 'src/renderer/src/views/DataView.vue'), 'utf-8')
+  ok(data.includes('trafficHistory') && data.includes('padHistory'), '数据页未使用共享流量历史（切页会丢曲线）')
+
+  const core = fs.readFileSync(path.join(base, 'src/main/core.ts'), 'utf-8')
+  ok(/export async function stopCore[\s\S]{0,700}coreState\.pid\s*=\s*0/.test(core), 'stopCore 未清 pid')
+  ok(/if \(child !== proc\) return/.test(core), '旧内核异步退出可能误伤新内核（缺 proc 身份校验）')
+
+  for (const f of ['HomeView.vue', 'SubsView.vue', 'NodesView.vue', 'ConfigView.vue', 'SettingsView.vue']) {
+    const s = fs.readFileSync(path.join(base, 'src/renderer/src/views', f), 'utf-8')
+    ok(s.includes('ConfirmSheet') && s.includes('confirm-text='), f + ' 危险操作缺二次确认弹层')
+  }
+  const settings = fs.readFileSync(path.join(base, 'src/renderer/src/views/SettingsView.vue'), 'utf-8')
+  ok(/async function resetAll[\s\S]{0,500}loadSettings\(\)[\s\S]{0,80}loadCore\(\)[\s\S]{0,80}loadProxies\(\)/.test(settings), '重置设置后未刷新渲染层状态')
+  const subs = fs.readFileSync(path.join(base, 'src/renderer/src/views/SubsView.vue'), 'utf-8')
+  ok(!/__xhjQrTestPath/.test(subs), '订阅页仍残留调试二维码后门')
+  const nodes = fs.readFileSync(path.join(base, 'src/renderer/src/views/NodesView.vue'), 'utf-8')
+  ok(nodes.includes("String(n.type || '').toUpperCase()") && nodes.includes("'节点 ' + n.name"), '节点协议名未统一大写或行缺少可读标签')
+})
+
 console.log('\n==============================')
 console.log('PASS=' + pass + ' FAIL=' + fail)
 if (fail) { console.log('\n失败明细:'); failures.forEach(f => console.log(' - ' + f)); process.exit(1) }

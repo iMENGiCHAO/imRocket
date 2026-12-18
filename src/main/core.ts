@@ -171,13 +171,17 @@ export async function startCore(): Promise<void> {
     throw new Error(coreState.lastError)
   }
   intentionalStop = false
-  child = spawn(bin, ['-d', coreHome(), '-f', configPath()], { stdio: ['ignore', 'pipe', 'pipe'] })
-  coreState.pid = child.pid ?? 0
-  child.stdout?.on('data', (d) => String(d).split('\n').filter(Boolean).forEach(pushLog))
-  child.stderr?.on('data', (d) => String(d).split('\n').filter(Boolean).forEach(pushLog))
-  child.on('exit', (code) => {
+  const proc = spawn(bin, ['-d', coreHome(), '-f', configPath()], { stdio: ['ignore', 'pipe', 'pipe'] })
+  child = proc
+  coreState.pid = proc.pid ?? 0
+  proc.stdout?.on('data', (d) => String(d).split('\n').filter(Boolean).forEach(pushLog))
+  proc.stderr?.on('data', (d) => String(d).split('\n').filter(Boolean).forEach(pushLog))
+  proc.on('exit', (code) => {
+    // 旧进程在 stopCore 之后才退出时（子进程退出事件异步到达），不能影响已经启动的新内核
+    if (child !== proc) return
     pushLog('[core] exited code=' + code)
     coreState.running = false
+    coreState.pid = 0
     try { coreExitHook && coreExitHook() } catch { /* hook 失败不影响退出处理 */ }
     coreState.lastExit = code === null ? null : code
     child = null
@@ -191,6 +195,13 @@ export async function startCore(): Promise<void> {
   const ok = await waitReady(30000)
   if (!ok) {
     coreState.lastError = '内核启动超时: ' + coreState.logs.slice(-3).join(' | ')
+    // 启动失败必须释放半死进程，否则后续重试会被 child 非空直接挡回
+    if (child === proc) {
+      try { proc.kill('SIGKILL') } catch { /* 已退出 */ }
+      child = null
+    }
+    coreState.running = false
+    coreState.pid = 0
     throw new Error(coreState.lastError)
   }
   coreState.running = true
@@ -201,8 +212,29 @@ export async function startCore(): Promise<void> {
 
 export async function stopCore(): Promise<void> {
   intentionalStop = true
-  if (child) { child.kill('SIGTERM'); child = null }
+  const proc = child
+  child = null
   coreState.running = false
+  coreState.pid = 0
+  if (proc && proc.exitCode === null) {
+    // 等旧进程真正退出，避免紧接着 startCore 时旧进程还占着端口/在退出回调里误伤新进程
+    await new Promise<void>((resolve) => {
+      let settled = false
+      let timer: ReturnType<typeof setTimeout> | null = null
+      const done = (): void => {
+        if (settled) return
+        settled = true
+        if (timer) clearTimeout(timer)
+        resolve()
+      }
+      proc.once('exit', done)
+      timer = setTimeout(() => {
+        try { if (proc.exitCode === null) proc.kill('SIGKILL') } catch { /* 已退出 */ }
+        done()
+      }, 1200)
+      try { proc.kill('SIGTERM') } catch { done() }
+    })
+  }
   try { coreExitHook && coreExitHook() } catch { /* hook 失败不影响停止 */ }
 }
 

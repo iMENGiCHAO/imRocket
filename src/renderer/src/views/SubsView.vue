@@ -2,6 +2,7 @@
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { S, loadSubs, loadProxies, toast, back } from '../state'
 import Icon from '../components/Icon.vue'
+import ConfirmSheet from '../components/ConfirmSheet.vue'
 import jsQR from 'jsqr'
 
 const url = ref('')
@@ -75,8 +76,7 @@ onBeforeUnmount(() => window.removeEventListener('xhj-scan-qr', onAutoScan))
 async function scanQr() {
   busy.value = 'qr'
   try {
-    const tp = (window as any).__xhjQrTestPath
-    const r = await window.api.pickQrImage(typeof tp === 'string' ? tp : undefined)
+    const r = await window.api.pickQrImage()
     if (!r || r.canceled) { busy.value = ''; return }
     if (!r.ok || !r.dataUrl) { toast('读取图片失败：' + (r.message || ''), true); busy.value = ''; return }
     const text = await decodeQrFromDataUrl(r.dataUrl)
@@ -127,6 +127,7 @@ async function remove(id: string) {
 
 // ---- 订阅右键菜单（交互-P0-1）：更新 / 测试全部 / 编辑 / 删除 ----
 const subMenu = ref<{ x: number; y: number; sub: any } | null>(null)
+const removeConfirm = ref<any | null>(null)
 const editForm = ref<{ id: string; name: string; url: string } | null>(null)
 
 function openSubMenu(ev: MouseEvent, s: any) {
@@ -194,9 +195,14 @@ async function saveFilter() {
   busy.value = ''
 }
 
-async function menuRemove(s: any) {
+function menuRemove(s: any) {
   subMenu.value = null
-  await remove(s.id)
+  removeConfirm.value = s
+}
+async function confirmRemove() {
+  const s = removeConfirm.value
+  removeConfirm.value = null
+  if (s) await remove(s.id)
 }
 </script>
 
@@ -311,4 +317,7 @@ async function menuRemove(s: any) {
       </div>
     </div>
   </div>
+  <ConfirmSheet :open="!!removeConfirm" title="删除订阅"
+    :message="'将删除「' + (removeConfirm?.name || '') + '」及其节点，本地节点数据无法恢复。'"
+    confirm-text="删除" @cancel="removeConfirm = null" @confirm="confirmRemove" />
 </template>

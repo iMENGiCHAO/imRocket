@@ -81,6 +81,16 @@ export function sortNodes<T extends { name: string }>(list: T[]): T[] {
   return out
 }
 
+export const TRAFFIC_HISTORY_POINTS = 48
+/** 最近 48 秒实时速率采样：由 App 统一采样，切页不丢历史 */
+export const trafficHistory = reactive({ up: [] as number[], down: [] as number[] })
+export function recordTrafficHistory(up: number, down: number): void {
+  trafficHistory.up.push(Number(up) || 0)
+  trafficHistory.down.push(Number(down) || 0)
+  if (trafficHistory.up.length > TRAFFIC_HISTORY_POINTS) trafficHistory.up.splice(0, trafficHistory.up.length - TRAFFIC_HISTORY_POINTS)
+  if (trafficHistory.down.length > TRAFFIC_HISTORY_POINTS) trafficHistory.down.splice(0, trafficHistory.down.length - TRAFFIC_HISTORY_POINTS)
+}
+
 let toastTimer: any = null
 export function toast(t: string, err = false): void {
   S.toast = t

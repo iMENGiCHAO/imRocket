@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
-import { S, toast, loadSettings, loadRules, go } from '../state'
+import { S, toast, loadSettings, loadRules, loadCore, loadProxies, go } from '../state'
 import Icon from '../components/Icon.vue'
+import ConfirmSheet from '../components/ConfirmSheet.vue'
 import IosSelect from '../components/IosSelect.vue'
 
 const configPath = ref('')
@@ -11,6 +12,8 @@ const compileBusy = ref(false)
 const profiles = ref<any[]>([])
 const activeProfileId = ref('default')
 const profileMenu = ref<any | null>(null)
+const deleteConfirm = ref<any | null>(null)
+const resetConfirm = ref(false)
 const editor = ref<{ mode: 'new' | 'edit'; id: string; name: string; url: string; content: string } | null>(null)
 const editorBusy = ref(false)
 const renameOpen = ref<any | null>(null)
@@ -96,6 +99,7 @@ async function doDuplicateProfile(p: any) {
 }
 async function doDeleteProfile(p: any) {
   profileMenu.value = null
+  deleteConfirm.value = null
   const r = await window.api.deleteProfile(p.id)
   if (r?.ok) { await refreshProfiles(); toast('已删除配置：' + p.name) } else toast(r?.message || '删除失败', true)
 }
@@ -162,9 +166,12 @@ onMounted(async () => {
 })
 
 async function resetConfig() {
+  resetConfirm.value = false
   try {
     await window.api.resetSettings()
-    await loadSettings()
+    await Promise.all([loadSettings(), loadCore(), loadProxies(), loadRules()])
+    ruleCount.value = S.rules?.length || 0
+    await refreshProfiles()
     toast('已恢复默认配置并重启内核')
   } catch (e: any) { toast('恢复失败：' + (e.message || e), true) }
 }
@@ -234,7 +241,7 @@ const dnsMode = computed(() => S.settings?.dns?.enhancedMode || 'fake-ip')
           <div class="row-sub">Clash YAML：节点 / 规则 / 策略组</div></div>
         <span class="chev"><Icon name="chevron-right" :size="18" /></span>
       </div>
-      <div role="button" tabindex="0" v-kb class="row clickable" @click="resetConfig" aria-label="恢复默认配置">
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="resetConfirm = true" aria-label="恢复默认配置">
         <div class="icon"><Icon name="refresh" :size="18" /></div>
         <div class="row-main"><div class="row-title">恢复默认配置</div></div>
         <span class="chev"><Icon name="chevron-right" :size="18" /></span>
@@ -346,7 +353,7 @@ const dnsMode = computed(() => S.settings?.dns?.enhancedMode || 'fake-ip')
         <button class="sr-sheet-btn" @click="openRename(profileMenu)" aria-label="重命名配置">重新命名</button>
         <button v-if="profileMenu.source === 'remote'" class="sr-sheet-btn" @click="doUpdateProfile(profileMenu)" aria-label="更新配置">更新配置</button>
         <button class="sr-sheet-btn" @click="doExportProfile(profileMenu)" aria-label="导出配置">导出配置</button>
-        <button class="sr-sheet-btn sr-danger-text" @click="doDeleteProfile(profileMenu)" aria-label="删除配置">删除配置</button>
+        <button class="sr-sheet-btn sr-danger-text" @click="deleteConfirm = profileMenu; profileMenu = null" aria-label="删除配置">删除配置</button>
       </div>
       <div class="sr-sheet-btns" style="margin-top:10px">
         <button class="sr-sheet-btn" aria-label="关闭配置菜单" @click="profileMenu = null">取消</button>
@@ -397,4 +404,10 @@ const dnsMode = computed(() => S.settings?.dns?.enhancedMode || 'fake-ip')
       </div>
     </div>
   </div>
+  <ConfirmSheet :open="!!deleteConfirm" title="删除配置"
+    :message="'将删除配置文件「' + (deleteConfirm?.name || '') + '」，此操作不可撤销。'"
+    confirm-text="删除" @cancel="deleteConfirm = null" @confirm="deleteConfirm && doDeleteProfile(deleteConfirm)" />
+  <ConfirmSheet :open="resetConfirm" title="恢复默认配置"
+    message="将恢复默认设置并重启内核，订阅与节点不会被删除。"
+    confirm-text="恢复" @cancel="resetConfirm = false" @confirm="resetConfig" />
 </template>

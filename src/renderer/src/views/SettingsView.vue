@@ -1,8 +1,9 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
-import { S, toast, toggleSysProxy, toggleTun, go, switchTab, toggleSortByPing } from '../state'
+import { S, toast, toggleSysProxy, toggleTun, go, switchTab, toggleSortByPing, loadSettings, loadCore, loadProxies } from '../state'
 import Icon from '../components/Icon.vue'
+import ConfirmSheet from '../components/ConfirmSheet.vue'
 import IosSelect from '../components/IosSelect.vue'
 import logoUrl from '../assets/logo.png'
 
@@ -11,12 +12,17 @@ import logoUrl from '../assets/logo.png'
 function openConfigDir() { window.api.openConfig() }
 async function testNotify() { try { await window.api.notifyTest(); toast('已发送测试通知') } catch (e: any) { toast('通知失败：' + (e.message || e), true) } }
 async function resetAll() {
-  await window.api.resetSettings()
-  switchTab('settings')
-  toast('已恢复默认设置')
+  try {
+    await window.api.resetSettings()
+    // 重置后主进程已把设置写回默认值并重启内核，渲染层必须重新拉取，否则界面还显示旧开关
+    await Promise.all([loadSettings(), loadCore(), loadProxies()])
+    switchTab('settings')
+    toast('已恢复默认设置')
+  } catch (e: any) { toast('重置失败：' + (e.message || e), true) }
 }
 
 const autoStart = ref(false)
+const resetConfirm = ref(false)
 
 // ---- 软件更新 ----
 const appVersion = ref('')
@@ -509,7 +515,7 @@ async function copyLan(url: string) {
   <div class="section">
     <div class="section-header">重置</div>
     <div class="group">
-      <div role="button" tabindex="0" v-kb class="row clickable" @click="resetAll()" aria-label="重置">
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="resetConfirm = true" aria-label="重置">
         <div class="icon blue"><Icon name="refresh" :size="18" /></div>
         <div class="row-main"><div class="row-title">重置</div>
           <div class="row-sub">恢复默认设置并重启内核</div></div>
@@ -590,4 +596,7 @@ async function copyLan(url: string) {
       </div>
     </div>
   </div>
+  <ConfirmSheet :open="resetConfirm" title="重置所有设置"
+    message="将恢复默认设置并重启内核，订阅与节点不会被删除。"
+    confirm-text="重置" @cancel="resetConfirm = false" @confirm="resetConfirm = false; resetAll()" />
 </template>

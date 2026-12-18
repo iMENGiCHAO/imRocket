@@ -2,6 +2,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { S, nodeList, currentNode, delayClass, delayText, testOne, testAll, selectNode, loadProxies, loadSubs, toast, back, sortNodes, setSortMode } from '../state'
 import Icon from '../components/Icon.vue'
+import ConfirmSheet from '../components/ConfirmSheet.vue'
 import IosSelect from '../components/IosSelect.vue'
 import qrcode from 'qrcode-generator'
 
@@ -179,6 +180,7 @@ function folderNodes(f: any): any[] {
 
 // ---- 节点右键菜单（交互-P0-1） ----
 const nodeMenu = ref<{ x: number; y: number; node: any } | null>(null)
+const deleteConfirm = ref<any | null>(null)
 const editForm = ref<{ oldName: string; name: string; server: string; port: number } | null>(null)
 const qr = ref<{ name: string; uri: string; svg: string } | null>(null)
 
@@ -262,13 +264,18 @@ async function saveEdit() {
     await loadProxies(); await loadSubs()
   } catch (e: any) { toast('保存失败：' + (e.message || e), true) }
 }
-async function menuDelete() {
+function menuDelete() {
   const m = nodeMenu.value; nodeMenu.value = null
-  if (!m) return
+  if (m) deleteConfirm.value = m.node
+}
+async function confirmDeleteNode() {
+  const node = deleteConfirm.value
+  deleteConfirm.value = null
+  if (!node) return
   try {
-    const r = await window.api.removeNodes([m.node.name])
+    const r = await window.api.removeNodes([node.name])
     toast(r?.removed ? '节点已删除' : '节点不存在或已删除')
-    selected.value = selected.value.filter((n) => n !== m.node.name)
+    selected.value = selected.value.filter((n) => n !== node.name)
     await loadProxies(); await loadSubs()
   } catch (e: any) { toast('删除失败：' + (e.message || e), true) }
 }
@@ -422,11 +429,11 @@ onMounted(async () => {
       <div v-if="!filtered.length" class="empty">没有节点，请先到订阅页导入</div>
       <div role="button" tabindex="0" type="button" v-for="n in visible" :key="n.name" class="node-row" :class="{ current: n.name === currentNode(), selected: selected.includes(n.name) }"
         @click="onRowClick(n)" @keydown.enter.prevent="onRowClick(n)" @keydown.space.prevent="onRowClick(n)"
-        @contextmenu.prevent="openNodeMenu($event, n)" aria-label="操作">
+        @contextmenu.prevent="openNodeMenu($event, n)" :aria-label="'节点 ' + n.name">
         <span v-if="editMode" class="check-box" :class="{ on: selected.includes(n.name) }"><Icon v-if="selected.includes(n.name)" name="check" :size="14" /></span>
         <div class="node-main">
           <div class="node-name">{{ n.name }}</div>
-          <div class="node-meta">{{ n.type }} · {{ n.server }}:{{ n.port }}</div>
+          <div class="node-meta">{{ String(n.type || '').toUpperCase() }} · {{ n.server }}:{{ n.port }}</div>
         </div>
         <span class="pill" :class="delayClass(n.name)">{{ delayText(n.name) || '--' }}</span>
         <button v-if="!editMode" class="btn btn-sm" :disabled="S.testing"
@@ -544,4 +551,7 @@ onMounted(async () => {
       </div>
     </div>
   </div>
+  <ConfirmSheet :open="!!deleteConfirm" title="删除节点"
+    :message="'将从订阅或本地节点中移除「' + (deleteConfirm?.name || '') + '」，此操作不可撤销。'"
+    confirm-text="删除" @cancel="deleteConfirm = null" @confirm="confirmDeleteNode" />
 </template>

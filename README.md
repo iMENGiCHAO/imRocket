@@ -14,7 +14,7 @@
 | | |
 |---|---|
 | 版本 | **v0.1.0**（基线，后续以此版本迭代升级 / 拓展） |
-| 下载文件名 | `imRocket-0.1.0.dmg`（GitHub 资产名用 ASCII，中文名会被吞） |
+| 下载文件名 | `imRocket-0.1.0.dmg`（GitHub 资产名会丢弃非 ASCII 字符，故用英文；下载后重命名为 `梦火箭-0.1.0.dmg` 即可） |
 | 架构 | macOS **x64**（Intel），兼容老机型 |
 | 签名 | ⚠️ **未签名**，首次打开需在「系统设置 → 隐私与安全性」放行，或 `xattr -d com.apple.quarantine /Applications/梦火箭.app` |
 | 内核 | mihomo **compatible**（GOAMD64=v1），内置于 `resources/bin/mihomo` |
@@ -66,7 +66,7 @@ npm run dist       # 构建并打出 DMG
 ## 🧪 测试
 
 ```bash
-bash tests/run-all.sh        # 全量门禁（40 套件 / 682 断言）
+bash tests/run-all.sh        # 全量门禁（41 套件 / 701 断言）
 bash scripts/check-no-secrets.sh   # 泄密门禁（需先 git add，只扫暂存区）
 ```
 

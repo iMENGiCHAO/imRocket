@@ -34,6 +34,7 @@ import { evaluateRules } from './rule-test'
 import { loadProfileStore, saveProfileStore, createProfile, renameProfile, duplicateProfile, deleteProfile, setProfileInclude, mergeProfileConfs, resolveProfileChain, applyConfToSettings } from './profiles'
 import { syncSubGroupRefs, syncSettingsNodeRefs } from './node-refs'
 import { matchNetScene, withSceneMode, effectiveRouteMode, sceneApplyPlan, readNetworkContext, emptyNetContext, makeNetScene, type NetContext, type NetScene } from './net-scenes'
+import { migrateLegacyUserData } from './userdata'
 
 let win: BrowserWindow | null = null
 // 内核退出时按设置自动清理日志（手册 §数据 > 日志 > 自动删除）
@@ -2199,6 +2200,11 @@ app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion')
 app.commandLine.appendSwitch('js-flags', '--max-old-space-size=512')
 
 app.whenReady().then(async () => {
+  // 品牌更名后 Electron 默认 userData 目录会变，首次启动先把旧目录数据迁入，避免升级丢节点/设置
+  try {
+    const migrated = migrateLegacyUserData({ userData: app.getPath('userData'), appData: app.getPath('appData'), appName: app.getName() })
+    if (migrated) console.log('[userdata] 已从旧目录迁入用户数据:', migrated)
+  } catch (e) { console.error('[userdata] 迁移检查失败:', e) }
   // Dock 图标：统一使用梦火箭 Logo（开发与安装态都显式设置，避免 Electron 默认图标或系统缓存）
   if (process.platform === 'darwin' && app.dock) {
     try {

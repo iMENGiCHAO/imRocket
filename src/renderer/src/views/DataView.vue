@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
-import { S, toast, fmtBytes, fmtSpeed, go } from '../state'
+import { S, toast, fmtBytes, fmtSpeed, go, trafficHistory, TRAFFIC_HISTORY_POINTS } from '../state'
 import Icon from '../components/Icon.vue'
 
 async function shareAll() {
@@ -14,15 +14,18 @@ async function shareAll() {
 let offMem: any = null
 
 // ── 流量统计（原版「数据」首屏：实时速率曲线 + 累计流量 + 内存/连接数）──
-const POINTS = 48
-const upHist = ref<number[]>(new Array(POINTS).fill(0))
-const downHist = ref<number[]>(new Array(POINTS).fill(0))
-let flowTimer: any = null
-function pushSample() {
-  upHist.value = [...upHist.value.slice(1), Number(S.traffic.up || 0)]
-  downHist.value = [...downHist.value.slice(1), Number(S.traffic.down || 0)]
+// 曲线历史保存在共享 state（App 每秒采样），切走再回来不会清零重来
+const upLine = computed(() => linePoints(padHistory(trafficHistory.up)))
+const downLine = computed(() => linePoints(padHistory(trafficHistory.down)))
+function padHistory(arr: number[]): number[] {
+  const tail = arr.slice(-TRAFFIC_HISTORY_POINTS)
+  return [...new Array(Math.max(0, TRAFFIC_HISTORY_POINTS - tail.length)).fill(0), ...tail]
 }
-const flowMax = computed(() => Math.max(1024, ...upHist.value, ...downHist.value))
+const flowMax = computed(() => {
+  const up = padHistory(trafficHistory.up)
+  const down = padHistory(trafficHistory.down)
+  return Math.max(1024, ...up, ...down)
+})
 function linePoints(arr: number[]): string {
   const w = 300, h = 92, n = arr.length
   if (n < 2) return ''
@@ -30,18 +33,14 @@ function linePoints(arr: number[]): string {
   const step = w / (n - 1)
   return arr.map((v, i) => (i * step).toFixed(1) + ',' + (h - 4 - (Math.sqrt(v / max) * (h - 10))).toFixed(1)).join(' ')
 }
-const upLine = computed(() => linePoints(upHist.value))
-const downLine = computed(() => linePoints(downHist.value))
 
 onMounted(async () => {
   // 统计兜底：拉一次真实值（WebSocket 推送可能还没到）
   try { const s = await window.api.stats(); Object.assign(S.traffic, s) } catch {}
-  pushSample()
-  flowTimer = setInterval(pushSample, 1000)
   // 内存实时
   offMem = window.api.onMemory((m: any) => { S.traffic.memory = m.inuse || 0 })
 })
-onBeforeUnmount(() => { if (offMem) offMem(); if (flowTimer) clearInterval(flowTimer) })
+onBeforeUnmount(() => { if (offMem) offMem() })
 const confirmDelete = ref(false)
 
 async function patch(p: any) {

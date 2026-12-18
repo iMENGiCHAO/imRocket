@@ -551,7 +551,7 @@ button {
 .log-line {
   font-family: "SF Mono", Menlo, monospace;
   font-size: 11px; line-height: 1.5;
-  padding: 3px 16px; word-break: break-all; color: var(--label);
+  padding: 3px 16px; overflow-wrap: anywhere; word-break: normal; color: var(--label);
 }
 .log-line.warn { color: var(--mid-text); }
 .log-line.err { color: var(--red); }
@@ -1525,8 +1525,7 @@ input:focus {
 .ctx-menu,
 .popover,
 .modal,
-.sheet-body,
-.toast {
+.sheet-body {
   background: var(--lg-surface-strong) !important;
   -webkit-backdrop-filter: var(--lg-blur-strong);
   backdrop-filter: var(--lg-blur-strong);
@@ -1843,7 +1842,7 @@ details.rule-help p { margin: 6px 0 0; line-height: 1.5; }
 .log-lvl { flex: none; font-weight: 600; color: var(--secondary); }
 .log-lvl.warning { color: var(--orange); }
 .log-lvl.error { color: var(--red); }
-.log-msg { flex: 1 1 120px; word-break: break-all; color: var(--label); }
+.log-msg { flex: 1 1 120px; overflow-wrap: anywhere; word-break: normal; color: var(--label); }
 
 /* ── 盒模型修正（v4）：width:100% 的输入框/底部弹层不再因 padding+border 溢出屏幕 ── */
 .field-box,
