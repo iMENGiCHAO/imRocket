@@ -9,11 +9,12 @@
 
 **v0.1.0**（首个基线版本）——
 
-[⬇️ 梦火箭-0.1.0.dmg（x64 · 130MB）](https://github.com/iMENGiCHAO/imRocket/releases/download/v0.1.0/%E6%A2%A6%E7%81%AB%E7%AE%AD-0.1.0.dmg)
+[⬇️ imRocket-0.1.0.dmg（x64 · 139MB）](https://github.com/iMENGiCHAO/imRocket/releases/download/v0.1.0/imRocket-0.1.0.dmg)
 
 | | |
 |---|---|
 | 版本 | **v0.1.0**（基线，后续以此版本迭代升级 / 拓展） |
+| 下载文件名 | `imRocket-0.1.0.dmg`（GitHub 资产名用 ASCII，中文名会被吞） |
 | 架构 | macOS **x64**（Intel），兼容老机型 |
 | 签名 | ⚠️ **未签名**，首次打开需在「系统设置 → 隐私与安全性」放行，或 `xattr -d com.apple.quarantine /Applications/梦火箭.app` |
 | 内核 | mihomo **compatible**（GOAMD64=v1），内置于 `resources/bin/mihomo` |
