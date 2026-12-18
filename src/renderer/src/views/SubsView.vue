@@ -230,9 +230,10 @@ async function confirmRemove() {
     <div class="group">
       <div v-if="!S.subs.length" class="empty">还没有订阅</div>
       <div v-for="s in S.subs" :key="s.id" class="row sub-row" @contextmenu.prevent="openSubMenu($event, s)">
+        <div class="icon"><Icon name="cloud" :size="18" /></div>
         <div class="row-main">
           <div class="row-title">{{ s.name }}</div>
-          <div class="row-sub">{{ s.updatedAt ? new Date(s.updatedAt).toLocaleString() : '—' }}</div>
+          <div class="row-sub">{{ s.url ? '远程订阅' : '本地节点' }} · {{ s.updatedAt ? new Date(s.updatedAt).toLocaleString() : '未更新' }}</div>
           <div v-if="s.filter" class="row-sub">筛选：{{ s.filter.slice(0, 48) }}{{ s.filter.length > 48 ? '…' : '' }}</div>
         </div>
         <button class="row-act" :disabled="!!busy" @click.stop="refresh(s.id)" aria-label="更新订阅"><Icon name="refresh" :size="17" /></button>
@@ -245,22 +246,24 @@ async function confirmRemove() {
 
   <div class="section">
     <div class="section-header">添加订阅 / 节点</div>
-    <div class="group">
-      <div class="row"><div class="row-main"><input class="field" v-model="addName" placeholder="备注名（可选，留空自动命名）" /></div></div>
-      <div class="row"><div class="row-main">
-        <textarea class="field" v-model="addText" rows="3" aria-label="订阅或节点导入内容"
+    <div class="sub-add-card">
+      <div class="sub-field">
+        <div class="sub-field-label">备注名（可选，留空自动命名）</div>
+        <input class="field-box" v-model="addName" placeholder="留空自动命名" aria-label="订阅备注名" />
+      </div>
+      <div class="sub-field">
+        <div class="sub-field-label">订阅链接 / 节点链接 / 配置内容</div>
+        <textarea class="sub-textarea" v-model="addText" rows="4" aria-label="订阅或节点导入内容"
           placeholder="粘贴订阅链接、节点链接或配置内容（自动识别类型，节点链接可多行）"></textarea>
-      </div></div>
-    </div>
-    <div class="section-footer" style="text-align:left;margin:8px 2px 0">支持 vmess / vless / ss / ssr / trojan / hysteria2 / tuic / anytls / snell / socks5 / http(s) 节点，以及 Clash/mihomo YAML、base64 节点列表和 SSD。</div>
-    <button class="btn primary" style="width:100%;margin-top:10px" :disabled="busy === 'add'" @click="importInput" aria-label="导入订阅或节点">{{ busy === 'add' ? '识别并导入中…' : '导入订阅 / 节点' }}</button>
-    <div class="group" style="margin-top:10px">
-      <div role="button" tabindex="0" v-kb class="row clickable" @click="scanQr" aria-label="二维码图片扫码导入">
-        <div class="icon"><Icon name="scan" :size="20" /></div>
-        <div class="row-main"><div class="row-title">{{ busy === 'qr' ? '识别中…' : '从二维码图片扫码导入' }}</div></div>
+      </div>
+      <button class="btn primary sub-import-btn" :disabled="busy === 'add'" @click="importInput" aria-label="导入订阅或节点">{{ busy === 'add' ? '识别并导入中…' : '导入订阅 / 节点' }}</button>
+      <div role="button" tabindex="0" v-kb class="sub-qr-row" @click="scanQr" aria-label="二维码图片扫码导入">
+        <div class="sub-qr-ico"><Icon name="scan" :size="18" /></div>
+        <div class="sub-qr-main">{{ busy === 'qr' ? '识别中…' : '从二维码图片扫码导入' }}</div>
         <span class="chev"><Icon name="chevron-right" :size="18" /></span>
       </div>
     </div>
+    <div class="section-footer">支持 vmess / vless / ss / ssr / trojan / hysteria2 / tuic / anytls / snell / socks5 / http(s) 节点，以及 Clash/mihomo YAML、base64 节点列表和 SSD。</div>
   </div>
 
   <!-- 订阅右键菜单 -->
@@ -323,3 +326,53 @@ async function confirmRemove() {
     :message="'将删除「' + (removeConfirm?.name || '') + '」及其节点，本地节点数据无法恢复。'"
     confirm-text="删除" @cancel="removeConfirm = null" @confirm="confirmRemove" />
 </template>
+
+<style scoped>
+.sub-row .row-act {
+  width: 30px; height: 30px; border-radius: 9px;
+  background: var(--lg-surface-soft); color: var(--blue);
+}
+.sub-row .row-act + .row-act { margin-left: -2px; }
+.sub-add-card {
+  background: var(--lg-surface);
+  border: 0.5px solid var(--inner-border);
+  border-radius: 16px;
+  padding: 14px;
+  box-shadow: var(--inner-shadow);
+}
+.sub-field + .sub-field { margin-top: 11px; }
+.sub-field-label {
+  font-size: 11.5px; font-weight: 600; color: var(--secondary);
+  letter-spacing: .01em; margin: 0 2px 6px;
+}
+.sub-add-card .field-box { width: 100%; font-size: 14px; }
+.sub-textarea {
+  box-sizing: border-box; display: block; width: 100%;
+  min-height: 104px; max-height: 200px; resize: vertical;
+  border: 0.5px solid var(--lg-line-outer); border-radius: 12px;
+  background: var(--lg-surface-soft); color: var(--label);
+  font: inherit; font-size: 14px; line-height: 1.5;
+  padding: 10px 12px; outline: none;
+}
+.sub-textarea::placeholder { color: var(--tertiary); }
+.sub-textarea:focus { border-color: var(--blue); box-shadow: 0 0 0 3px rgba(0,122,255,.12); }
+.sub-import-btn { width: 100%; margin-top: 12px; min-height: 44px; border-radius: 12px; }
+.btn.primary.sub-import-btn:disabled { background: var(--fill) !important; color: var(--tertiary) !important; opacity: 1 !important; }
+.sub-qr-row {
+  display: flex; align-items: center; gap: 10px; margin-top: 10px;
+  padding: 10px 11px; border-radius: 12px; background: var(--lg-surface-soft);
+  cursor: pointer; -webkit-user-select: none;
+}
+.sub-qr-row:active { background: var(--lg-surface-hover); }
+.sub-qr-ico {
+  width: 30px; height: 30px; flex: none; border-radius: 8px;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(0,122,255,.10); color: var(--blue);
+}
+.sub-qr-main { flex: 1; min-width: 0; font-size: 14px; font-weight: 500; color: var(--label); }
+.sub-qr-row .chev { color: var(--tertiary); display: flex; margin-right: -2px; }
+@media (prefers-color-scheme: dark) {
+  .sub-add-card { box-shadow: none; }
+  .sub-qr-ico { background: rgba(10,132,255,.18); }
+}
+</style>

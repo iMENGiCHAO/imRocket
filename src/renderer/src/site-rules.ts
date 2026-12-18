@@ -156,14 +156,15 @@ export function retargetRule(rule: string, target: string): string | null {
   return t.join(',')
 }
 
-/** 常用站点预设：点一下填入输入框，确认目标后统一添加 */
-export const SITE_PRESETS: { name: string; domains: string[] }[] = [
+/** 常用站点预设：点一下填入输入框，确认目标后统一添加（target 可顺手切换命中策略） */
+export const SITE_PRESETS: { name: string; domains: string[]; target?: 'PROXY' | 'DIRECT' | 'REJECT' }[] = [
   { name: 'Google', domains: ['google.com', 'googleapis.com', 'gstatic.com', 'googlevideo.com', 'youtube.com', 'ytimg.com'] },
   { name: 'Telegram', domains: ['telegram.org', 't.me', 'telegram.me', 'tdesktop.com'] },
   { name: 'GitHub', domains: ['github.com', 'githubusercontent.com', 'githubassets.com'] },
   { name: 'OpenAI', domains: ['openai.com', 'chatgpt.com', 'oaistatic.com', 'oaiusercontent.com'] },
   { name: 'X / Twitter', domains: ['x.com', 'twitter.com', 'twimg.com'] },
   { name: 'Netflix', domains: ['netflix.com', 'nflxvideo.net', 'nflximg.net'] },
+  { name: 'NVIDIA 免费模型', domains: ['nvidia.com', 'nvidia.cn'], target: 'DIRECT' },
   { name: '小红书', domains: ['xiaohongshu.com', 'xhscdn.com'] },
   { name: '微信', domains: ['weixin.qq.com', 'wechat.com', 'qq.com'] }
 ]

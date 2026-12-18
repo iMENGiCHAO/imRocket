@@ -1868,10 +1868,30 @@ textarea.field {
 .sr-ct-target { display: inline-flex; color: var(--blue); }
 .sr-ct-icons.testing .sr-ct-target { animation: ct-spin 1.1s linear infinite; }
 @keyframes ct-spin { to { transform: rotate(360deg); } }
+/* 全局交互底线：所有按钮 / 可点区域有指针与按压反馈（避免出现点了没反应的观感） */
+button:not(:disabled), [role="button"] { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+button:disabled { cursor: default; }
+button:not(:disabled):active, [role="button"]:active { filter: brightness(.92); }
+.load-more:active { background: var(--fill); }
+.sr-sheet-btn:disabled, .btn:disabled { opacity: .55; filter: none; }
+
+/* 首页顶部行：可点行按压反馈 + 连通性测试进行态 */
+.sr-top-row[role="button"] { cursor: pointer; transition: background .16s ease, transform .12s ease; }
+.sr-top-row[role="button"]:hover { background: var(--lg-surface-hover); }
+.sr-top-row[role="button"]:active,
+.sr-top-row[role="button"].pressed { background: var(--fill2); transform: scale(.988); }
+.sr-top-row.ct-row.busy { background: var(--fill); }
+.sr-ct-badge {
+  margin-left: auto; margin-right: 2px; padding: 2px 7px; border-radius: 999px;
+  font-size: 11px; font-weight: 600; color: var(--blue); background: var(--inner-sm-bg);
+}
+.ct-row.busy .sr-ct-icons { margin-left: 0; }
+
 .home-tools { display: flex; justify-content: flex-end; align-items: center; gap: 22px; padding: 12px 20px 6px; }
 .home-tool { background: transparent; border: none; padding: 4px; display: inline-flex; align-items: center; justify-content: center; color: var(--home-tool); cursor: pointer; }
 .home-tool:active { opacity: 0.45; }
 .home-tool:disabled { opacity: 0.4; }
+.home-tool.spin .svg-icon { animation: ct-spin .9s linear infinite; }
 @media (prefers-color-scheme: dark) {
   :root { --ios-chevron: #636366; --ct-tower: #48484A; --home-tool: #8E8E93; }
 }
@@ -2040,3 +2060,99 @@ input.sr-inline-input.w150 { width: 150px !important; }
 .phone { box-sizing: border-box; }
 .tabbar { bottom: 16px !important; }
 .screen::after { height: 112px; }
+
+/* ══════════════════════════════════════════════════════════════════════
+   ★ 十八、内页统一视觉精修 v8（2026-12-18）
+   保持 Shadowrocket 蓝白分组语言，补齐卡片层次 / 图标底座 / 控件质感
+   ══════════════════════════════════════════════════════════════════════ */
+:root {
+  --inner-border: rgba(60,60,67,0.10);
+  --inner-shadow: 0 1px 2px rgba(15,23,42,0.03), 0 6px 20px rgba(15,23,42,0.045);
+  --inner-tile: rgba(0,122,255,0.09);
+  --inner-sm-bg: rgba(0,122,255,0.10);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --inner-border: rgba(255,255,255,0.08);
+    --inner-shadow: 0 0 0 0.5px rgba(255,255,255,0.03);
+    --inner-tile: rgba(10,132,255,0.18);
+    --inner-sm-bg: rgba(10,132,255,0.18);
+  }
+}
+
+/* 卡片：统一 16px 圆角 + 细描边 + 轻层次阴影 */
+.group,
+.sr-top-card,
+.cg-list,
+.cg-guide,
+.list-card,
+.setting-card,
+.profile-card,
+.conn-card,
+.sr-subcard {
+  border: 0.5px solid var(--inner-border) !important;
+  border-radius: 16px !important;
+  box-shadow: var(--inner-shadow) !important;
+}
+
+/* 分组标题 / 脚注 / 行文字 */
+.section-header { font-weight: 600 !important; letter-spacing: 0.01em; color: var(--secondary); }
+.section-footer { padding: 7px 4px 0; }
+.row { min-height: 48px; }
+.row .row-title { font-weight: 500; }
+.row:has(> .icon) + .row::before { left: 58px; }
+.row .chev { margin-right: -4px; }
+
+/* 列表图标：蓝色 glyph + 淡蓝圆角底座（warn/danger 保留语义色） */
+.row .icon,
+.row .icon.blue {
+  width: 30px; height: 30px; border-radius: 8px;
+  background: var(--inner-tile) !important;
+  color: var(--blue) !important;
+}
+.row .icon .svg-icon { width: 18px; height: 18px; }
+.row .icon.warn { background: var(--orange-tint) !important; color: var(--orange) !important; }
+.row .icon.danger { background: var(--red-tint) !important; color: var(--red) !important; }
+
+/* 小按钮：淡蓝底胶囊，主操作保留实心蓝 */
+.btn.btn-sm {
+  background: var(--inner-sm-bg) !important;
+  color: var(--blue) !important;
+  border-radius: 9px;
+  font-weight: 600;
+}
+.btn.btn-sm.primary { background: var(--blue) !important; color: var(--lg-btn-ink) !important; }
+.btn.btn-sm.danger { background: var(--red-tint) !important; color: var(--red) !important; }
+
+/* 分段控件：iOS 系统灰槽 + 白底浮起 */
+.segmented {
+  background: var(--seg-bg) !important;
+  border: 0.5px solid transparent !important;
+  border-radius: 10px !important;
+  padding: 2px;
+}
+.segmented button {
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--secondary);
+}
+.segmented button.active {
+  background: var(--lg-surface) !important;
+  color: var(--label) !important;
+  box-shadow: var(--card-shadow);
+}
+@media (prefers-color-scheme: dark) {
+  .segmented button.active { background: var(--lg-surface-soft) !important; }
+}
+
+/* 搜索框：白底轻浮起，与灰背景分层 */
+.search-wrap { margin: 12px 16px 0; }
+.search-input {
+  background: var(--lg-surface) !important;
+  border: 0.5px solid var(--inner-border) !important;
+  border-radius: 12px !important;
+  min-height: 38px;
+  box-shadow: var(--hero-shadow);
+}
+.empty { padding: 26px 20px; font-size: 13.5px; line-height: 1.5; }

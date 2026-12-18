@@ -122,6 +122,14 @@ onMounted(async () => {
   // 场景（手册 §376）：网络变化触发场景切换时提示当前场景
   offs.push(window.api.onNetScene((d: any) => { if (d && d.name) toast('已自动切换场景：' + d.name) }))
   offs.push(window.api.onNavigate((p: string) => { switchTab(p) }))
+  // 状态栏「一键添加节点」：切到订阅页并聚焦导入框，避免用户再找入口
+  offs.push(window.api.onAddNode(() => {
+    switchTab('subs')
+    setTimeout(() => {
+      const el = document.querySelector('[aria-label="订阅或节点导入内容"]') as HTMLTextAreaElement | null
+      if (el) { el.scrollIntoView({ block: 'center', behavior: 'smooth' }); el.focus() }
+    }, 180)
+  }))
   offs.push(window.api.onSysProxy((on) => { S.settings.sysProxyOn = on }))
   // 托盘 / 主进程切换 TUN 后同步设置页与首页，避免状态栏与主界面各说各话
   offs.push(window.api.onTun((tun) => { if (S.settings && tun) S.settings.tun = tun; if (tun?.enable) S.settings.sysProxyOn = false; void loadCore() }))

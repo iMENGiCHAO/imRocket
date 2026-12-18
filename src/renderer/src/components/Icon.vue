@@ -21,6 +21,7 @@ defineProps<{ name: string; size?: number }>()
     <template v-else-if="name === 'down'"><path d="M12 5v14" /><path d="M18 13l-6 6-6-6" /></template>
     <template v-else-if="name === 'bolt'"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z" /></template>
     <template v-else-if="name === 'plus'"><path d="M12 5v14M5 12h14" /></template>
+    <template v-else-if="name === 'edit'"><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4 11.5-11.5z" /></template>
     <template v-else-if="name === 'trash'"><path d="M4 7h16" /><path d="M9 7V4h6v3" /><path d="M6 7l1 13h10l1-13" /></template>
     <template v-else-if="name === 'refresh'"><path d="M20 11a8 8 0 1 0-2.3 5.7" /><path d="M20 4v7h-7" /></template>
     <template v-else-if="name === 'search'"><circle cx="11" cy="11" r="7" /><path d="M20 20l-4-4" /></template>

@@ -169,7 +169,7 @@ async function saveUrlTest() {
   toast('URL 测试设置已保存')
 }
 onMounted(async () => {
-  autoStart.value = await window.api.getAutoStart()
+  try { autoStart.value = await window.api.getAutoStart() } catch { autoStart.value = false }
   void loadTunStatus()
   tunTimer = setInterval(() => { void loadTunStatus() }, 15000)
   try {
@@ -261,7 +261,7 @@ async function copyLan(url: string) {
         <div class="row-main"><div class="row-title">更新源</div>
           <div class="row-sub">默认使用 GitHub Releases（iMENGiCHAO/imRocket），留空即可</div></div>
       </div>
-      <div class="row no-icon">
+      <div class="row no-icon settings-feed-row">
         <input class="field-box" style="width:100%" v-model="feedUrl" placeholder="https://api.github.com/repos/iMENGiCHAO/imRocket/releases/latest" aria-label="更新源地址" @blur="saveFeedUrl" />
       </div>
       <div class="row">
@@ -621,3 +621,15 @@ async function copyLan(url: string) {
     message="将恢复默认设置并重启内核，订阅与节点不会被删除。"
     confirm-text="重置" @cancel="resetConfirm = false" @confirm="resetConfirm = false; resetAll()" />
 </template>
+
+<style scoped>
+.settings-feed-row { padding: 2px 16px 12px; min-height: 0; }
+.settings-feed-row .field-box {
+  font-size: 11px;
+  letter-spacing: -0.25px;
+  padding: 9px 10px;
+  min-height: 36px;
+  border-radius: 10px !important;
+  text-overflow: ellipsis;
+}
+</style>

@@ -9,6 +9,8 @@ const tab = ref<'custom' | 'all' | 'providers'>('custom')
 const newRule = ref('')
 const custom = ref<string[]>([])
 const busy = ref(false)
+const advOpen = ref(false)
+const CUSTOM_PREVIEW_COUNT = 6
 
 // 结构化规则编辑器（对齐 Shadowrocket 规则类型）
 const RULE_TYPES = [
@@ -112,17 +114,66 @@ const siteText = ref('')
 const siteTarget = ref<SiteTarget>('PROXY')
 const siteParsed = computed(() => parseSiteRules(siteText.value, siteTarget.value))
 const siteNewRules = computed(() => siteParsed.value.rules.filter((r) => !custom.value.includes(r)))
-const sitePreview = computed(() => siteParsed.value.rules.slice(0, 10))
+const sitePreview = computed(() => siteParsed.value.rules.slice(0, 3))
 const customQuery = ref('')
-const customFiltered = computed(() => {
-  const q = customQuery.value.trim().toLowerCase()
-  return custom.value.map((r, idx) => ({ r, idx })).filter((x) => !q || x.r.toLowerCase().includes(q))
+const customFilter = ref<'all' | 'proxy' | 'direct' | 'reject' | 'other'>('all')
+const customExpanded = ref(false)
+
+type RuleBucket = 'proxy' | 'direct' | 'reject' | 'other'
+interface DisplayRule { type: string; payload: string; target: string; mitm: boolean }
+
+function parseDisplayRule(r: string): DisplayRule {
+  const parts = String(r || '').split(',')
+  const type = (parts[0] || '').trim().toUpperCase()
+  const rawTarget = parts.length > 1 ? (parts[parts.length - 1] || '').trim() : ''
+  const payload = parts.length > 2 ? parts.slice(1, -1).join(',').trim() : ''
+  return { type, payload, target: ruleTargetOf(r) || rawTarget, mitm: isMitmRule(r) }
+}
+
+function targetBucket(t: string): RuleBucket {
+  const v = String(t || '').trim().toUpperCase()
+  if (v === 'DIRECT') return 'direct'
+  if (v === 'REJECT' || v.startsWith('REJECT-')) return 'reject'
+  if (v === 'PROXY' || v === 'AUTO') return 'proxy'
+  return 'other'
+}
+
+const customStats = computed(() => {
+  const s: Record<RuleBucket, number> = { proxy: 0, direct: 0, reject: 0, other: 0 }
+  for (const r of custom.value) s[targetBucket(parseDisplayRule(r).target)] += 1
+  return s
 })
 
-function fillSitePreset(p: { name: string; domains: string[] }) {
-  const cur = siteText.value.trim()
-  siteText.value = [cur, ...p.domains].filter(Boolean).join('\n')
-  toast('已填入「' + p.name + '」' + p.domains.length + ' 个域名，确认策略后添加')
+const customFiltered = computed(() => {
+  const q = customQuery.value.trim().toLowerCase()
+  return custom.value
+    .map((r, idx) => {
+      const d = parseDisplayRule(r)
+      return { r, idx, d, bucket: targetBucket(d.target) }
+    })
+    .filter((x) => (customFilter.value === 'all' || x.bucket === customFilter.value) && (!q || x.r.toLowerCase().includes(q)))
+})
+
+const isCustomFiltering = computed(() => !!customQuery.value.trim() || customFilter.value !== 'all')
+const canExpandCustom = computed(() => !isCustomFiltering.value && customFiltered.value.length > CUSTOM_PREVIEW_COUNT)
+const visibleCustom = computed(() => (customExpanded.value || isCustomFiltering.value)
+  ? customFiltered.value
+  : customFiltered.value.slice(0, CUSTOM_PREVIEW_COUNT))
+
+function setCustomFilter(f: typeof customFilter.value) {
+  customFilter.value = f
+  customExpanded.value = false
+}
+function onCustomQueryInput() {
+  customExpanded.value = false
+}
+
+function fillSitePreset(p: { name: string; domains: string[]; target?: SiteTarget }) {
+  if (p.target) siteTarget.value = p.target
+  const cur = siteText.value.trim().split(/\n+/).map((x) => x.trim()).filter(Boolean)
+  const merged = Array.from(new Set([...cur, ...p.domains]))
+  siteText.value = merged.join('\n')
+  toast('已填入「' + p.name + '」' + p.domains.length + ' 个域名，策略：' + (p.target === 'DIRECT' ? '直连' : p.target === 'REJECT' ? '拒绝' : '代理'))
 }
 
 async function addSiteRules() {
@@ -338,7 +389,7 @@ onMounted(async () => {
     <div class="nav-title">分流规则</div>
   </div>
 
-  <div class="section">
+  <div class="section rules-tabs-wrap">
     <div class="segmented">
       <button :class="{ active: tab === 'custom' }" @click="tab = 'custom'" aria-label="自定义规则">自定义 ({{ custom.length }})</button>
       <button :class="{ active: tab === 'all' }" @click="tab = 'all'; loadRules()" aria-label="全部规则">全部 ({{ allRules.length }})</button>
@@ -347,68 +398,132 @@ onMounted(async () => {
   </div>
 
   <template v-if="tab === 'custom'">
-    <div class="section">
-      <div class="section-header">快速添加站点分流</div>
-      <div class="field-box">
-        <textarea class="field" v-model="siteText" rows="3" placeholder="输入网站域名或完整 URL，每行一个（自动提取域名）&#10;如 youtube.com / https://www.google.com/search" aria-label="站点域名或 URL"></textarea>
-        <div class="site-targets" role="tablist" aria-label="站点命中策略">
-          <button :class="{ active: siteTarget === 'PROXY' }" @click="siteTarget = 'PROXY'" aria-label="网站走代理">走代理</button>
-          <button :class="{ active: siteTarget === 'DIRECT' }" @click="siteTarget = 'DIRECT'" aria-label="网站直连">直连</button>
-          <button :class="{ active: siteTarget === 'REJECT' }" @click="siteTarget = 'REJECT'" aria-label="网站拒绝">拒绝</button>
-        </div>
-      </div>
-      <div class="site-presets" aria-label="常用站点预设">
-        <button v-for="p in SITE_PRESETS" :key="p.name" @click="fillSitePreset(p)" :aria-label="'填入预设 ' + p.name">{{ p.name }}</button>
-      </div>
-      <div v-if="sitePreview.length || siteParsed.invalid.length" class="site-preview">
-        <div class="section-footer" style="margin:0">将生成 {{ siteNewRules.length }} 条新规则（共识别 {{ siteParsed.rules.length }} 条<template v-if="siteParsed.invalid.length">，忽略 {{ siteParsed.invalid.length }} 项无效内容</template>）：</div>
-        <code v-for="r in sitePreview" :key="r">{{ r }}</code>
-        <div v-if="siteParsed.rules.length > sitePreview.length" class="section-footer" style="margin:0">…还有 {{ siteParsed.rules.length - sitePreview.length }} 条</div>
-      </div>
-      <button class="btn primary" style="width:100%;margin-top:10px" :disabled="busy || !siteNewRules.length" @click="addSiteRules" aria-label="添加站点分流">添加站点分流（{{ siteNewRules.length }}）</button>
-      <div class="section-footer">输入完整链接会自动提取主域名（去掉 www. 与路径），支持 IP；规则写在所有规则之前优先生效。</div>
-    </div>
-
-    <div class="section">
-      <div class="section-header">新增规则</div>
-      <div class="field-box">
-        <div class="form-row">
-          <IosSelect v-model="ruleType" label="规则类型" class="grow-12">
-            <option v-for="t in RULE_TYPES" :key="t.v" :value="t.v">{{ t.label }}</option>
-          </IosSelect>
-          <IosSelect v-model="ruleTarget" label="命中策略" class="grow-1">
-            <option v-for="p in RULE_TARGETS" :key="p.v" :value="p.v">{{ p.label }}</option>
-            <optgroup v-if="extraTargets.length" label="策略组 / 订阅节点">
-              <option v-for="n in extraTargets" :key="n" :value="n">{{ n }}</option>
-            </optgroup>
-          </IosSelect>
-        </div>
-        <input class="field" v-model="rulePayload" :placeholder="ruleMeta.ph" :disabled="ruleType === 'MATCH'" aria-label="规则内容" />
-        <input class="field" v-model="newRule" placeholder="或手写整条，如 MATCH,PROXY" aria-label="规则输入" style="margin-top:8px" />
-      </div>
-      <div class="section-footer">{{ ruleMeta.hint }}<br />预览：<code>{{ rulePreview }}</code></div>
-      <details class="rule-help"><summary>支持 20 余种规则类型（点开查看）</summary><p>DOMAIN / DOMAIN-SUFFIX / DOMAIN-KEYWORD / DOMAIN-WILDCARD / DOMAIN-REGEX / GEOSITE / GEOIP / IP-CIDR / IP-ASN / DST-PORT / SRC-PORT / AND / OR / NOT / PROCESS-NAME / IN-TYPE / MATCH；USER-AGENT / URL-REGEX / REJECT-IMG 等由 MITM 层等效生效，不会写进内核配置。写在所有规则之前优先生效。</p></details>
-      <button class="btn primary" style="width:100%;margin-top:10px" :disabled="busy" @click="addRule" aria-label="添加规则">添加规则</button>
-    </div>
-
-    <div class="section">
-      <div class="section-header">我的自定义规则<div style="display:flex;gap:8px;margin-left:auto"><button class="btn btn-sm" @click="doImport" aria-label="导入规则">导入</button><button class="btn btn-sm" @click="doExport" aria-label="导出规则">导出</button></div></div>
-      <div class="search-wrap" v-if="custom.length > 5" style="margin:0 0 8px">
-        <span class="search-icon"><Icon name="search" :size="16" /></span>
-        <input class="search-input" v-model="customQuery" placeholder="搜索自定义规则" aria-label="搜索自定义规则" />
-      </div>
-      <div class="group">
-        <div v-if="!custom.length" class="empty">还没有自定义规则</div>
-        <div v-else-if="!customFiltered.length" class="empty">没有匹配「{{ customQuery }}」的规则</div>
-        <div v-for="item in customFiltered" :key="item.idx" class="row">
-          <div class="row-main">
-            <div class="rule-line"><span v-if="isMitmRule(item.r)" class="rule-tag">MITM</span>{{ item.r }}</div>
+    <div class="section rules-custom-top">
+      <div class="site-card">
+        <div class="site-card-head">
+          <div class="site-card-ico"><Icon name="rules" :size="18" /></div>
+          <div class="site-card-titles">
+            <div class="site-card-title">快速添加站点分流</div>
+            <div class="site-card-sub">输入域名或链接，一键分流到指定策略</div>
           </div>
-          <IosSelect :modelValue="ruleTargetOf(item.r)" :label="'修改策略 ' + item.r" inline :disabled="busy" @update:modelValue="(v) => changeRuleTarget(item.idx, String(v))">
-            <option v-for="t in customTargetChoices(item.r)" :key="t" :value="t">{{ t }}</option>
-          </IosSelect>
-          <button class="btn btn-sm danger" :disabled="busy" @click="removeRule(item.idx)" aria-label="删除">删除</button>
         </div>
+        <textarea class="site-textarea" v-model="siteText" rows="3" placeholder="每行一个域名或完整 URL，如 youtube.com / https://www.google.com/search" aria-label="站点域名或 URL"></textarea>
+        <div class="site-targets" role="tablist" aria-label="站点命中策略">
+          <button class="proxy" :class="{ active: siteTarget === 'PROXY' }" @click="siteTarget = 'PROXY'" aria-label="网站走代理"><i></i>走代理</button>
+          <button class="direct" :class="{ active: siteTarget === 'DIRECT' }" @click="siteTarget = 'DIRECT'" aria-label="网站直连"><i></i>直连</button>
+          <button class="reject" :class="{ active: siteTarget === 'REJECT' }" @click="siteTarget = 'REJECT'" aria-label="网站拒绝"><i></i>拒绝</button>
+        </div>
+        <div class="site-presets-wrap">
+          <span class="site-presets-label">常用</span>
+          <div class="site-presets" aria-label="常用站点预设">
+            <button v-for="p in SITE_PRESETS" :key="p.name" @click="fillSitePreset(p)" :aria-label="'填入预设 ' + p.name">{{ p.name }}</button>
+          </div>
+        </div>
+        <div v-if="sitePreview.length || siteParsed.invalid.length" class="site-preview">
+          <div class="site-preview-head">将新增 <b>{{ siteNewRules.length }}</b> 条规则（识别 {{ siteParsed.rules.length }} 条<template v-if="siteParsed.invalid.length">，忽略 {{ siteParsed.invalid.length }} 项无效内容</template>）</div>
+          <code v-for="r in sitePreview" :key="r">{{ r }}</code>
+          <div v-if="siteParsed.rules.length > sitePreview.length" class="site-preview-more">…还有 {{ siteParsed.rules.length - sitePreview.length }} 条</div>
+        </div>
+        <button class="btn primary site-submit" :disabled="busy || !siteNewRules.length" @click="addSiteRules" aria-label="添加站点分流">
+          {{ busy ? '保存中…' : '添加站点分流（' + siteNewRules.length + '）' }}
+        </button>
+        <div class="site-footnote">完整链接会自动提取主域名（去掉 www. 与路径），支持 IP；规则写在所有规则之前，优先生效。</div>
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="rule-adv-card" :class="{ open: advOpen }">
+        <div role="button" tabindex="0" v-kb class="rule-adv-head" @click="advOpen = !advOpen" aria-label="展开或收起新增规则">
+          <div class="rule-adv-ico"><Icon name="plus" :size="18" /></div>
+          <div class="rule-adv-main">
+            <div class="rule-adv-title">新增规则</div>
+            <div class="rule-adv-sub">手动指定规则类型与策略，或直接手写整条规则</div>
+          </div>
+          <span class="chev" :class="{ open: advOpen }"><Icon name="chevron-right" :size="18" /></span>
+        </div>
+        <div v-if="advOpen" class="rule-adv-body">
+          <div class="rule-form-grid">
+            <div class="rule-select-box">
+              <IosSelect v-model="ruleType" label="规则类型">
+                <option v-for="t in RULE_TYPES" :key="t.v" :value="t.v">{{ t.label }}</option>
+              </IosSelect>
+            </div>
+            <div class="rule-select-box">
+              <IosSelect v-model="ruleTarget" label="命中策略">
+                <option v-for="p in RULE_TARGETS" :key="p.v" :value="p.v">{{ p.label }}</option>
+                <optgroup v-if="extraTargets.length" label="策略组 / 订阅节点">
+                  <option v-for="n in extraTargets" :key="n" :value="n">{{ n }}</option>
+                </optgroup>
+              </IosSelect>
+            </div>
+          </div>
+          <input class="field-box rule-input" v-model="rulePayload" :placeholder="ruleMeta.ph" :disabled="ruleType === 'MATCH'" aria-label="规则内容" />
+          <input class="field-box rule-input" v-model="newRule" placeholder="或手写整条，如 MATCH,PROXY" aria-label="规则输入" />
+          <div class="rule-meta-hint">{{ ruleMeta.hint }}</div>
+          <div class="rule-preview-line">预览 <code>{{ rulePreview }}</code></div>
+          <details class="rule-help"><summary>支持 20 余种规则类型（点开查看）</summary><p>DOMAIN / DOMAIN-SUFFIX / DOMAIN-KEYWORD / DOMAIN-WILDCARD / DOMAIN-REGEX / GEOSITE / GEOIP / IP-CIDR / IP-ASN / DST-PORT / SRC-PORT / AND / OR / NOT / PROCESS-NAME / IN-TYPE / MATCH；USER-AGENT / URL-REGEX / REJECT-IMG 等由 MITM 层等效生效，不会写进内核配置。写在所有规则之前优先生效。</p></details>
+          <button class="btn primary rule-adv-submit" :disabled="busy" @click="addRule" aria-label="添加规则">添加规则</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="section rules-list-section">
+      <div class="section-header rule-list-header">
+        <div class="rule-list-heading">
+          <span>我的自定义规则</span>
+          <span class="rule-list-count">{{ custom.length }} 条</span>
+        </div>
+        <div class="rule-head-actions">
+          <button class="rule-head-btn" @click="doImport" aria-label="导入规则">导入</button>
+          <button class="rule-head-btn" @click="doExport" aria-label="导出规则">导出</button>
+        </div>
+      </div>
+
+      <template v-if="custom.length">
+        <div class="rule-tools">
+          <div class="search-wrap rule-search">
+            <span class="search-icon"><Icon name="search" :size="16" /></span>
+            <input class="search-input" v-model="customQuery" placeholder="搜索自定义规则" aria-label="搜索自定义规则" @input="onCustomQueryInput" />
+          </div>
+          <div class="rule-filters" role="tablist" aria-label="按策略筛选自定义规则">
+            <button :class="{ active: customFilter === 'all' }" @click="setCustomFilter('all')" aria-label="筛选全部规则">全部 <b>{{ custom.length }}</b></button>
+            <button :class="{ active: customFilter === 'proxy' }" @click="setCustomFilter('proxy')" aria-label="筛选走代理规则">代理 <b>{{ customStats.proxy }}</b></button>
+            <button :class="{ active: customFilter === 'direct' }" @click="setCustomFilter('direct')" aria-label="筛选直连规则">直连 <b>{{ customStats.direct }}</b></button>
+            <button :class="{ active: customFilter === 'reject' }" @click="setCustomFilter('reject')" aria-label="筛选拒绝规则">拒绝 <b>{{ customStats.reject }}</b></button>
+            <button v-if="customStats.other" :class="{ active: customFilter === 'other' }" @click="setCustomFilter('other')" aria-label="筛选其它策略规则">其它 <b>{{ customStats.other }}</b></button>
+          </div>
+        </div>
+
+        <div v-if="!customFiltered.length" class="rule-empty-card compact">
+          <div class="rule-empty-title">没有匹配的规则</div>
+          <div class="rule-empty-sub">换个关键词，或切回「全部」查看</div>
+        </div>
+        <div v-else class="rule-list-card">
+          <div v-for="item in visibleCustom" :key="item.idx" class="rule-item">
+            <div class="rule-item-main">
+              <div class="rule-item-top">
+                <span class="rule-type-chip">{{ item.d.type }}</span>
+                <span v-if="item.d.mitm" class="rule-tag">MITM</span>
+              </div>
+              <div class="rule-item-payload" :title="item.d.payload || '兜底全部流量'">{{ item.d.payload || '兜底全部流量' }}</div>
+            </div>
+            <div class="rule-policy" :class="'rp-' + item.bucket">
+              <IosSelect :modelValue="item.d.target" :label="'修改策略 ' + item.r" inline :disabled="busy" @update:modelValue="(v) => changeRuleTarget(item.idx, String(v))">
+                <option v-for="t in customTargetChoices(item.r)" :key="t" :value="t">{{ t }}</option>
+              </IosSelect>
+            </div>
+            <button class="rule-del" :disabled="busy" @click="removeRule(item.idx)" aria-label="删除"><Icon name="trash" :size="16" /></button>
+          </div>
+          <button v-if="canExpandCustom" class="rule-more" @click="customExpanded = !customExpanded" :aria-label="customExpanded ? '收起规则列表' : '展开全部规则'">
+            {{ customExpanded ? '收起，仅显示前 6 条' : '展开全部 ' + customFiltered.length + ' 条规则' }}
+          </button>
+        </div>
+      </template>
+
+      <div v-else class="rule-empty-card">
+        <div class="rule-empty-ico"><Icon name="rules" :size="24" /></div>
+        <div class="rule-empty-title">还没有自定义规则</div>
+        <div class="rule-empty-sub">在上方输入域名或点一个常用预设，三步完成分流</div>
       </div>
     </div>
   </template>
@@ -525,11 +640,196 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.site-targets { display: flex; gap: 3px; margin-top: 10px; padding: 3px; border-radius: 10px; background: var(--fill); }
-.site-targets button { flex: 1; border: none; background: none; padding: 8px 0; border-radius: 8px; font-size: 13.5px; font-weight: 600; color: var(--secondary); cursor: pointer; }
-.site-targets button.active { background: var(--card); color: var(--blue); box-shadow: 0 1px 4px rgba(15,23,42,.10); }
-.site-presets { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
-.site-presets button { border: none; background: var(--card); color: var(--label); padding: 6px 10px; border-radius: 9px; font-size: 12px; font-weight: 600; cursor: pointer; box-shadow: 0 1px 0 rgba(15,23,42,.06); }
-.site-preview { display: flex; flex-direction: column; gap: 4px; margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--fill); }
-.site-preview code { font-size: 11.5px; line-height: 1.45; color: var(--secondary); word-break: break-all; }
+.rules-tabs-wrap { margin-top: 12px; }
+.rules-tabs-wrap .segmented { min-height: 36px; }
+.rules-tabs-wrap .segmented button { min-height: 32px; font-size: 13px; font-weight: 600; }
+.rules-custom-top { margin-top: 12px; }
+
+/* ── 快速添加站点分流卡片 ── */
+.site-card {
+  background: var(--lg-surface);
+  border: 0.5px solid var(--lg-line-outer);
+  border-radius: 16px;
+  padding: 14px;
+  box-shadow: 0 1px 2px rgba(0,0,0,.03), 0 8px 24px rgba(15,23,42,.04);
+}
+.site-card-head { display: flex; align-items: center; gap: 10px; margin-bottom: 11px; }
+.site-card-ico {
+  width: 34px; height: 34px; flex: none; border-radius: 10px;
+  display: flex; align-items: center; justify-content: center;
+  color: var(--blue); background: rgba(0,122,255,.11);
+}
+.site-card-titles { flex: 1; min-width: 0; }
+.site-card-title { font-size: 16px; font-weight: 600; letter-spacing: -0.2px; color: var(--label); }
+.site-card-sub { font-size: 12px; color: var(--secondary); margin-top: 2px; }
+.site-textarea {
+  box-sizing: border-box; display: block; width: 100%;
+  field-sizing: content;
+  min-height: 84px; max-height: 168px; resize: vertical;
+  border: 0.5px solid var(--lg-line-outer); border-radius: 12px;
+  background: var(--lg-surface-soft); color: var(--label);
+  font: inherit; font-size: 14px; line-height: 1.5;
+  padding: 10px 12px; outline: none;
+}
+.site-textarea::placeholder { color: var(--tertiary); }
+.site-textarea:focus { border-color: var(--blue); box-shadow: 0 0 0 3px rgba(0,122,255,.12); }
+.site-targets { display: flex; gap: 6px; margin-top: 10px; padding: 0; background: transparent; }
+.site-targets button {
+  flex: 1; display: flex; align-items: center; justify-content: center; gap: 5px;
+  min-height: 36px; border: 0; border-radius: 10px;
+  background: var(--lg-surface-soft); color: var(--secondary);
+  font-size: 13px; font-weight: 600; cursor: pointer;
+  transition: background .15s ease, color .15s ease, transform .15s ease;
+}
+.site-targets button i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: .75; }
+.site-targets button:active { transform: scale(.98); }
+.site-targets button.proxy.active { background: rgba(0,122,255,.11); color: var(--blue); box-shadow: inset 0 0 0 0.5px rgba(0,122,255,.28); }
+.site-targets button.direct.active { background: var(--green-tint); color: var(--green); box-shadow: inset 0 0 0 0.5px rgba(22,163,74,.28); }
+.site-targets button.reject.active { background: var(--red-tint); color: var(--red); box-shadow: inset 0 0 0 0.5px rgba(220,38,38,.26); }
+.site-presets-wrap { display: flex; align-items: flex-start; gap: 8px; margin-top: 10px; }
+.site-presets-label { flex: none; padding-top: 5px; font-size: 11px; font-weight: 600; letter-spacing: .04em; color: var(--tertiary); }
+.site-presets { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 6px; margin: 0; }
+.site-presets button {
+  border: 0.5px solid var(--lg-line-outer); background: var(--lg-surface-soft); color: var(--label);
+  padding: 5px 9px; border-radius: 8px; font-size: 12px; font-weight: 500; line-height: 1.25;
+  cursor: pointer; box-shadow: none;
+}
+.site-presets button:active { background: var(--lg-surface-hover); transform: scale(.97); }
+.site-preview {
+  display: flex; flex-direction: column; gap: 3px; margin-top: 10px; padding: 10px 12px;
+  border-radius: 11px; background: rgba(0,122,255,.06); border: 0.5px solid rgba(0,122,255,.12);
+}
+.site-preview-head { font-size: 11.5px; color: var(--secondary); margin-bottom: 2px; line-height: 1.4; }
+.site-preview-head b { color: var(--blue); font-weight: 700; }
+.site-preview code { font-family: var(--font-mono); font-size: 11px; line-height: 1.5; color: var(--label); word-break: break-all; }
+.site-preview-more { font-size: 11px; color: var(--tertiary); }
+.site-submit { width: 100%; margin-top: 12px; min-height: 44px; border-radius: 12px; }
+.btn.primary.site-submit:disabled { background: var(--fill) !important; color: var(--tertiary) !important; opacity: 1 !important; box-shadow: none !important; }
+.site-footnote { margin-top: 8px; font-size: 11.5px; line-height: 1.45; color: var(--tertiary); }
+
+/* ── 手动新增规则（折叠卡片） ── */
+.rule-adv-card {
+  background: var(--lg-surface); border: 0.5px solid var(--lg-line-outer);
+  border-radius: 14px; box-shadow: 0 1px 2px rgba(0,0,0,.03); overflow: hidden;
+}
+.rule-adv-head { display: flex; align-items: center; gap: 11px; padding: 12px 14px; cursor: pointer; -webkit-user-select: none; }
+.rule-adv-head:active { background: var(--lg-surface-hover); }
+.rule-adv-ico {
+  width: 32px; height: 32px; flex: none; border-radius: 9px;
+  display: flex; align-items: center; justify-content: center;
+  color: var(--blue); background: rgba(0,122,255,.10);
+}
+.rule-adv-main { flex: 1; min-width: 0; }
+.rule-adv-title { font-size: 15px; font-weight: 600; color: var(--label); }
+.rule-adv-sub { font-size: 12px; color: var(--secondary); margin-top: 2px; line-height: 1.35; }
+.rule-adv-head .chev { flex: none; display: flex; color: var(--tertiary); transition: transform .18s ease; }
+.rule-adv-head .chev.open { transform: rotate(90deg); }
+.rule-adv-body { padding: 12px 14px 14px; border-top: 0.5px solid var(--lg-line-outer); }
+.rule-form-grid { display: grid; grid-template-columns: 1.15fr 1fr; gap: 8px; }
+.rule-select-box {
+  min-width: 0; padding: 2px 8px; border-radius: 10px;
+  background: var(--lg-surface-soft); border: 0.5px solid var(--lg-line-outer);
+}
+.rule-select-box :deep(.ios-select) { width: 100%; }
+.rule-select-box :deep(select) { min-height: 36px; padding: 6px 20px 6px 2px; font-size: 13px; font-weight: 500; color: var(--label); }
+.rule-select-box :deep(.ios-select-chev) { right: 4px; }
+.rule-input { width: 100%; margin-top: 8px; }
+.rule-meta-hint { margin-top: 7px; font-size: 11.5px; color: var(--secondary); line-height: 1.45; }
+.rule-preview-line { display: flex; align-items: center; gap: 6px; margin-top: 7px; font-size: 11px; color: var(--tertiary); min-width: 0; }
+.rule-preview-line code {
+  font-family: var(--font-mono); font-size: 11px; color: var(--blue);
+  background: rgba(0,122,255,.08); padding: 3px 7px; border-radius: 6px; word-break: break-all;
+}
+.rule-adv-body :deep(details.rule-help) { margin-top: 8px; }
+.rule-adv-submit { width: 100%; margin-top: 10px; min-height: 42px; border-radius: 11px; }
+
+/* ── 我的自定义规则 ── */
+.rules-list-section { margin-top: 18px; }
+.rule-list-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 4px 8px; }
+.rule-list-heading { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.rule-list-heading > span:first-child { font-size: 13px; font-weight: 600; color: var(--secondary); }
+.rule-list-count { font-size: 11px; font-weight: 500; color: var(--tertiary); }
+.rule-head-actions { display: flex; gap: 6px; flex: none; }
+.rule-head-btn {
+  border: 0.5px solid var(--lg-line-outer); background: var(--lg-surface); color: var(--blue);
+  border-radius: 8px; padding: 4px 10px; font-size: 12px; font-weight: 600; line-height: 1.3; cursor: pointer;
+}
+.rule-head-btn:active { background: var(--lg-surface-hover); }
+.rule-tools { margin-bottom: 10px; }
+.rule-search { margin: 0; }
+.rule-search .search-input { min-height: 38px; font-size: 14px; border-radius: 11px !important; background: var(--lg-surface) !important; }
+.rule-filters { display: flex; gap: 6px; margin-top: 8px; overflow-x: auto; padding-bottom: 1px; scrollbar-width: none; }
+.rule-filters::-webkit-scrollbar { display: none; }
+.rule-filters button {
+  flex: 1 0 auto; display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  min-height: 30px; padding: 4px 10px; border: 0.5px solid var(--lg-line-outer); border-radius: 8px;
+  background: var(--lg-surface); color: var(--secondary); font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap;
+}
+.rule-filters button b { font-size: 11px; font-weight: 600; opacity: .65; }
+.rule-filters button.active { background: var(--blue); color: #fff; border-color: transparent; box-shadow: 0 2px 6px rgba(0,122,255,.22); }
+.rule-filters button.active b { opacity: .9; }
+
+.rule-empty-card {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center;
+  padding: 26px 18px; background: var(--lg-surface);
+  border: 0.5px dashed rgba(60,60,67,.22); border-radius: 14px;
+}
+.rule-empty-card.compact { padding: 20px 16px; }
+.rule-empty-ico {
+  width: 48px; height: 48px; border-radius: 14px; margin-bottom: 10px;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--fill); color: var(--blue);
+}
+.rule-empty-title { font-size: 14px; font-weight: 600; color: var(--label); }
+.rule-empty-sub { margin-top: 4px; font-size: 12px; line-height: 1.45; color: var(--secondary); max-width: 240px; }
+
+.rule-list-card {
+  background: var(--lg-surface); border: 0.5px solid var(--lg-line-outer);
+  border-radius: 14px; box-shadow: 0 1px 2px rgba(0,0,0,.03); overflow: hidden;
+}
+.rule-item { position: relative; display: flex; align-items: center; gap: 8px; min-height: 56px; padding: 9px 10px 9px 14px; }
+.rule-item + .rule-item::before { content: ''; position: absolute; top: 0; left: 14px; right: 14px; height: 0.5px; background: var(--lg-line-outer); }
+.rule-item-main { flex: 1; min-width: 0; }
+.rule-item-top { display: flex; align-items: center; gap: 5px; margin-bottom: 2px; }
+.rule-type-chip {
+  font-size: 10px; font-weight: 700; letter-spacing: .02em; line-height: 1.5;
+  color: var(--secondary); background: var(--fill); padding: 1px 5px; border-radius: 4px;
+}
+.rule-tag {
+  display: inline-block; font-size: 10px; font-weight: 700; line-height: 1.5;
+  padding: 1px 5px; border-radius: 4px; background: rgba(125,58,201,.10); color: var(--purple); margin: 0;
+}
+.rule-item-payload {
+  font-size: 14px; font-weight: 600; color: var(--label); line-height: 1.35;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.rule-policy { flex: none; width: 96px; padding: 0 4px 0 7px; border-radius: 8px; background: var(--fill); }
+.rule-policy :deep(.ios-select) { width: 100%; max-width: none; flex: none; }
+.rule-policy :deep(select) { min-height: 32px; padding: 5px 19px 5px 0; font-size: 12px; font-weight: 600; text-align: right; text-align-last: right; }
+.rule-policy :deep(.ios-select-chev) { right: 4px; width: 6px; height: 6px; border-color: currentColor; opacity: .65; }
+.rule-policy.rp-proxy { background: rgba(0,122,255,.10); }
+.rule-policy.rp-proxy :deep(select) { color: var(--blue); }
+.rule-policy.rp-direct { background: var(--green-tint); }
+.rule-policy.rp-direct :deep(select) { color: var(--green); }
+.rule-policy.rp-reject { background: var(--red-tint); }
+.rule-policy.rp-reject :deep(select) { color: var(--red); }
+.rule-policy.rp-other :deep(select) { color: var(--secondary); }
+.rule-del {
+  flex: none; width: 30px; height: 30px; display: flex; align-items: center; justify-content: center;
+  border: none; border-radius: 8px; background: transparent; color: var(--tertiary); cursor: pointer;
+}
+.rule-del:active { background: var(--red-tint); color: var(--red); }
+.rule-more {
+  width: 100%; border: none; border-top: 0.5px solid var(--lg-line-outer); background: transparent;
+  color: var(--blue); font-size: 13px; font-weight: 600; min-height: 42px; padding: 10px 12px; cursor: pointer;
+}
+.rule-more:active { background: var(--lg-surface-hover); }
+
+@media (prefers-color-scheme: dark) {
+  .site-card, .rule-adv-card, .rule-list-card { box-shadow: none; }
+  .site-card-ico, .rule-adv-ico { background: rgba(10,132,255,.18); }
+  .site-targets button.proxy.active, .rule-policy.rp-proxy { background: rgba(10,132,255,.20); }
+  .site-preview { background: rgba(10,132,255,.10); border-color: rgba(10,132,255,.20); }
+  .rule-empty-card { border-color: rgba(255,255,255,.16); }
+}
 </style>

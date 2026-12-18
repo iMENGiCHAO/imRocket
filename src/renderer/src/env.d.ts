@@ -15,7 +15,7 @@ declare global {
       subNodes: () => Promise<Record<string, any[]>>
       addSub: (p: { name?: string; url?: string; content?: string }) => Promise<any>
       refreshSub: (id: string) => Promise<any>
-      updateAllSubs: () => Promise<any>
+      updateAllSubs: (via?: 'auto' | 'proxy' | 'direct') => Promise<any>
       removeSub: (id: string) => Promise<any>
       updateSubMeta: (p: { id: string; name?: string; url?: string }) => Promise<any>
       setSubFilter: (p: { id: string; filter?: string }) => Promise<any>
@@ -75,13 +75,14 @@ declare global {
       traffic: () => Promise<any>
       exportNodes: () => Promise<any>
   shareNode: (name: string) => Promise<any>
+  getNodeDetail: (name: string) => Promise<any>
   shareAllNodes: () => Promise<any>
   importConfig: (content: string) => Promise<any>
   pickConfigFile: () => Promise<any>
   pickQrImage: (filePath?: string) => Promise<any>
       deleteAllNodes: () => Promise<any>
       duplicateNode: (name: string) => Promise<any>
-      updateNode: (p: { name: string; patch: { name?: string; server?: string; port?: number } }) => Promise<any>
+      updateNode: (p: { name: string; patch: Record<string, any> }) => Promise<any>
       removeNodes: (names: string[]) => Promise<any>
   setNodeChain: (p: { name: string; via?: string }) => Promise<any>
       stats: () => Promise<any>
@@ -104,6 +105,7 @@ declare global {
       importProfile: () => Promise<any>
       onTraffic: (cb: (d: any) => void) => () => void
   onNavigate: (cb: (p: string) => void) => () => void
+  onAddNode: (cb: () => void) => () => void
       onLog: (cb: (d: any) => void) => () => void
       onConnections: (cb: (d: any) => void) => () => void
       onMemory: (cb: (d: any) => void) => () => void

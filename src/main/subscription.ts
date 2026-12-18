@@ -7,6 +7,9 @@ import fs from 'node:fs'
 import { writeWithBackup } from './atomic-file'
 import path from 'node:path'
 import vm from 'node:vm'
+import http from 'node:http'
+import https from 'node:https'
+import tls from 'node:tls'
 
 export interface Subscription {
   id: string
@@ -43,14 +46,98 @@ function fetchErrorMessage(e: any): string {
   return (msg || cause || '未知网络错误').slice(0, 160)
 }
 
-export async function fetchUrl(url: string, userAgent?: string): Promise<string> {
+function httpStatusError(status: number): Error {
+  return new Error('订阅下载失败：HTTP ' + status + (status === 404 ? '（链接不存在或已失效）' : status === 403 ? '（被服务器拒绝，链接可能已失效）' : ''))
+}
+
+/** 通过本机 HTTP 代理抓取（支持 http/https 与最多 5 次重定向），不依赖系统代理设置 */
+function fetchViaProxyOnce(url: string, proxyUrl: string, userAgent: string, timeoutMs: number, redirects: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const target = new URL(url)
+    const proxy = new URL(proxyUrl)
+    const isHttps = target.protocol === 'https:'
+    const targetPort = Number(target.port || (isHttps ? 443 : 80))
+    const headers: Record<string, string | number> = { Host: target.host, 'User-Agent': userAgent, Connection: 'close', Accept: '*/*' }
+    const proxyAuth = proxy.username || proxy.password
+      ? 'Basic ' + Buffer.from(decodeURIComponent(proxy.username) + ':' + decodeURIComponent(proxy.password)).toString('base64')
+      : ''
+    let settled = false
+    const fail = (e: any): void => { if (!settled) { settled = true; reject(e) } }
+    const succeed = (buf: Buffer): void => { if (!settled) { settled = true; resolve(buf.toString('utf8')) } }
+    const handleResponse = (res: http.IncomingMessage): void => {
+      const status = Number(res.statusCode || 0)
+      if ([301, 302, 303, 307, 308].includes(status) && res.headers.location) {
+        res.resume()
+        if (redirects >= 5) return fail(new Error('订阅下载失败：重定向次数过多'))
+        try {
+          const nextUrl = new URL(String(res.headers.location), target).toString()
+          fetchViaProxyOnce(nextUrl, proxyUrl, userAgent, timeoutMs, redirects + 1).then(succeed, fail)
+        } catch (e) { fail(e) }
+        return
+      }
+      if (status < 200 || status >= 300) { res.resume(); return fail(httpStatusError(status)) }
+      const chunks: Buffer[] = []
+      let total = 0
+      res.on('data', (c: Buffer) => {
+        total += c.length
+        if (total > 32 * 1024 * 1024) { res.destroy(); return fail(new Error('订阅下载失败：响应内容过大')) }
+        chunks.push(c)
+      })
+      res.on('end', () => succeed(Buffer.concat(chunks)))
+      res.on('error', (e) => fail(new Error('订阅下载失败：读取响应内容失败（' + fetchErrorMessage(e) + '）')))
+    }
+    try {
+      if (!isHttps) {
+        const req = http.request({
+          host: proxy.hostname, port: Number(proxy.port || 80), method: 'GET',
+          path: target.href,
+          headers: proxyAuth ? { ...headers, 'Proxy-Authorization': proxyAuth } : headers
+        }, handleResponse)
+        req.on('error', (e) => fail(new Error('订阅下载失败（通过代理）：' + fetchErrorMessage(e))))
+        req.setTimeout(timeoutMs, () => req.destroy(new Error('timeout')))
+        req.end()
+        return
+      }
+      const conn = http.request({
+        host: proxy.hostname, port: Number(proxy.port || 80), method: 'CONNECT',
+        path: target.hostname + ':' + targetPort,
+        headers: proxyAuth ? { Host: target.hostname + ':' + targetPort, 'Proxy-Authorization': proxyAuth } : { Host: target.hostname + ':' + targetPort }
+      })
+      conn.on('connect', (res, socket, head) => {
+        if (res.statusCode !== 200) { socket.destroy(); return fail(new Error('订阅下载失败（通过代理）：代理 CONNECT 返回 HTTP ' + res.statusCode)) }
+        if (head && head.length) socket.unshift(head)
+        const tlsSocket = tls.connect({ socket, servername: target.hostname, ALPNProtocols: ['http/1.1'] })
+        const req = https.request({
+          host: target.hostname, port: targetPort,
+          path: target.pathname + target.search,
+          method: 'GET', headers,
+          createConnection: () => tlsSocket
+        }, handleResponse)
+        req.on('error', (e) => fail(new Error('订阅下载失败（通过代理）：' + fetchErrorMessage(e))))
+        req.setTimeout(timeoutMs, () => req.destroy(new Error('timeout')))
+        req.end()
+      })
+      conn.on('error', (e) => fail(new Error('订阅下载失败（通过代理）：' + fetchErrorMessage(e))))
+      conn.setTimeout(timeoutMs, () => conn.destroy(new Error('timeout')))
+      conn.end()
+    } catch (e: any) {
+      fail(new Error('订阅下载失败（通过代理）：' + fetchErrorMessage(e)))
+    }
+  })
+}
+
+export async function fetchUrl(url: string, userAgent?: string, opts?: { proxyUrl?: string; timeoutMs?: number }): Promise<string> {
+  const ua = userAgent || 'clash-verge/1.6.6'
+  if (opts && opts.proxyUrl) {
+    return fetchViaProxyOnce(url, opts.proxyUrl, ua, Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 20000, 0)
+  }
   let res: Response
   try {
-    res = await fetch(url, { headers: { 'User-Agent': userAgent || 'clash-verge/1.6.6' }, signal: AbortSignal.timeout(20000) })
+    res = await fetch(url, { headers: { 'User-Agent': ua }, signal: AbortSignal.timeout(Number(opts?.timeoutMs) > 0 ? Number(opts?.timeoutMs) : 20000) })
   } catch (e: any) {
     throw new Error('订阅下载失败：' + fetchErrorMessage(e))
   }
-  if (!res.ok) throw new Error('订阅下载失败：HTTP ' + res.status + (res.status === 404 ? '（链接不存在或已失效）' : res.status === 403 ? '（被服务器拒绝，链接可能已失效）' : ''))
+  if (!res.ok) throw httpStatusError(res.status)
   try {
     return await res.text()
   } catch (e: any) {

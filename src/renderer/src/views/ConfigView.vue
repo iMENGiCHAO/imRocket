@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { S, toast, loadSettings, loadRules, loadCore, loadProxies, go } from '../state'
 import Icon from '../components/Icon.vue'
 import ConfirmSheet from '../components/ConfirmSheet.vue'
@@ -158,12 +158,17 @@ async function copyPreview() {
   try { await navigator.clipboard.writeText(preview.value.content); toast('已复制配置全文') } catch { toast('复制失败', true) }
 }
 
+async function refreshRuleCount() {
+  try { await loadRules(); ruleCount.value = S.rules?.length || 0 } catch { /* 规则数仅展示 */ }
+}
 onMounted(async () => {
   await refreshProfiles()
   try { configPath.value = await window.api.configPath() } catch {}
-  await loadRules()
-  ruleCount.value = S.rules?.length || 0
+  await refreshRuleCount()
+  // 内核稍后才就绪时补刷一次，避免概览卡一直显示 0 条规则
+  if (!ruleCount.value) setTimeout(() => { void refreshRuleCount() }, 1200)
 })
+watch(() => S.core?.running, (on) => { if (on) void refreshRuleCount() })
 
 async function resetConfig() {
   resetConfirm.value = false
@@ -194,6 +199,7 @@ async function importConfigFile() {
 }
 
 const dnsMode = computed(() => S.settings?.dns?.enhancedMode || 'fake-ip')
+const activeProfileName = computed(() => profiles.value.find((p) => p.id === activeProfileId.value)?.name || '默认配置')
 </script>
 
 <template>
@@ -201,6 +207,24 @@ const dnsMode = computed(() => S.settings?.dns?.enhancedMode || 'fake-ip')
     <div class="nav-left"></div>
     <div class="nav-title">配置</div>
     <div class="nav-right"><button class="nav-iconbtn" @click="openNewProfile" aria-label="新建配置"><Icon name="plus" :size="23" /></button></div>
+  </div>
+
+  <div class="section config-hero-section">
+    <div class="config-hero">
+      <div class="config-hero-head">
+        <div class="config-hero-ico"><Icon name="shield" :size="20" /></div>
+        <div class="config-hero-main">
+          <div class="config-hero-label">当前生效配置</div>
+          <div class="config-hero-name">{{ activeProfileName }}</div>
+        </div>
+        <span class="config-hero-status" :class="{ on: S.core?.running }"><i></i>{{ S.core?.running ? '运行中' : '未运行' }}</span>
+      </div>
+      <div class="config-stats">
+        <div class="cstat"><b>{{ ruleCount }}</b><span>生效规则</span></div>
+        <div class="cstat"><b>{{ dnsMode }}</b><span>DNS 模式</span></div>
+        <div class="cstat"><b>{{ profiles.length }}</b><span>配置文件</span></div>
+      </div>
+    </div>
   </div>
 
   <div class="section">
@@ -212,11 +236,16 @@ const dnsMode = computed(() => S.settings?.dns?.enhancedMode || 'fake-ip')
           <div class="row-sub">{{ p.source === 'remote' ? '远程配置' : '本地配置' }} · {{ (p.content || '').split('\n').length }} 行<template v-if="activeProfileId === p.id"> · 正在使用</template><template v-if="p.includeNames && p.includeNames.length"> · 包含 {{ p.includeNames.join(' → ') }}</template><template v-if="p.error"> · {{ p.error }}</template></div></div>
         <span class="chev"><Icon name="chevron-right" :size="18" /></span>
       </div>
-      <div v-if="!profiles.length" class="empty">还没有配置文件，点右上角 ＋ 新建或导入</div>
+      <div v-if="!profiles.length" class="config-empty">
+        <div class="config-empty-ico"><Icon name="doc-text" :size="22" /></div>
+        <div class="config-empty-title">还没有配置文件</div>
+        <div class="config-empty-sub">点右上角 ＋ 新建，或从下方导入本地配置</div>
+      </div>
     </div>
   </div>
 
   <div class="section">
+    <div class="section-header">快速开始</div>
     <div class="group">
       <div role="button" tabindex="0" v-kb class="row clickable" @click="openNewProfile" aria-label="新建配置文件">
         <div class="icon"><Icon name="plus" :size="20" /></div>
@@ -417,3 +446,60 @@ const dnsMode = computed(() => S.settings?.dns?.enhancedMode || 'fake-ip')
     message="将恢复默认设置并重启内核，订阅与节点不会被删除。"
     confirm-text="恢复" @cancel="resetConfirm = false" @confirm="resetConfig" />
 </template>
+
+<style scoped>
+.config-hero-section { margin-top: 12px; }
+.config-hero {
+  background: var(--lg-surface);
+  border: 0.5px solid var(--inner-border);
+  border-radius: 16px;
+  padding: 14px 14px 0;
+  box-shadow: var(--inner-shadow);
+  overflow: hidden;
+}
+.config-hero-head { display: flex; align-items: center; gap: 11px; padding-bottom: 13px; }
+.config-hero-ico {
+  width: 38px; height: 38px; flex: none; border-radius: 11px;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(0,122,255,.11); color: var(--blue);
+}
+.config-hero-main { flex: 1; min-width: 0; }
+.config-hero-label { font-size: 11.5px; color: var(--secondary); letter-spacing: .02em; }
+.config-hero-name {
+  font-size: 17px; font-weight: 600; color: var(--label); margin-top: 1px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; letter-spacing: -0.2px;
+}
+.config-hero-status {
+  flex: none; display: inline-flex; align-items: center; gap: 5px;
+  font-size: 11px; font-weight: 600; color: var(--secondary);
+  background: var(--fill); padding: 4px 8px; border-radius: 999px;
+}
+.config-hero-status i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: .6; }
+.config-hero-status.on { color: var(--green); background: var(--green-tint); }
+.config-hero-status.on i { opacity: 1; }
+.config-stats {
+  display: flex; margin: 0 -14px;
+  border-top: 0.5px solid var(--lg-line-outer);
+  background: rgba(118,118,128,.04);
+}
+.cstat { flex: 1; min-width: 0; text-align: center; padding: 10px 6px 11px; }
+.cstat + .cstat { border-left: 0.5px solid var(--lg-line-outer); }
+.cstat b {
+  display: block; font-size: 15px; font-weight: 600; color: var(--label);
+  font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.cstat span { display: block; margin-top: 2px; font-size: 11px; color: var(--secondary); }
+.config-empty { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 22px 16px 24px; }
+.config-empty-ico {
+  width: 44px; height: 44px; border-radius: 13px; margin-bottom: 9px;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--inner-tile); color: var(--blue);
+}
+.config-empty-title { font-size: 14px; font-weight: 600; color: var(--label); }
+.config-empty-sub { margin-top: 4px; font-size: 12px; color: var(--secondary); line-height: 1.45; }
+@media (prefers-color-scheme: dark) {
+  .config-hero { box-shadow: none; }
+  .config-hero-ico { background: rgba(10,132,255,.18); }
+  .config-stats { background: rgba(255,255,255,.025); }
+}
+</style>

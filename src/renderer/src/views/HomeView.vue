@@ -17,6 +17,9 @@ const routeLabel = computed(() => ({ rule: '配置', global: '代理', direct: '
 const expanded = ref<Record<string, boolean>>({})
 const subNodes = ref<Record<string, any[]>>({})
 const testing = ref(false)
+const ctBusy = ref(false)
+const ctPressed = ref(false)
+const refreshing = ref(false)
 const testingNode = ref('')
 const detail = ref<any | null>(null)
 const subMenu = ref<any | null>(null)
@@ -169,8 +172,9 @@ async function refreshSub(id: string) {
 
 // 首页灰带刷新按钮：更新全部订阅（秒表测速复用 state.testAll）
 async function refreshAll() {
-  if (testing.value) return
+  if (testing.value || refreshing.value) return
   testing.value = true
+  refreshing.value = true
   try {
     const r = await window.api.updateAllSubs()
     await loadSubs(); subNodes.value = await window.api.subNodes(); await loadProxies()
@@ -183,17 +187,20 @@ async function refreshAll() {
     } else if (!ok) toast('没有可更新的远程订阅')
     else toast('订阅已更新：成功 ' + ok + ' 个')
   } catch (e: any) { toast('更新失败：' + (e.message || e), true) }
-  testing.value = false
+  finally { testing.value = false; refreshing.value = false }
 }
 
 async function connectivityTest() {
-  if (testing.value) return
+  if (ctBusy.value) return
+  if (testing.value) { toast('正在执行其他测试，请稍候'); return }
+  ctBusy.value = true
   testing.value = true
   try {
     await loadProxies()
     const g = S.proxies?.proxies?.['PROXY']
     const all = S.proxies?.proxies || {}
     const nodes = (g?.all || []).filter((n: string) => !all[n]?.all).map((n: string) => all[n])
+    if (!nodes.length) { toast('还没有节点，请先添加节点', true); return }
     let ok = 0, fail = 0
     for (let i = 0; i < nodes.length; i += 16) {
       const batch = nodes.slice(i, i + 16)
@@ -208,7 +215,7 @@ async function connectivityTest() {
     if (S.sortMode !== 'name') await setSortMode('delay')
     toast('连通性测试：' + ok + ' 个可用，' + fail + ' 个超时' + (S.sortMode === 'delay' ? '，已按延迟排序' : ''))
   } catch { toast('测试失败', true) }
-  testing.value = false
+  finally { testing.value = false; ctBusy.value = false; ctPressed.value = false }
 }
 
 async function singleTest(name: string) {
@@ -318,10 +325,13 @@ async function toggleConnection() { await toggleConnect() }
       <span class="sr-top-val">{{ routeLabel }}</span>
       <Icon name="chevron-right" :size="14" class="sr-arrow" />
     </div>
-    <div role="button" tabindex="0" v-kb class="sr-top-row" @click="connectivityTest" aria-label="连通性测试">
+    <div role="button" tabindex="0" v-kb class="sr-top-row ct-row" :class="{ pressed: ctPressed, busy: ctBusy }"
+      @pointerdown="ctPressed = true" @pointerup="ctPressed = false" @pointerleave="ctPressed = false" @pointercancel="ctPressed = false"
+      @click="connectivityTest" aria-label="连通性测试">
       <Icon name="gauge" :size="20" class="sr-ic" />
-      <span class="sr-top-label">连通性测试</span>
-      <span class="sr-ct-icons" :class="{ testing }">
+      <span class="sr-top-label">{{ ctBusy ? '正在测试…' : '连通性测试' }}</span>
+      <span v-if="ctBusy" class="sr-ct-badge">测试中</span>
+      <span class="sr-ct-icons" :class="{ testing: ctBusy || testing }">
         <span class="sr-ct-tower"><Icon name="tower" :size="20" /></span>
         <span class="sr-ct-target"><Icon name="target" :size="20" /></span>
       </span>
@@ -331,7 +341,7 @@ async function toggleConnection() { await toggleConnect() }
   <!-- ===== 灰带工具区（右对齐：测速 / 更新订阅 / 更多） ===== -->
   <div class="home-tools">
     <button class="home-tool" :disabled="testing || S.testingAll" @click="testAll" aria-label="测试全部节点延迟" title="测速：测试全部节点延迟"><Icon name="timer" :size="22" /></button>
-    <button class="home-tool" :disabled="testing" @click="refreshAll" aria-label="更新全部订阅" title="更新全部订阅"><Icon name="refresh" :size="20" /></button>
+    <button class="home-tool" :class="{ spin: refreshing }" :disabled="testing || refreshing" @click="refreshAll" aria-label="更新全部订阅" title="更新全部订阅"><Icon name="refresh" :size="20" /></button>
     <button class="home-tool" @click="showMore = true" aria-label="更多操作" title="更多：排序 / 刷新 / 全部测速"><Icon name="ellipsis" :size="22" /></button>
   </div>
 
@@ -371,8 +381,9 @@ async function toggleConnection() { await toggleConnect() }
             <span class="node-delay" :class="delayCls(n.name)" role="button" tabindex="0" v-kb @click.stop="singleTest(n.name)" aria-label="测试该节点延迟" title="测速：测试该节点延迟">{{ testingNode === n.name ? '…' : (delayOf(n.name) || '—') }}</span>
             <button class="row-act" @click.stop="openDetail(n)" aria-label="节点详情" title="节点详情"><Icon name="info" :size="18" /></button>
           </div>
-          <div v-if="(subNodes[s.id] || []).length > (nodeLimit[s.id] || 40)" class="row load-more"
-            @click="loadMoreNodes(s.id, (subNodes[s.id] || []).length)">
+          <div v-if="(subNodes[s.id] || []).length > (nodeLimit[s.id] || 40)" role="button" tabindex="0" v-kb class="row load-more"
+            @click="loadMoreNodes(s.id, (subNodes[s.id] || []).length)"
+            aria-label="显示更多节点">
             显示更多（还有 {{ (subNodes[s.id] || []).length - (nodeLimit[s.id] || 40) }} 个）
           </div>
         </template>

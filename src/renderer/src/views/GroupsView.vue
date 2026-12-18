@@ -211,8 +211,9 @@ async function removeGroup(id: string) {
   </div>
 
   <div class="section">
-    <button class="btn primary" style="width:100%" :disabled="testing === '__all__'" @click="autoBestAllGroups" aria-label="全部分组测速选优">
-      {{ testing === '__all__' ? '正在测速选优…' : '全部分组自动选优' }}
+    <button class="btn groups-auto-btn" :disabled="testing === '__all__'" @click="autoBestAllGroups" aria-label="全部分组测速选优">
+      <Icon v-if="testing !== '__all__'" name="bolt" :size="17" />
+      <span>{{ testing === '__all__' ? '正在测速选优…' : '全部分组自动选优' }}</span>
     </button>
   </div>
 
@@ -272,3 +273,16 @@ async function removeGroup(id: string) {
     </div>
   </div>
 </template>
+
+<style scoped>
+.groups-auto-btn {
+  width: 100%; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  border-radius: 13px; font-size: 14.5px; font-weight: 600;
+  color: var(--blue) !important; background: var(--lg-surface) !important;
+  border: 0.5px solid var(--inner-border) !important; box-shadow: var(--inner-shadow);
+}
+.groups-auto-btn:active { background: var(--lg-surface-hover) !important; transform: scale(.99); }
+.groups-auto-btn:disabled { opacity: .6; }
+.section .row-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.section .row-main { min-width: 0; }
+</style>

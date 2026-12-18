@@ -85,6 +85,18 @@ export function refreshTrayMenu(getWin: () => BrowserWindow | null): void {
     },
     nodeMenu,
     {
+      label: '一键添加节点',
+      click: () => { if (addNodeOpen) addNodeOpen() }
+    },
+    {
+      label: '更新订阅',
+      submenu: [
+        { label: '更新全部订阅', click: () => { if (subUpdater) subUpdater('auto') } },
+        { label: '通过代理更新订阅', click: () => { if (subUpdater) subUpdater('proxy') } },
+        { label: '不通过代理更新订阅', click: () => { if (subUpdater) subUpdater('direct') } }
+      ]
+    },
+    {
       label: '全局路由',
       submenu: [
         { label: '配置', type: 'radio', checked: s.mode === 'rule', click: () => setMode('rule') },
@@ -95,9 +107,11 @@ export function refreshTrayMenu(getWin: () => BrowserWindow | null): void {
     },
     {
       label: '系统代理',
-      type: 'checkbox',
-      checked: s.sysProxyOn,
-      click: () => toggleSysProxy()
+      submenu: [
+        { label: '自动配置系统代理', type: 'radio', checked: s.sysProxyOn, click: () => setSys('auto') },
+        { label: '清除系统代理', type: 'radio', checked: !s.sysProxyOn && (s.sysProxyMode || 'keep') === 'clear', click: () => setSys('clear') },
+        { label: '不改变系统代理', type: 'radio', checked: !s.sysProxyOn && (s.sysProxyMode || 'keep') !== 'clear', click: () => setSys('keep') }
+      ]
     },
     {
       label: 'TUN 模式',
@@ -121,14 +135,18 @@ export function refreshTrayMenu(getWin: () => BrowserWindow | null): void {
 }
 
 let modeSetter: ((m: string) => void) | null = null
-let sysToggle: (() => void) | null = null
+let sysToggle: ((action?: 'auto' | 'clear' | 'keep') => void) | null = null
+let subUpdater: ((via: 'auto' | 'proxy' | 'direct') => void) | null = null
 let nodeSelecter: ((name: string) => void) | null = null
 let connToggle: (() => void) | null = null
 let tunToggle: (() => void) | null = null
+let addNodeOpen: (() => void) | null = null
 
-export function bindTrayActions(onMode: (m: string) => void, onSys: () => void, onNode?: (name: string) => void, onConn?: () => void, onTun?: () => void): void {
+export function bindTrayActions(onMode: (m: string) => void, onSys: (action?: 'auto' | 'clear' | 'keep') => void, onNode?: (name: string) => void, onConn?: () => void, onTun?: () => void, onAddNode?: () => void, onSubUpdate?: (via: 'auto' | 'proxy' | 'direct') => void): void {
   connToggle = onConn || null
   tunToggle = onTun || null
+  addNodeOpen = onAddNode || null
+  subUpdater = onSubUpdate || null
   modeSetter = onMode
   sysToggle = onSys
   nodeSelecter = onNode || null
@@ -159,6 +177,6 @@ function setMode(m: string): void {
   if (modeSetter) modeSetter(m)
 }
 
-function toggleSysProxy(): void {
-  if (sysToggle) sysToggle()
+function setSys(action?: 'auto' | 'clear' | 'keep'): void {
+  if (sysToggle) sysToggle(action)
 }

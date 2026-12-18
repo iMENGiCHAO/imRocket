@@ -73,6 +73,8 @@ export interface Settings {
   /** 网络场景列表（手册 §376）：当前网络命中哪个场景就自动切到该场景的路由模式/节点/配置文件 */
   netScenes?: NetScene[]
   sysProxyOn: boolean
+  /** 系统代理管理模式：auto=自动配置，clear=已清除，keep=不改变系统代理 */
+  sysProxyMode?: 'auto' | 'clear' | 'keep'
   mixedPort: number
   controllerPort: number
   allowLan: boolean
@@ -138,6 +140,7 @@ export const DEFAULTS: Settings = {
   mode: 'rule',
   netScenes: [],
   sysProxyOn: false,
+  sysProxyMode: 'keep',
   mixedPort: 7897,
   controllerPort: 9090,
   allowLan: false,

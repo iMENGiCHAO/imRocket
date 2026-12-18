@@ -197,7 +197,16 @@ function folderNodes(f: any): any[] {
 // ---- 节点右键菜单（交互-P0-1） ----
 const nodeMenu = ref<{ x: number; y: number; node: any } | null>(null)
 const deleteConfirm = ref<any | null>(null)
-const editForm = ref<{ oldName: string; name: string; server: string; port: number } | null>(null)
+type NodeEditForm = {
+  oldName: string; type: string; name: string; server: string; port: number
+  uuid: string; password: string; hadPassword: boolean; username: string; cipher: string; alterId: number
+  sni: string; sniKey: 'sni' | 'servername' | ''
+  tls: boolean; skipCertVerify: boolean; udp: boolean
+  flags: { uuid: boolean; password: boolean; username: boolean; cipher: boolean; alterId: boolean; sni: boolean; tls: boolean; skipCertVerify: boolean; udp: boolean }
+}
+const editForm = ref<NodeEditForm | null>(null)
+const editBusy = ref(false)
+const editError = ref('')
 const qr = ref<{ name: string; uri: string; svg: string } | null>(null)
 
 function openNodeMenu(ev: MouseEvent, n: any) {
@@ -262,23 +271,87 @@ async function saveChain() {
     await loadProxies()
   } catch (e: any) { toast('保存失败：' + (e.message || e), true) }
 }
+async function openNodeEdit(n: any) {
+  nodeMenu.value = null
+  let p: any = n
+  try {
+    const r = await window.api.getNodeDetail(n.name)
+    if (r?.ok && r.proxy) p = r.proxy
+  } catch { /* 退化为列表里可见字段 */ }
+  const type = String(p.type || n.type || '').toLowerCase()
+  const sniKey: 'sni' | 'servername' | '' = typeof p.sni === 'string' ? 'sni' : typeof p.servername === 'string' ? 'servername' : (['vless', 'trojan', 'vmess'].includes(type) ? 'sni' : '')
+  editForm.value = {
+    oldName: n.name,
+    type,
+    name: p.name || n.name,
+    server: p.server || n.server || '',
+    port: Number(p.port || n.port || 0),
+    uuid: typeof p.uuid === 'string' ? p.uuid : '',
+    password: typeof p.password === 'string' ? p.password : '',
+    hadPassword: typeof p.password === 'string',
+    username: typeof p.username === 'string' ? p.username : '',
+    cipher: typeof p.cipher === 'string' ? p.cipher : '',
+    alterId: Number.isFinite(Number(p.alterId)) ? Number(p.alterId) : 0,
+    sni: sniKey ? String(p[sniKey] || '') : '',
+    sniKey,
+    tls: !!p.tls,
+    skipCertVerify: !!p['skip-cert-verify'],
+    udp: !!p.udp,
+    flags: {
+      uuid: typeof p.uuid === 'string' || ['vmess', 'vless'].includes(type),
+      password: typeof p.password === 'string' || ['trojan', 'ss', 'ssr', 'hysteria', 'hysteria2', 'tuic', 'snell', 'anytls', 'socks5', 'http'].includes(type),
+      username: typeof p.username === 'string' || ['socks5', 'http'].includes(type),
+      cipher: typeof p.cipher === 'string' || ['ss', 'ssr', 'vmess'].includes(type),
+      alterId: p.alterId !== undefined || type === 'vmess',
+      sni: !!sniKey,
+      tls: 'tls' in p || !!sniKey,
+      skipCertVerify: 'skip-cert-verify' in p,
+      udp: 'udp' in p
+    }
+  }
+  editError.value = ''
+}
 function menuEdit() {
   const m = nodeMenu.value; nodeMenu.value = null
-  if (!m) return
-  editForm.value = { oldName: m.node.name, name: m.node.name, server: m.node.server || '', port: Number(m.node.port || 0) }
+  if (m) void openNodeEdit(m.node)
 }
 async function saveEdit() {
   const f = editForm.value
   if (!f) return
-  if (!f.name.trim()) { toast('节点名称不能为空', true); return }
-  if (!f.server.trim()) { toast('服务器地址不能为空', true); return }
+  editError.value = ''
+  if (!f.name.trim()) { editError.value = '节点名称不能为空'; return }
+  if (!f.server.trim()) { editError.value = '服务器地址不能为空'; return }
+  const port = Number(f.port)
+  if (!Number.isInteger(port) || port < 1 || port > 65535) { editError.value = '端口必须在 1-65535 之间'; return }
+  const patch: Record<string, any> = { name: f.name.trim(), server: f.server.trim(), port }
+  if (f.flags.uuid) {
+    if (!f.uuid.trim()) { editError.value = 'UUID 不能为空'; return }
+    patch.uuid = f.uuid.trim()
+  }
+  if (f.flags.password) {
+    const mustPassword = ['trojan', 'ss', 'ssr', 'hysteria', 'hysteria2', 'tuic', 'snell', 'anytls'].includes(f.type)
+    if (mustPassword && !f.password.trim()) { editError.value = '密码不能为空'; return }
+    if (f.hadPassword || f.password.trim()) patch.password = f.password.trim()
+  }
+  if (f.flags.username) patch.username = f.username.trim()
+  if (f.flags.cipher && f.cipher.trim()) patch.cipher = f.cipher.trim()
+  if (f.flags.alterId) {
+    const a = Number(f.alterId)
+    if (!Number.isInteger(a) || a < 0 || a > 65535) { editError.value = 'alterId 必须是 0-65535 的整数'; return }
+    patch.alterId = a
+  }
+  if (f.flags.sni && f.sniKey) patch[f.sniKey] = f.sni.trim()
+  if (f.flags.tls) patch.tls = !!f.tls
+  if (f.flags.skipCertVerify) patch['skip-cert-verify'] = !!f.skipCertVerify
+  if (f.flags.udp) patch.udp = !!f.udp
+  editBusy.value = true
   try {
-    const r = await window.api.updateNode({ name: f.oldName, patch: { name: f.name.trim(), server: f.server.trim(), port: Number(f.port) } })
-    if (!r?.ok) { toast(r?.message || '保存失败', true); return }
+    const r = await window.api.updateNode({ name: f.oldName, patch })
+    if (!r?.ok) { editError.value = r?.message || '保存失败'; return }
     editForm.value = null
     toast('节点已保存：' + r.name)
     await loadProxies(); await loadSubs()
-  } catch (e: any) { toast('保存失败：' + (e.message || e), true) }
+  } catch (e: any) { editError.value = '保存失败：' + (e.message || e) } finally { editBusy.value = false }
 }
 function menuDelete() {
   const m = nodeMenu.value; nodeMenu.value = null
@@ -361,7 +434,7 @@ onMounted(async () => {
   <div class="section">
     <div class="group">
       <div class="row no-icon">
-        <div class="row-main"><div class="row-title">排序</div><div class="row-sub">测速完成后自动按延迟从低到高排序并记住</div></div>
+        <div class="row-main"><div class="row-title">排序</div><div class="row-sub">测速后自动排序</div></div>
         <div class="segmented" style="width:200px">
           <button :class="{ active: S.sortMode === 'default' }" @click="setSortMode('default')" aria-label="默认">默认</button>
           <button :class="{ active: S.sortMode === 'delay' }" @click="setSortMode('delay')" aria-label="按延迟">延迟</button>
@@ -408,11 +481,11 @@ onMounted(async () => {
     </div>
   </div>
 
-  <div class="section">
-    <div class="segmented">
-      <button class="active" aria-label="节点列表">节点 ({{ filtered.length }}/{{ plainNodes.length }})</button>
-      <button @click="testAll" aria-label="全部测速">{{ S.testingAll ? '测速中…' : '全部测速' }}</button>
-      <button :class="{ active: editMode }" @click="toggleEdit" aria-label="编辑节点">{{ editMode ? '完成' : '编辑' }}</button>
+  <div class="section nodes-toolbar">
+    <div class="nodes-count">节点<b>{{ filtered.length }}</b><span>/ {{ plainNodes.length }}</span></div>
+    <div class="nodes-actions">
+      <button class="btn btn-sm" @click="testAll" aria-label="全部测速">{{ S.testingAll ? '测速中…' : '全部测速' }}</button>
+      <button class="btn btn-sm" :class="{ primary: editMode }" @click="toggleEdit" aria-label="编辑节点">{{ editMode ? '完成' : '编辑' }}</button>
     </div>
   </div>
 
@@ -451,6 +524,7 @@ onMounted(async () => {
               <div class="node-meta">{{ n.type }} · {{ n.server }}:{{ n.port }}</div>
             </div>
             <span class="pill" :class="delayClass(n.name)">{{ delayText(n.name) || '--' }}</span>
+            <button v-if="!editMode" class="node-edit-btn" @click.stop="openNodeEdit(n)" :aria-label="'编辑节点 ' + n.name"><Icon name="edit" :size="15" /></button>
           </div>
         </div>
       </div>
@@ -475,8 +549,9 @@ onMounted(async () => {
           @pointerdown.stop="startPress($event, n.name)"
           @pointerup.stop="endPress" @pointerleave="endPress" @pointercancel="endPress"
           aria-label="测速，长按可临时切换测试方法">测速</button>
+        <button v-if="!editMode" class="node-edit-btn" @click.stop="openNodeEdit(n)" :aria-label="'编辑节点 ' + n.name"><Icon name="edit" :size="15" /></button>
       </div>
-      <div v-if="filtered.length > shown" class="empty" style="cursor:pointer" @click="loadMore">
+      <div v-if="filtered.length > shown" role="button" tabindex="0" v-kb class="empty load-more-node" @click="loadMore" aria-label="显示更多节点">
         显示更多（还有 {{ filtered.length - shown }} 个）
       </div>
     </div>
@@ -527,16 +602,45 @@ onMounted(async () => {
 
   <!-- 编辑节点 -->
   <div v-if="editForm" class="sr-sheet-mask" @click="editForm = null">
-    <div class="sr-sheet" @click.stop>
-      <div class="sr-sheet-title">编辑节点</div>
-      <div class="group" style="margin-top:10px">
-        <div class="row"><div class="row-main"><input class="field" v-model="editForm.name" placeholder="节点名称" aria-label="节点名称" /></div></div>
-        <div class="row"><div class="row-main"><input class="field" v-model="editForm.server" placeholder="服务器地址" aria-label="服务器地址" /></div></div>
-        <div class="row"><div class="row-main"><input class="field" type="number" v-model.number="editForm.port" placeholder="端口" aria-label="端口" /></div></div>
+    <div class="sr-sheet edit-sheet" @click.stop>
+      <div class="edit-head">
+        <div>
+          <div class="sr-sheet-title">编辑节点</div>
+          <div class="edit-sub">修改后立即写回订阅并热重载</div>
+        </div>
+        <span v-if="editForm.type" class="edit-type-pill">{{ editForm.type.toUpperCase() }}</span>
       </div>
+
+      <div class="edit-block">
+        <div class="edit-block-title">基础信息</div>
+        <label class="edit-field"><span>节点名称</span><input class="field" v-model="editForm.name" placeholder="节点名称" aria-label="节点名称" /></label>
+        <div class="edit-two">
+          <label class="edit-field"><span>服务器地址</span><input class="field" v-model="editForm.server" placeholder="服务器地址" aria-label="服务器地址" autocomplete="off" spellcheck="false" /></label>
+          <label class="edit-field edit-port"><span>端口</span><input class="field" type="number" v-model.number="editForm.port" placeholder="端口" aria-label="端口" /></label>
+        </div>
+      </div>
+
+      <div v-if="editForm.flags.uuid || editForm.flags.password || editForm.flags.username || editForm.flags.cipher || editForm.flags.alterId || editForm.flags.sni || editForm.flags.tls || editForm.flags.skipCertVerify || editForm.flags.udp" class="edit-block">
+        <div class="edit-block-title">协议与凭据</div>
+        <label v-if="editForm.flags.uuid" class="edit-field"><span>UUID</span><input class="field" v-model="editForm.uuid" placeholder="UUID" aria-label="UUID" autocomplete="off" spellcheck="false" /></label>
+        <label v-if="editForm.flags.password" class="edit-field"><span>密码</span><input class="field" v-model="editForm.password" placeholder="密码" aria-label="节点密码" autocomplete="off" spellcheck="false" /></label>
+        <label v-if="editForm.flags.username" class="edit-field"><span>用户名</span><input class="field" v-model="editForm.username" placeholder="用户名" aria-label="用户名" autocomplete="off" spellcheck="false" /></label>
+        <div v-if="editForm.flags.cipher || editForm.flags.alterId" class="edit-two">
+          <label v-if="editForm.flags.cipher" class="edit-field"><span>加密方式</span><input class="field" v-model="editForm.cipher" placeholder="加密方式" aria-label="加密方式" autocomplete="off" spellcheck="false" /></label>
+          <label v-if="editForm.flags.alterId" class="edit-field edit-port"><span>alterId</span><input class="field" type="number" v-model.number="editForm.alterId" placeholder="0" aria-label="alterId" /></label>
+        </div>
+        <label v-if="editForm.flags.sni && editForm.sniKey" class="edit-field"><span>SNI / 服务器名称</span><input class="field" v-model="editForm.sni" placeholder="例如 example.com" aria-label="SNI" autocomplete="off" spellcheck="false" /></label>
+        <div v-if="editForm.flags.tls || editForm.flags.skipCertVerify || editForm.flags.udp" class="edit-switches">
+          <label v-if="editForm.flags.tls" class="edit-switch"><input type="checkbox" v-model="editForm.tls" aria-label="启用 TLS" /><span>启用 TLS</span></label>
+          <label v-if="editForm.flags.skipCertVerify" class="edit-switch"><input type="checkbox" v-model="editForm.skipCertVerify" aria-label="跳过证书校验" /><span>跳过证书校验</span></label>
+          <label v-if="editForm.flags.udp" class="edit-switch"><input type="checkbox" v-model="editForm.udp" aria-label="启用 UDP" /><span>启用 UDP</span></label>
+        </div>
+      </div>
+
+      <div v-if="editError" class="edit-error" role="alert">{{ editError }}</div>
       <div class="sr-sheet-btns">
         <button class="sr-sheet-btn" @click="editForm = null" aria-label="取消">取消</button>
-        <button class="sr-sheet-btn primary" @click="saveEdit" aria-label="保存">保存</button>
+        <button class="sr-sheet-btn primary" :disabled="editBusy" @click="saveEdit" aria-label="保存">{{ editBusy ? '保存中…' : '保存' }}</button>
       </div>
     </div>
   </div>
@@ -589,3 +693,58 @@ onMounted(async () => {
     :message="'将从订阅或本地节点中移除「' + (deleteConfirm?.name || '') + '」，此操作不可撤销。'"
     confirm-text="删除" @cancel="deleteConfirm = null" @confirm="confirmDeleteNode" />
 </template>
+
+<style scoped>
+.nodes-toolbar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  margin-top: 14px;
+}
+.nodes-count { padding-left: 4px; font-size: 13px; color: var(--secondary); font-weight: 500; }
+.nodes-count b {
+  font-size: 17px; font-weight: 600; color: var(--label);
+  margin: 0 2px 0 6px; font-variant-numeric: tabular-nums;
+}
+.nodes-count span { color: var(--tertiary); }
+.nodes-actions { display: flex; align-items: center; gap: 8px; }
+
+.node-edit-btn {
+  flex: none; width: 30px; height: 30px; border: 0; border-radius: 9px;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--fill); color: var(--secondary); cursor: pointer;
+  transition: background .15s ease, color .15s ease;
+}
+.node-edit-btn:hover { background: var(--fill2); color: var(--label); }
+.node-edit-btn:active { transform: scale(.95); }
+
+.edit-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 2px 2px 8px; }
+.edit-sub { margin-top: 4px; font-size: 12px; color: var(--tertiary); }
+.edit-type-pill {
+  flex: none; padding: 4px 9px; border-radius: 999px;
+  font-size: 11px; font-weight: 700; letter-spacing: .04em;
+  color: var(--blue); background: var(--inner-sm-bg, var(--fill));
+}
+.edit-block {
+  margin-top: 10px; padding: 12px 12px 4px; border-radius: 14px;
+  background: var(--fill); border: 0.5px solid var(--inner-border, var(--sep));
+}
+.edit-block-title { margin-bottom: 8px; font-size: 11px; font-weight: 700; letter-spacing: .05em; color: var(--tertiary); }
+.edit-field { display: block; margin-bottom: 10px; }
+.edit-field > span { display: block; margin: 0 0 5px 2px; font-size: 12px; font-weight: 600; color: var(--secondary); }
+.edit-field .field {
+  width: 100%; box-sizing: border-box; min-height: 38px; padding: 8px 10px;
+  border-radius: 10px; border: 0.5px solid var(--inner-border, var(--border));
+  background: var(--card); color: var(--label); font-size: 14px;
+}
+.edit-two { display: flex; gap: 8px; }
+.edit-two .edit-field { flex: 1; min-width: 0; }
+.edit-two .edit-port { max-width: 108px; }
+.edit-switches { display: flex; flex-wrap: wrap; gap: 8px 14px; padding: 2px 2px 8px; }
+.edit-switch { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--label); }
+.edit-switch input { width: 16px; height: 16px; accent-color: var(--blue); }
+.edit-error {
+  margin-top: 10px; padding: 8px 10px; border-radius: 10px;
+  font-size: 12.5px; color: var(--red); background: var(--red-tint);
+}
+.load-more-node { color: var(--blue); font-weight: 500; cursor: pointer; }
+.load-more-node:active { background: var(--fill); }
+</style>

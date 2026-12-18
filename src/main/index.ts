@@ -756,15 +756,34 @@ async function addSubscriptionPayload(payload: { name?: string; url?: string; co
   return { ok: true, proxyCount: count, kind: sourceUrl && fetchNeeded ? 'subscription' : 'content', name: finalName, updated: !!existing }
 }
 
-/** 更新全部远程订阅（IPC sub:updateAll 与 URL Scheme update-subs 共用）；单条失败不吞原因 */
-async function updateAllSubscriptions(): Promise<{ ok: number; fail: number; failures: SubUpdateFailure[] }> {
+/** 更新全部远程订阅（IPC sub:updateAll、托盘与 URL Scheme update-subs 共用）；单条失败不吞原因 */
+async function updateAllSubscriptions(via: 'auto' | 'proxy' | 'direct' = 'auto'): Promise<{ ok: number; fail: number; failures: SubUpdateFailure[] }> {
   const subs = loadSubs()
   let ok = 0, fail = 0, changed = 0
   const failures: SubUpdateFailure[] = []
+  const proxyUrl = 'http://127.0.0.1:' + proxyPort()
+  const fetchByMode = async (url: string, ua: string): Promise<string> => {
+    if (via === 'direct') return fetchUrl(url, ua)
+    if (via === 'proxy') {
+      if (!coreState.running) throw new Error('内核未运行，请先连接后再通过代理更新订阅')
+      return fetchUrl(url, ua, { proxyUrl })
+    }
+    if (!coreState.running) return fetchUrl(url, ua)
+    try {
+      return await fetchUrl(url, ua, { proxyUrl })
+    } catch (proxyErr: any) {
+      try {
+        return await fetchUrl(url, ua)
+      } catch (directErr: any) {
+        throw new Error('代理更新失败（' + String((proxyErr && proxyErr.message) || proxyErr) + '）；直连也失败（' + String((directErr && directErr.message) || directErr) + '）')
+      }
+    }
+  }
+  const ua = loadSettings().subUserAgent
   for (const s of subs) {
     if (!s.url) continue
     try {
-      const fresh = await fetchUrl(s.url, loadSettings().subUserAgent)
+      const fresh = await fetchByMode(s.url, ua)
       const bad = checkSubContent(fresh)
       if (bad) throw new Error(bad)
       const parsed = parseSubscriptionText(fresh)
@@ -1212,7 +1231,7 @@ function registerIpc(): void {
     const count = await applyConfigHot()
     return { ok: true, proxyCount: count }
   })
-  ipcMain.handle('sub:updateAll', async () => updateAllSubscriptions())
+  ipcMain.handle('sub:updateAll', async (_e, via?: 'auto' | 'proxy' | 'direct') => updateAllSubscriptions(via === 'proxy' || via === 'direct' ? via : 'auto'))
   ipcMain.handle('sub:remove', async (_e, id: string) => {
     saveSubContent(loadSubs().filter((s) => s.id !== id))
     const count = await applyConfigHot()
@@ -1435,6 +1454,7 @@ function registerIpc(): void {
       await restoreServices()
     }
     s.sysProxyOn = on
+    s.sysProxyMode = on ? 'auto' : 'keep'
     saveSettings(s)
     refreshTrayMenu(() => win)
     try { notify('系统代理' + (on ? '已开启' : '已关闭'), on ? '流量将走 127.0.0.1:' + proxyPort() : '已还原原有设置', !!s.notify) } catch { /* 通知失败不影响切换 */ }
@@ -1991,8 +2011,15 @@ function registerIpc(): void {
     await applyNodeMutation(subs)
     return { ok: true, name: newName, proxyCount: proxies.length }
   })
-  // 编辑节点：改名 / 改服务器 / 改端口，写回所属订阅并热重载
-  ipcMain.handle('nodes:update', async (_e, payload: { name: string; patch: { name?: string; server?: string; port?: number } }) => {
+  // 读取节点完整配置（供编辑弹层回填协议凭据 / TLS 等字段，不暴露给列表）
+  ipcMain.handle('nodes:detail', async (_e, name: string) => {
+    const hit = findNodeTarget(loadSubs(), String(name || ''))
+    if (!hit) return { ok: false, message: '节点不存在' }
+    const p = hit.proxy || {}
+    return { ok: true, proxy: JSON.parse(JSON.stringify(p)) }
+  })
+  // 编辑节点：名称 / 服务器 / 端口 / 协议凭据 / TLS 等，写回所属订阅并热重载
+  ipcMain.handle('nodes:update', async (_e, payload: { name: string; patch: Record<string, any> }) => {
     const oldName = String(payload?.name || '')
     const patch = payload?.patch || {}
     const subs = loadSubs()
@@ -2004,7 +2031,20 @@ function registerIpc(): void {
     if (!newServer) return { ok: false, message: '服务器地址不能为空' }
     if (!Number.isInteger(newPort) || newPort < 1 || newPort > 65535) return { ok: false, message: '端口必须在 1-65535 之间' }
     if (newName !== oldName && proxyMeta(subs)[newName]) return { ok: false, message: '节点名称已存在：' + newName }
-    const proxies = hit.parsed.proxies.map((p: any, i: number) => i === hit.index ? { ...p, name: newName, server: newServer, port: newPort } : p)
+    const cleanPatch: Record<string, any> = { name: newName, server: newServer, port: newPort }
+    for (const k of ['uuid', 'password', 'username', 'cipher', 'flow', 'sni', 'servername', 'network']) {
+      if (typeof patch[k] === 'string') cleanPatch[k] = patch[k].trim()
+    }
+    if (patch.alterId !== undefined) {
+      const a = Number(patch.alterId)
+      if (!Number.isInteger(a) || a < 0 || a > 65535) return { ok: false, message: 'alterId 必须是 0-65535 的整数' }
+      cleanPatch.alterId = a
+    }
+    for (const k of ['tls', 'skip-cert-verify', 'udp']) {
+      if (typeof patch[k] === 'boolean') cleanPatch[k] = patch[k]
+    }
+    if (typeof patch.uuid === 'string' && patch.uuid.trim() === '') return { ok: false, message: 'UUID 不能为空' }
+    const proxies = hit.parsed.proxies.map((p: any, i: number) => i === hit.index ? { ...p, ...cleanPatch } : p)
     dumpSubProxies(hit.sub, hit.parsed, proxies)
     hit.sub.updatedAt = new Date().toISOString()
     if (newName !== oldName) {
@@ -2456,24 +2496,35 @@ app.whenReady().then(async () => {
     // 复用全局路由切换：支持 配置/代理/直连/场景（场景走 net-scenes 解析，兜底 PATCH 生效模式）
     await applyRouteMode(m)
     if (win) win.webContents.send('evt:mode', m)
-  }, async () => {
+  }, async (action: 'auto' | 'clear' | 'keep' = 'auto') => {
     const s = loadSettings()
     try {
-      if (s.sysProxyOn) {
-        await restoreServices()
-        s.sysProxyOn = false
-      } else {
+      if (action === 'auto') {
         if (s.tun?.enable) throw new Error('TUN 模式已接管系统全部流量，请先关闭 TUN 模式')
-        // 护栏：内核没就绪或用户已有别的代理在用，都不接管
-        const foreign = await detectForeignProxy(proxyPort())
-        assertProxySafe({ coreRunning: coreState.running, foreign })
-        saveSnapshot(await snapshotServices())
-        await applyProxyAll(proxyPort())
-        s.sysProxyOn = true
+        if (!s.sysProxyOn) {
+          // 护栏：内核没就绪或用户已有别的代理在用，都不接管
+          const foreign = await detectForeignProxy(proxyPort())
+          assertProxySafe({ coreRunning: coreState.running, foreign })
+          saveSnapshot(await snapshotServices())
+          await applyProxyAll(proxyPort())
+          s.sysProxyOn = true
+        }
+        s.sysProxyMode = 'auto'
+        saveSettings(s)
+        try { notify('系统代理已开启', '流量将走 127.0.0.1:' + proxyPort(), !!s.notify) } catch { /* ignore */ }
+      } else {
+        if (s.sysProxyOn) {
+          await restoreServices()
+        }
+        s.sysProxyOn = false
+        s.sysProxyMode = action
+        saveSettings(s)
+        try {
+          notify(action === 'clear' ? '系统代理已清除' : '不改变系统代理', action === 'clear' ? '已还原原有代理设置' : '后续不再自动修改系统代理', !!s.notify)
+        } catch { /* ignore */ }
       }
-      saveSettings(s)
     } catch (e: any) {
-      try { notify('无法开启系统代理', String((e && e.message) || e), true) } catch { /* ignore */ }
+      try { notify(action === 'auto' ? '无法开启系统代理' : '系统代理操作失败', String((e && e.message) || e), true) } catch { /* ignore */ }
     }
     await syncTrayState()
     refreshTrayMenu(() => win)
@@ -2519,6 +2570,33 @@ app.whenReady().then(async () => {
       if (win) win.webContents.send('evt:tun', s.tun)
       try { if (!coreState.running) await startCoreBySettings(); startStreams() } catch { /* ignore */ }
     }
+  }, () => {
+    // 状态栏「一键添加节点」：拉起主窗口并直达订阅页导入框
+    if (!win) return
+    if (win.isMinimized()) win.restore()
+    win.show(); win.focus()
+    win.webContents.send('evt:navigate', 'subs')
+    win.webContents.send('evt:add-node')
+  }, (via: 'auto' | 'proxy' | 'direct') => {
+    // 状态栏更新订阅：自动 / 强制代理 / 强制直连
+    void (async () => {
+      if (via === 'proxy' && !coreState.running) {
+        try { notify('无法通过代理更新订阅', '内核未运行，请先连接后再试', !!loadSettings().notify) } catch { /* ignore */ }
+        return
+      }
+      try { notify('开始更新订阅', via === 'proxy' ? '通过代理更新全部订阅' : via === 'direct' ? '不通过代理更新全部订阅' : '更新全部订阅', !!loadSettings().notify) } catch { /* ignore */ }
+      try {
+        const r = await updateAllSubscriptions(via)
+        const body = r.fail === 0
+          ? '已更新 ' + r.ok + ' 个订阅'
+          : '成功 ' + r.ok + ' 个，失败 ' + r.fail + ' 个' + (r.failures[0] ? '：' + r.failures[0].name + ' — ' + r.failures[0].error : '')
+        try { notify(r.fail ? '订阅更新完成（部分失败）' : '订阅更新完成', body, !!loadSettings().notify) } catch { /* ignore */ }
+        if (win) win.webContents.send('evt:subs-updated', { source: 'tray', ok: r.ok, fail: r.fail })
+      } catch (e: any) {
+        try { notify('订阅更新失败', String((e && e.message) || e), true) } catch { /* ignore */ }
+      }
+      refreshTrayMenu(() => win)
+    })()
   })
   // 托盘节点快照：定时抓 PROXY 组，供右键菜单选节点
   setInterval(() => { void syncTrayState() }, 8000)
