@@ -24,6 +24,8 @@
 - `package.json` 升级到 `0.2.0`，补齐 `author` / `license` / `repository` / `engines`；`@electron/notarize` 改为显式开发依赖。
 - 更新包校验改为强校验：缺少 SHA-256 直接拒绝，下载后同时校验体积与摘要。
 - 构建不再依赖本地 `electronDist`，universal 打包由 electron-builder 下载双架构 Electron。
+- **界面视觉层重做**：首页/配置/数据/设置统一为液态拟物（Liquid Neumorphism）软胶材质，橙色作为唯一高亮色；卡片外凸、开关与指标内凹，按压回弹，`prefers-reduced-motion` 下自动降级。
+- 配置页指标拆成三枚内凹 widget，数据页流量卡与四枚统计 widget 同一材质；底部 dock 增加安全留白，最后一行不再被遮挡。
 - README、架构说明、用户指南补充架构、签名、许可、崩溃日志与 v0.2 边界。
 
 ### Fixed

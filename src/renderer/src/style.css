@@ -2156,3 +2156,278 @@ input.sr-inline-input.w150 { width: 150px !important; }
   box-shadow: var(--hero-shadow);
 }
 .empty { padding: 26px 20px; font-size: 13.5px; line-height: 1.5; }
+
+/* ══════════════════════════════════════════════════════════════════════
+   ★ Liquid Neumorphism（v0.2.1）
+   参考 uxmurad 的液态拟物组件：软胶表面、内外双阴影、橙色高光、
+   按压时轻微回弹。只覆盖材质与控件反馈，不改信息层级与布局。
+   ────────────────────────────────────────────────────────────────── */
+:root {
+  --neu-accent: #ff7a1a;
+  --neu-accent-2: #ff9d4d;
+  --neu-surface: #f1f3f8;
+  --neu-surface-2: #e8ebf2;
+  --neu-line: rgba(255,255,255,0.72);
+  --neu-line-dark: rgba(20,22,30,0.06);
+  --neu-out: 10px 10px 24px rgba(38,42,54,0.10), -10px -10px 24px rgba(255,255,255,0.92);
+  --neu-out-sm: 5px 5px 12px rgba(38,42,54,0.10), -5px -5px 12px rgba(255,255,255,0.92);
+  --neu-inset: inset 4px 4px 9px rgba(38,42,54,0.12), inset -4px -4px 9px rgba(255,255,255,0.86);
+  --neu-press: rgba(20,22,30,0.035);
+  --neu-glow: 0 0 0 1px rgba(255,122,26,0.28), 0 6px 18px rgba(255,122,26,0.30);
+  --neu-blob: radial-gradient(120% 90% at 92% 0%, rgba(255,122,26,0.18), rgba(255,122,26,0) 58%);
+  --motion-liquid: cubic-bezier(.22,.9,.28,1.18);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --neu-surface: #17171a;
+    --neu-surface-2: #121215;
+    --neu-line: rgba(255,255,255,0.055);
+    --neu-line-dark: rgba(0,0,0,0.55);
+    --neu-out: 10px 10px 24px rgba(0,0,0,0.55), -8px -8px 18px rgba(255,255,255,0.028), inset 0 1px 0 rgba(255,255,255,0.055);
+    --neu-out-sm: 5px 5px 12px rgba(0,0,0,0.50), -4px -4px 10px rgba(255,255,255,0.025);
+    --neu-inset: inset 4px 4px 10px rgba(0,0,0,0.62), inset -3px -3px 8px rgba(255,255,255,0.035);
+    --neu-press: rgba(255,255,255,0.035);
+    --neu-glow: 0 0 0 1px rgba(255,122,26,0.38), 0 6px 22px rgba(255,122,26,0.35);
+    --neu-blob: radial-gradient(120% 90% at 92% 0%, rgba(255,122,26,0.22), rgba(255,122,26,0) 58%);
+  }
+}
+
+:root[data-theme="dark"] {
+  --neu-surface: #17171a;
+  --neu-surface-2: #121215;
+  --neu-line: rgba(255,255,255,0.055);
+  --neu-line-dark: rgba(0,0,0,0.55);
+  --neu-out: 10px 10px 24px rgba(0,0,0,0.55), -8px -8px 18px rgba(255,255,255,0.028), inset 0 1px 0 rgba(255,255,255,0.055);
+  --neu-out-sm: 5px 5px 12px rgba(0,0,0,0.50), -4px -4px 10px rgba(255,255,255,0.025);
+  --neu-inset: inset 4px 4px 10px rgba(0,0,0,0.62), inset -3px -3px 8px rgba(255,255,255,0.035);
+  --neu-press: rgba(255,255,255,0.035);
+  --neu-glow: 0 0 0 1px rgba(255,122,26,0.38), 0 6px 22px rgba(255,122,26,0.35);
+  --neu-blob: radial-gradient(120% 90% at 92% 0%, rgba(255,122,26,0.22), rgba(255,122,26,0) 58%);
+}
+
+/* 卡片与列表：同一块软胶，去掉玻璃的半透明叠加 */
+.sr-top-card,
+.conn-card,
+.cg-card,
+.list-card,
+.setting-card,
+.profile-card {
+  position: relative;
+  background: var(--neu-surface) !important;
+  border: 1px solid var(--neu-line) !important;
+  box-shadow: var(--neu-out) !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+.sr-top-card::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--neu-blob);
+  pointer-events: none;
+}
+
+.sr-top-row,
+.sr-top-tools { position: relative; z-index: 1; }
+
+.sr-top-row + .sr-top-row,
+.sr-top-tools {
+  box-shadow: inset 0 1px 0 var(--neu-line) !important;
+}
+
+/* 全局路由 / 连通性行：按下时像软胶陷下去 */
+.sr-top-row[role="button"] {
+  transition: transform 180ms var(--motion-liquid), background 180ms ease;
+}
+.sr-top-row[role="button"]:active {
+  transform: scale(.985);
+  background: var(--neu-press);
+}
+
+/* 主开关：橙色液态胶囊，按下时滑块拉长再回弹 */
+.sr-switch {
+  width: 54px !important;
+  height: 32px !important;
+  border-radius: 18px !important;
+  background: var(--neu-surface-2) !important;
+  border: 1px solid var(--neu-line) !important;
+  box-shadow: var(--neu-inset) !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+.sr-switch.on {
+  background: linear-gradient(135deg, var(--neu-accent-2), var(--neu-accent)) !important;
+  border-color: rgba(255,255,255,0.22) !important;
+  box-shadow: var(--neu-glow) !important;
+}
+.sr-switch::after {
+  width: 28px !important;
+  height: 28px !important;
+  top: 2px !important;
+  left: 2px !important;
+  background: #fff !important;
+  box-shadow: 0 3px 8px rgba(0,0,0,0.30) !important;
+  transition: left 260ms var(--motion-liquid), width 180ms var(--motion-liquid) !important;
+}
+.sr-switch.on::after { left: 24px !important; }
+.sr-switch:active::after { width: 32px !important; }
+
+/* 首页工具：三枚独立软胶圆钮 */
+.home-tools { gap: 14px !important; }
+.home-tool {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--neu-surface);
+  color: var(--neu-accent);
+  box-shadow: var(--neu-out-sm);
+  transition: transform 160ms var(--motion-liquid), box-shadow 160ms ease;
+}
+.home-tool:active {
+  transform: scale(.90);
+  box-shadow: var(--neu-inset);
+}
+.home-tool:disabled { opacity: .45; }
+
+/* 底栏：浮起的软胶托盘，选中项是橙色内凹胶囊 */
+.tabbar {
+  background: var(--neu-surface) !important;
+  border: 1px solid var(--neu-line) !important;
+  box-shadow: var(--neu-out) !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+.tabbar .tab {
+  transition: transform 160ms var(--motion-liquid), background 180ms ease, color 180ms ease;
+}
+.tabbar .tab:active { transform: scale(.94); opacity: 1; }
+.tabbar .tab.active {
+  color: var(--neu-accent) !important;
+  background: var(--neu-surface-2) !important;
+  box-shadow: var(--neu-inset);
+}
+
+/* 图标与强调色：橙色只做“活”的部分 */
+.sr-ic { color: var(--neu-accent) !important; }
+.sr-top-name { letter-spacing: -0.01em; }
+.sr-top-sub { color: var(--neu-accent) !important; }
+
+/* 卡片入场：轻微液态回弹，不做大幅位移 */
+@keyframes im-liquid-in {
+  from { opacity: .55; transform: scale(.975); }
+  to { opacity: 1; transform: scale(1); }
+}
+.sr-top-card { animation: im-liquid-in 420ms var(--motion-liquid); }
+
+@media (prefers-reduced-motion: reduce) {
+  .sr-top-card { animation: none; }
+  .sr-top-row[role="button"],
+  .home-tool,
+  .tabbar .tab { transition: none; }
+}
+
+/* 数据页：流量曲线卡与四枚统计块做成仪表盘 widget */
+.flow-card {
+  background: var(--neu-surface) !important;
+  border: 1px solid var(--neu-line) !important;
+  border-radius: var(--r-lg);
+  box-shadow: var(--neu-out) !important;
+}
+.flow-stats {
+  border-top: none !important;
+  gap: 8px;
+  margin-top: 12px !important;
+}
+.flow-stats .fs {
+  background: var(--neu-surface-2);
+  border-radius: 12px;
+  padding: 8px 4px 7px;
+  box-shadow: var(--neu-inset);
+}
+.flow-stats .fs .v { color: var(--neu-accent); }
+
+/* 分组列表 / 订阅卡也使用同一块软胶，避免首页顶部是拟物、下面又变回玻璃 */
+.group,
+.sr-subcard {
+  background: var(--neu-surface) !important;
+  border: 1px solid var(--neu-line) !important;
+  box-shadow: var(--neu-out-sm) !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+.sr-top-sub {
+  max-width: 42%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 内页：配置摘要卡 / 指标 widget / 空状态，沿用首页同一套软胶语言 */
+:root { --neu-surface: #f7f8fc; --neu-out: 10px 10px 24px rgba(38,42,54,0.13), -10px -10px 24px rgba(255,255,255,0.96); --neu-out-sm: 5px 5px 12px rgba(38,42,54,0.12), -5px -5px 12px rgba(255,255,255,0.96); }
+.config-hero {
+  background: var(--neu-surface) !important;
+  border: 1px solid var(--neu-line) !important;
+  box-shadow: var(--neu-out) !important;
+  border-radius: 20px !important;
+}
+.config-hero-ico,
+.config-empty-ico {
+  background: rgba(255,122,26,0.12) !important;
+  color: var(--neu-accent) !important;
+  box-shadow: var(--neu-out-sm);
+  border-radius: 13px !important;
+}
+.config-stats {
+  background: transparent !important;
+  border-top: 0 !important;
+  margin: 0 -6px !important;
+  padding: 0 0 12px !important;
+  gap: 8px;
+}
+.config-stats .cstat {
+  border-left: 0 !important;
+  border-radius: 13px;
+  background: var(--neu-surface-2);
+  box-shadow: var(--neu-inset);
+  padding: 8px 4px 9px;
+}
+.config-stats .cstat b { color: var(--label); }
+.config-stats .cstat:first-child b { color: var(--neu-accent); }
+
+/* 输入类控件做成内凹，和外凸卡片分层 */
+.search-input,
+.field-box {
+  background: var(--neu-surface-2) !important;
+  border: 1px solid var(--neu-line) !important;
+  box-shadow: var(--neu-inset) !important;
+}
+
+/* 底部 dock 高度 + 安全区，保证最后一排能完整滚出遮挡 */
+.screen::after { height: 150px !important; }
+
+/* 内页主卡加一层很轻的橙色氛围光，和首页呼应但不抢内容 */
+.config-hero,
+.flow-card { background-image: var(--neu-blob) !important; }
+
+/* 更新源输入框：固定行高，避免 11px 占位文字被上下边裁切 */
+.settings-feed-row .field-box {
+  height: 36px !important;
+  padding: 8px 10px !important;
+  font-size: 11.5px !important;
+  line-height: 18px !important;
+}
+.settings-feed-row .field-box {
+  height: 40px !important;
+  padding: 10px 10px 8px !important;
+  line-height: 18px !important;
+}
+
+/* 输入框用更浅的内凹阴影，避免深阴影压住 11px 占位文字 */
+:root { --neu-inset-soft: inset 2px 2px 6px rgba(38,42,54,0.10), inset -2px -2px 6px rgba(255,255,255,0.9); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --neu-inset-soft: inset 2px 2px 6px rgba(0,0,0,0.5), inset -2px -2px 5px rgba(255,255,255,0.03); } }
+:root[data-theme="dark"] { --neu-inset-soft: inset 2px 2px 6px rgba(0,0,0,0.5), inset -2px -2px 5px rgba(255,255,255,0.03); }
+.search-input,
+.field-box { box-shadow: var(--neu-inset-soft) !important; }

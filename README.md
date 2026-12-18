@@ -2,6 +2,8 @@
 
 > 面向 macOS 的 Shadowrocket 风格桌面代理客户端 —— Electron + Vue 3 + TypeScript + mihomo 内核。
 >
+> 视觉层为液态拟物（Liquid Neumorphism）：软胶卡片、橙色高光、内凹控件与按压回弹；信息层级仍按 Shadowrocket 的使用习惯组织。
+>
 > 界面与交互对标 iOS 版 Shadowrocket，代理转发、分流、DNS、TUN、规则集等核心能力由内置 mihomo 承载；本仓库负责桌面端 GUI、配置生成、生命周期编排与安全护栏。
 
 ![CI](https://github.com/iMENGiCHAO/imRocket/actions/workflows/ci.yml/badge.svg)
