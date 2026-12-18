@@ -3,7 +3,7 @@
 cd "$(dirname "$0")/.."
 NODE="${NODE:-$(command -v node)}"
 export NODE_PATH="$PWD/node_modules"
-SUITES="subscription settings-migrate userdata updater installer core-updater source-invariants syntax-gate share-uri share-protocols rules-io activity scheme-notify mitm mitm-e2e rewrite hosts script module ruletypes theme qr-scan sub-filter parity-batch detect-lan profiles icon-gate rule-test crash-sysproxy tun-auth tun-guard proxy-guard node-refs routing-rules sysproxy-state health-guard atomic-file net-scenes urlscheme-full group-params rule-ops tray-icon site-rules exit-residue lifecycle hardening"
+SUITES="subscription settings-migrate userdata updater installer core-updater source-invariants syntax-gate share-uri share-protocols rules-io activity scheme-notify mitm mitm-e2e rewrite hosts script module ruletypes theme qr-scan sub-filter parity-batch detect-lan profiles icon-gate rule-test crash-sysproxy tun-auth tun-guard proxy-guard node-refs routing-rules sysproxy-state health-guard atomic-file net-scenes urlscheme-full group-params rule-ops tray-icon site-rules exit-residue lifecycle hardening release-polish"
 fail=0
 total_assert=0
 for s in $SUITES; do

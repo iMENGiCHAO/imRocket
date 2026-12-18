@@ -74,25 +74,47 @@ export interface InstallResult {
  * 替换策略：先把旧版本改名为 .old-<时间戳>（同目录，原子改名，不丢数据），
  * 再把新版本复制到位；复制失败就把旧的改回来 —— **绝不留下装了一半的现场**。
  */
-export function installAppFromDmg(dmgPath: string, targetDir = '/Applications', productName = '梦火箭.app'): InstallResult {
+export function installAppFromDmg(dmgPath: string, targetDir = '/Applications', productName = '梦火箭.app', opts?: { rollbackPath?: string }): InstallResult {
   let mounted: MountedDmg | null = null
   try {
     mounted = mountDmg(dmgPath)
     const appPath = findAppIn(mounted.mountPoint)
     if (!appPath) return { ok: false, reason: 'DMG 里没有 .app', mountedPath: mounted.mountPoint }
-    const targetPath = path.join(targetDir, productName)
-    const backupPath = targetPath + '.old-' + Date.now()
-    const script = [
-      'set -e',
-      'if [ -e ' + shellQuote(targetPath) + ' ]; then mv ' + shellQuote(targetPath) + ' ' + shellQuote(backupPath) + '; fi',
-      'ditto ' + shellQuote(appPath) + ' ' + shellQuote(targetPath) + ' || { if [ -e ' + shellQuote(backupPath) + ' ]; then mv ' + shellQuote(backupPath) + ' ' + shellQuote(targetPath) + '; fi; exit 1; }',
-      'rm -rf ' + shellQuote(backupPath)
-    ].join('; ')
-    execFileSync('/usr/bin/osascript', ['-e', 'do shell script ' + JSON.stringify(script) + ' with administrator privileges'], { encoding: 'utf-8' })
-    return { ok: true, mountedPath: mounted.mountPoint, appPath, targetPath }
+    const r = installFromApp(appPath, targetDir, productName, opts)
+    return { ...r, mountedPath: mounted.mountPoint, appPath }
   } catch (e: any) {
     return { ok: false, reason: String(e?.message || e) }
   } finally {
     if (mounted) { try { detachDmg(mounted.mountPoint) } catch { /* ignore */ } }
   }
+}
+
+/** 从一个已解包的 .app 安装到目标目录（DMG 安装与更新回滚共用） */
+export function installFromApp(appPath: string, targetDir = '/Applications', productName = '梦火箭.app', opts?: { rollbackPath?: string }): InstallResult {
+  try {
+    if (!fs.existsSync(appPath)) return { ok: false, reason: '待安装的应用不存在：' + appPath }
+    const targetPath = path.join(targetDir, productName)
+    const backupPath = targetPath + '.old-' + Date.now()
+    const parts = ['set -e']
+    // 更新回滚能力：安装前把当前版本另存一份到用户目录的 rollback 位置，安装失败/新版本异常时可一键回退
+    if (opts && opts.rollbackPath) {
+      const rp = opts.rollbackPath
+      const tmp = rp + '.tmp'
+      parts.push('mkdir -p ' + shellQuote(path.dirname(rp)))
+      parts.push('if [ -e ' + shellQuote(targetPath) + ' ]; then ditto ' + shellQuote(targetPath) + ' ' + shellQuote(tmp) + ' && rm -rf ' + shellQuote(rp) + ' && mv ' + shellQuote(tmp) + ' ' + shellQuote(rp) + '; fi')
+    }
+    parts.push('if [ -e ' + shellQuote(targetPath) + ' ]; then mv ' + shellQuote(targetPath) + ' ' + shellQuote(backupPath) + '; fi')
+    parts.push('ditto ' + shellQuote(appPath) + ' ' + shellQuote(targetPath) + ' || { if [ -e ' + shellQuote(backupPath) + ' ]; then mv ' + shellQuote(backupPath) + ' ' + shellQuote(targetPath) + '; fi; exit 1; }')
+    parts.push('rm -rf ' + shellQuote(backupPath))
+    execFileSync('/usr/bin/osascript', ['-e', 'do shell script ' + JSON.stringify(parts.join('; ')) + ' with administrator privileges'], { encoding: 'utf-8' })
+    return { ok: true, appPath, targetPath }
+  } catch (e: any) {
+    return { ok: false, reason: String(e?.message || e) }
+  }
+}
+
+/** 回滚到上一版本：把备份的 .app 重新安装回目标目录（不再覆盖备份本身） */
+export function rollbackApp(rollbackPath: string, targetDir = '/Applications', productName = '梦火箭.app'): InstallResult {
+  if (!fs.existsSync(rollbackPath)) return { ok: false, reason: '没有可回滚的上一版本备份' }
+  return installFromApp(rollbackPath, targetDir, productName)
 }

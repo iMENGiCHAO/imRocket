@@ -93,7 +93,7 @@ function httpsThroughMitm(port, path, method, body, caPem) {
     let buf = Buffer.alloc(0)
     let established = false
     let t = null
-    const done = (err, val) => { if (t) clearTimeout(t); try { sock.destroy() } catch {} ; err ? reject(err) : resolve(val) }
+    const done = (err, val) => { if (t) clearTimeout(t); try { sock.destroy() } catch {}; if (err) reject(err); else resolve(val) }
     t = setTimeout(() => done(new Error('MITM 请求超时')), 12000)
     sock.on('data', (chunk) => {
       if (!established) {

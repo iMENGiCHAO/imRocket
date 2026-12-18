@@ -18,6 +18,7 @@ declare global {
       updateAllSubs: (via?: 'auto' | 'proxy' | 'direct') => Promise<any>
       removeSub: (id: string) => Promise<any>
       updateSubMeta: (p: { id: string; name?: string; url?: string }) => Promise<any>
+      reorderSubs: (ids: string[]) => Promise<any>
       setSubFilter: (p: { id: string; filter?: string }) => Promise<any>
       listProxies: () => Promise<any>
       selectProxy: (group: string, name: string) => Promise<any>
@@ -61,6 +62,11 @@ declare global {
   updateCore: () => Promise<any>
   rollbackCore: () => Promise<any>
   appVersion: () => Promise<any>
+      setWideWindow: (on: boolean) => Promise<any>
+      diagExport: () => Promise<any>
+      rollbackInfo: () => Promise<any>
+      rollbackUpdate: () => Promise<any>
+      onMenu: (cb: (action: string) => void) => () => void
   reportError: (payload: { message?: string; stack?: string; source?: string }) => Promise<any>
   crashLog: (maxLines?: number) => Promise<{ path: string; lines: string[] }>
   licenses: () => Promise<{ version: string; electron: string; chrome: string; node: string; arch: string; mihomo: string; gpl: string; notices: string }>

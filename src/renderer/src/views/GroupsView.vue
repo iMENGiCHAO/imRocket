@@ -252,14 +252,16 @@ async function removeGroup(id: string) {
         <button class="btn btn-sm" @click.stop="hideGroup(g.name)" aria-label="隐藏分组">隐藏</button>
         <button v-if="customGroupId(g.name)" class="btn btn-sm" style="color:var(--red)" @click.stop="removeGroup(customGroupId(g.name))" :aria-label="removeConfirm === customGroupId(g.name) ? '确认删除分组' : '删除分组'">{{ removeConfirm === customGroupId(g.name) ? '确认删除' : '删除分组' }}</button>
       </div>
-      <div role="button" tabindex="0" v-kb v-if="expanded[g.name]" v-for="n in sortedMembers(g)" :key="n" class="node-row" :class="{ current: n === g.now }" @click="selectInGroup(g.name, n)" aria-label="node-row">
-        <div class="node-main"><div class="node-name">{{ n }}</div></div>
-        <span class="pill" v-if="S.groupDelays[g.name]?.[n] !== undefined"
-          :class="typeof S.groupDelays[g.name][n] === 'number' ? ((S.groupDelays[g.name][n] as number) <= 200 ? 'fast' : (S.groupDelays[g.name][n] as number) <= 500 ? 'mid' : 'slow') : 'slow'">
-          {{ S.groupDelays[g.name][n] === 'timeout' ? '超时' : S.groupDelays[g.name][n] + ' ms' }}
-        </span>
-        <span class="sel-dot" v-if="n === g.now"></span>
-      </div>
+      <template v-if="expanded[g.name]">
+        <div role="button" tabindex="0" v-kb v-for="n in sortedMembers(g)" :key="n" class="node-row" :class="{ current: n === g.now }" @click="selectInGroup(g.name, n)" aria-label="node-row">
+          <div class="node-main"><div class="node-name">{{ n }}</div></div>
+          <span class="pill" v-if="S.groupDelays[g.name]?.[n] !== undefined"
+            :class="typeof S.groupDelays[g.name][n] === 'number' ? ((S.groupDelays[g.name][n] as number) <= 200 ? 'fast' : (S.groupDelays[g.name][n] as number) <= 500 ? 'mid' : 'slow') : 'slow'">
+            {{ S.groupDelays[g.name][n] === 'timeout' ? '超时' : S.groupDelays[g.name][n] + ' ms' }}
+          </span>
+          <span class="sel-dot" v-if="n === g.now"></span>
+        </div>
+      </template>
     </div>
   </div>
 

@@ -6,6 +6,7 @@ import Icon from '../components/Icon.vue'
 import ConfirmSheet from '../components/ConfirmSheet.vue'
 import IosSelect from '../components/IosSelect.vue'
 import logoUrl from '../assets/logo.png'
+import { applyLanguage, t } from '../i18n'
 
 
 // ---- 模板事件处理（不能在模板里直接写 window.api：Vue 模板会解析成 _ctx.window 导致 undefined.api） ----
@@ -59,6 +60,40 @@ async function openCrashLog() {
   crashOpen.value = true
 }
 function openLicenses() { go('licenses') }
+
+// ---- 外观 / 语言 / 诊断包 / 更新回滚 ----
+async function toggleWideLayout() {
+  const next = !(S.settings as any)?.wideLayout
+  await patch({ wideLayout: next })
+  try { await window.api.setWideWindow(next) } catch { /* 窗口调整失败不影响设置 */ }
+  toast(next ? t('已开启宽屏布局') : t('标准手机宽度'))
+}
+async function setLanguage(v: string) {
+  const lang = v === 'en' ? 'en' : 'zh'
+  await patch({ lang })
+  applyLanguage(lang)
+  toast(lang === 'en' ? 'Language: English' : '界面语言：简体中文')
+}
+async function exportDiag() {
+  try {
+    const r: any = await window.api.diagExport()
+    if (r?.ok) toast('诊断包已导出：' + r.path)
+    else toast('导出失败：' + (r?.reason || '未知错误'), true)
+  } catch (e: any) { toast('导出失败：' + (e.message || e), true) }
+}
+const rollbackInfo = ref<any>({ available: false, version: '' })
+const rollbackConfirm = ref(false)
+async function loadRollbackInfo() {
+  try { rollbackInfo.value = await window.api.rollbackInfo() } catch { /* 查询失败按无备份处理 */ }
+}
+async function doRollback() {
+  rollbackConfirm.value = false
+  try {
+    const r: any = await window.api.rollbackUpdate()
+    if (r?.ok) toast('正在回滚到上一版本并重启…')
+    else toast('回滚失败：' + (r?.reason || '未知错误'), true)
+  } catch (e: any) { toast('回滚失败：' + (e.message || e), true) }
+}
 
 async function saveFeedUrl() {
   const url = feedUrl.value.trim()
@@ -185,7 +220,10 @@ async function saveUrlTest() {
   urlTestOpen.value = false
   toast('URL 测试设置已保存')
 }
+function onMenuCheckUpdate() { void checkUpdate() }
 onMounted(async () => {
+  window.addEventListener('xhj-check-update', onMenuCheckUpdate)
+  void loadRollbackInfo()
   try { autoStart.value = await window.api.getAutoStart() } catch { autoStart.value = false }
   void loadTunStatus()
   tunTimer = setInterval(() => { void loadTunStatus() }, 15000)
@@ -198,9 +236,10 @@ onMounted(async () => {
     if (typeof realProxy === 'boolean') S.settings.sysProxyOn = realProxy
     lanInfo.value = await window.api.lanAddresses()
   } catch {}
+  if ((window as any).__xhjAutoCheckUpdate) { delete (window as any).__xhjAutoCheckUpdate; setTimeout(() => { void checkUpdate() }, 150) }
 })
 onActivated(() => { void loadTunStatus() })
-onUnmounted(() => { if (tunTimer) { clearInterval(tunTimer); tunTimer = null } })
+onUnmounted(() => { if (tunTimer) { clearInterval(tunTimer); tunTimer = null }; window.removeEventListener('xhj-check-update', onMenuCheckUpdate) })
 
 async function toggleAutoStart() {
   const next = !autoStart.value
@@ -307,6 +346,12 @@ async function copyLan(url: string) {
           <div class="row-sub">下载完成后会提示输入 Mac 密码完成安装</div></div>
         <button class="btn btn-sm primary" @click="downloadAndInstall" aria-label="下载并安装">下载安装</button>
       </div>
+      <div v-if="rollbackInfo.available" class="row">
+        <div class="icon gray"><Icon name="refresh" :size="18" /></div>
+        <div class="row-main"><div class="row-title">回滚到上一版本</div>
+          <div class="row-sub">上一版本 {{ rollbackInfo.version || '—' }} · 安装更新前已自动备份</div></div>
+        <button class="btn btn-sm" @click="rollbackConfirm = true" aria-label="回滚到上一版本">回滚</button>
+      </div>
     </div>
   </div>
 
@@ -324,6 +369,12 @@ async function copyLan(url: string) {
         <div class="icon gray"><Icon name="info" :size="18" /></div>
         <div class="row-main"><div class="row-title">崩溃日志</div>
           <div class="row-sub">仅保存在本机，不上传</div></div>
+        <span class="chev"><Icon name="chevron-right" :size="18" /></span>
+      </div>
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="exportDiag" aria-label="导出诊断包">
+        <div class="icon gray"><Icon name="doc" :size="18" /></div>
+        <div class="row-main"><div class="row-title">导出诊断包</div>
+          <div class="row-sub">脱敏设置、运行态与最近日志，打包 zip 便于反馈问题</div></div>
         <span class="chev"><Icon name="chevron-right" :size="18" /></span>
       </div>
     </div>
@@ -565,6 +616,26 @@ async function copyLan(url: string) {
     </div>
   </div>
 
+  <!-- 外观与语言 -->
+  <div class="section">
+    <div class="section-header">外观与语言</div>
+    <div class="group">
+      <div class="row no-icon">
+        <div class="row-main"><div class="row-title">界面语言</div>
+          <div class="row-sub">English UI covers navigation, search &amp; settings first</div></div>
+        <IosSelect :model-value="(S.settings as any)?.lang || 'zh'" label="界面语言" inline @update:model-value="setLanguage">
+          <option value="zh">简体中文</option>
+          <option value="en">English</option>
+        </IosSelect>
+      </div>
+      <div class="row no-icon">
+        <div class="row-main"><div class="row-title">宽屏布局</div>
+          <div class="row-sub">窗口放宽到 960，适合大屏整理节点与规则</div></div>
+        <button class="ios-switch" :class="{ on: !!(S.settings as any)?.wideLayout }" @click="toggleWideLayout" aria-label="宽屏布局开关"></button>
+      </div>
+    </div>
+  </div>
+
   <!-- 重置 -->
   <div class="section">
     <div class="section-header">重置</div>
@@ -663,6 +734,9 @@ async function copyLan(url: string) {
   <ConfirmSheet :open="resetConfirm" title="重置所有设置"
     message="将恢复默认设置并重启内核，订阅与节点不会被删除。"
     confirm-text="重置" @cancel="resetConfirm = false" @confirm="resetConfirm = false; resetAll()" />
+  <ConfirmSheet :open="rollbackConfirm" title="回滚到上一版本"
+    message="将用安装更新前自动备份的应用替换当前版本并重启，设置与订阅不会丢失。"
+    confirm-text="回滚" @cancel="rollbackConfirm = false" @confirm="doRollback" />
 </template>
 
 <style scoped>

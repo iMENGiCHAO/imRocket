@@ -6,13 +6,15 @@ import fs from 'node:fs'
 import { writeWithBackup } from './atomic-file'
 import {startCore, stopCore, startCoreElevated, stopCoreElevated, apiGet, apiRequest, coreState, coreBin, configPath, validateConfigText, reloadConfig, ensureGeoData, setCoreExitHook, setCoreCrashHook, setTunLive, isElevatedRunning, setControllerPort, setMixedPort } from './core'
 import { loadSettings, saveSettings, DEFAULTS } from './store'
-import { loadSubs, saveSubContent, rebuildAll, fetchUrl, parseSubscriptionText, proxyMeta, checkSubContent, toNodeUri, applySubFilter, detectImportInput } from './subscription'
+import { loadSubs, saveSubContent, rebuildAll, fetchUrl, fetchUrlWithMeta, parseUserInfo, parseSubscriptionText, proxyMeta, checkSubContent, toNodeUri, applySubFilter, detectImportInput, type Subscription, type FetchResult } from './subscription'
 import { applyProxyAll, restoreServices, snapshotServices, saveSnapshot, loadSnapshot, clearSnapshot, normalizeBaselineSnapshot, detectForeignProxy, detectForeignProxyIn, assertProxySafe } from './sysproxy'
 import { startHealthGuard, stopHealthGuard } from './health-guard'
 import { formatRuleFile, parseRuleFile } from './rules-io'
 import { getActivityStore } from './activity'
 import { fetchUpdateInfo, isNewer, downloadUpdate, DEFAULT_UPDATE_FEED } from './updater'
-import { installAppFromDmg, shellQuote } from './installer'
+import { installAppFromDmg, rollbackApp, shellQuote } from './installer'
+import { installAppMenu } from './app-menu'
+import { buildDiagnosticInfo } from './diagnostics'
 import { fetchLatestCoreRelease, downloadCoreAsset, installCoreBinary, rollbackCoreBinary, detectPlatform } from './core-updater'
 import { apiRequestRaw } from './core'
 import { startStreams, stopStreams, trafficState } from './streams'
@@ -164,10 +166,12 @@ function createWindow(): void {
   // 取屏幕可用区（拿不到就退回 iPhone 18 逻辑尺寸，渲染层会再等比缩放）
   let workArea = { width: 1440, height: 900 }
   try { workArea = screen.getPrimaryDisplay().workAreaSize } catch { /* 用默认值 */ }
+  let startWide = false
+  try { startWide = !!(loadSettings() as any).wideLayout } catch { /* 读不到设置按窄窗启动 */ }
   win = new BrowserWindow({
     // iPhone 18 逻辑尺寸 402×874 + 机身边框 11×2 = 424×896；
-    // 屏幕装不下时按可用高度收敛，机身在窗口内等比缩放（见 App.vue 的 --fit）
-    width: Math.min(424, Math.max(360, workArea.width - 80)),
+    // 开启宽屏布局时放宽到 960，屏幕装不下时按可用高度收敛，机身在窗口内等比缩放（见 App.vue 的 --fit）
+    width: startWide ? Math.min(960, Math.max(480, workArea.width - 40)) : Math.min(424, Math.max(360, workArea.width - 80)),
     height: Math.min(896, Math.max(560, workArea.height - 40)),
     minWidth: 360,
     minHeight: 520,
@@ -865,9 +869,12 @@ async function addSubscriptionPayload(payload: { name?: string; url?: string; co
     throw new Error('请粘贴订阅链接、节点链接或配置内容')
   }
   let content = rawContent
+  let usage: Subscription['usage']
   if (fetchNeeded) {
     if (!/^https?:\/\//i.test(sourceUrl)) throw new Error('订阅链接必须以 http:// 或 https:// 开头')
-    content = await fetchUrl(sourceUrl, loadSettings().subUserAgent)
+    const fetched = await fetchUrlWithMeta(sourceUrl, loadSettings().subUserAgent)
+    content = fetched.text
+    usage = parseUserInfo(fetched.headers['subscription-userinfo']) || undefined
   }
   const bad = checkSubContent(content)
   if (bad) throw new Error(bad)
@@ -890,6 +897,7 @@ async function addSubscriptionPayload(payload: { name?: string; url?: string; co
     existing.content = content
     existing.nodeCount = filteredCount(existing)
     existing.updatedAt = new Date().toISOString()
+    if (usage) existing.usage = usage
     if (payload.name && payload.name.trim()) existing.name = payload.name.trim()
     else if (/^https?:\/\//i.test(existing.name || '')) existing.name = safeSubName(existing)
     finalName = existing.name
@@ -904,7 +912,8 @@ async function addSubscriptionPayload(payload: { name?: string; url?: string; co
       url: sourceUrl || undefined,
       content,
       nodeCount: filteredCount({ filter: '' }),
-      updatedAt: new Date().toISOString()
+      updatedAt: new Date().toISOString(),
+      ...(usage ? { usage } : {})
     })
   }
   saveSubContent(subs)
@@ -918,18 +927,18 @@ async function updateAllSubscriptions(via: 'auto' | 'proxy' | 'direct' = 'auto')
   let ok = 0, fail = 0, changed = 0
   const failures: SubUpdateFailure[] = []
   const proxyUrl = 'http://127.0.0.1:' + proxyPort()
-  const fetchByMode = async (url: string, ua: string): Promise<string> => {
-    if (via === 'direct') return fetchUrl(url, ua)
+  const fetchByMode = async (url: string, ua: string): Promise<FetchResult> => {
+    if (via === 'direct') return fetchUrlWithMeta(url, ua)
     if (via === 'proxy') {
       if (!coreState.running) throw new Error('内核未运行，请先连接后再通过代理更新订阅')
-      return fetchUrl(url, ua, { proxyUrl })
+      return fetchUrlWithMeta(url, ua, { proxyUrl })
     }
-    if (!coreState.running) return fetchUrl(url, ua)
+    if (!coreState.running) return fetchUrlWithMeta(url, ua)
     try {
-      return await fetchUrl(url, ua, { proxyUrl })
+      return await fetchUrlWithMeta(url, ua, { proxyUrl })
     } catch (proxyErr: any) {
       try {
-        return await fetchUrl(url, ua)
+        return await fetchUrlWithMeta(url, ua)
       } catch (directErr: any) {
         throw new Error('代理更新失败（' + String((proxyErr && proxyErr.message) || proxyErr) + '）；直连也失败（' + String((directErr && directErr.message) || directErr) + '）')
       }
@@ -939,10 +948,13 @@ async function updateAllSubscriptions(via: 'auto' | 'proxy' | 'direct' = 'auto')
   for (const s of subs) {
     if (!s.url) continue
     try {
-      const fresh = await fetchByMode(s.url, ua)
+      const fetched = await fetchByMode(s.url, ua)
+      const fresh = fetched.text
       const bad = checkSubContent(fresh)
       if (bad) throw new Error(bad)
       const parsed = parseSubscriptionText(fresh)
+      const freshUsage = parseUserInfo(fetched.headers['subscription-userinfo'])
+      if (freshUsage) s.usage = freshUsage
       s.content = fresh
       s.nodeCount = (() => { try { return applySubFilter(parsed.proxies, s.filter).length } catch { return parsed.proxies.length } })()
       s.updatedAt = new Date().toISOString()
@@ -1368,11 +1380,14 @@ function registerIpc(): void {
     const s = subs.find((x) => x.id === id)
     if (!s) throw new Error('订阅不存在')
     if (s.url) {
-      const fresh = await fetchUrl(s.url, loadSettings().subUserAgent)
+      const fetched = await fetchUrlWithMeta(s.url, loadSettings().subUserAgent)
+      const fresh = fetched.text
       const bad = checkSubContent(fresh)
       if (bad) throw new Error(bad)
       try {
         const parsed = parseSubscriptionText(fresh)
+        const freshUsage = parseUserInfo(fetched.headers['subscription-userinfo'])
+        if (freshUsage) s.usage = freshUsage
         s.content = fresh
         s.nodeCount = (() => { try { return applySubFilter(parsed.proxies, s.filter).length } catch { return parsed.proxies.length } })()
         s.updatedAt = new Date().toISOString()
@@ -1393,6 +1408,20 @@ function registerIpc(): void {
     saveSubContent(loadSubs().filter((s) => s.id !== id))
     const count = await applyConfigHot()
     return { ok: true, proxyCount: count }
+  })
+  // 订阅拖拽排序：按前端给出的 id 顺序重排，未列出的订阅保持原相对顺序追加在后
+  ipcMain.handle('sub:reorder', (_e, ids: string[]) => {
+    const subs = loadSubs()
+    if (!Array.isArray(ids)) return { ok: false }
+    const byId = new Map(subs.map((s) => [s.id, s]))
+    const next: Subscription[] = []
+    for (const id of ids) {
+      const s = byId.get(String(id))
+      if (s) { next.push(s); byId.delete(String(id)) }
+    }
+    for (const s of subs) if (byId.has(s.id)) next.push(s)
+    saveSubContent(next)
+    return { ok: true }
   })
 
   // 编辑订阅：改备注名 / 改订阅链接（不重新下载，点更新时才拉取）
@@ -1842,7 +1871,7 @@ function registerIpc(): void {
     const s = loadSettings()
     const list = (s.ruleProviders || []).map(r => ({ ...r }))
     // 附上内核侧的命中统计（只读，不影响配置）
-    let hits: Record<string, any> = {}
+    const hits: Record<string, any> = {}
     try {
       const res = await apiRequestRaw('GET', '/rules', '', 'application/json')
       const j = JSON.parse(res)
@@ -2020,6 +2049,61 @@ function registerIpc(): void {
 
   ipcMain.handle('app:version', () => ({ version: app.getVersion(), electron: process.versions.electron, node: process.versions.node, chrome: process.versions.chrome, arch: process.arch }))
 
+  // 宽屏布局：窗口宽度在 424（手机机身）与 960（宽屏）之间切换
+  ipcMain.handle('window:setWide', (_e, on: boolean) => {
+    if (!win || win.isDestroyed()) return false
+    let maxW = 1440
+    try { maxW = screen.getPrimaryDisplay().workAreaSize.width } catch { /* 用默认值 */ }
+    const width = on ? Math.min(960, Math.max(480, maxW - 40)) : 424
+    try {
+      win.setSize(width, win.getBounds().height, true)
+      win.center()
+    } catch { return false }
+    return true
+  })
+
+  // 诊断包：脱敏后的设置 + 运行态 + 最近日志 + 崩溃栈，打包 zip 方便发给维护者
+  ipcMain.handle('diag:export', () => {
+    try {
+      const dir = path.join(app.getPath('userData'), 'diagnostics')
+      fs.mkdirSync(dir, { recursive: true })
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+      const folder = path.join(dir, 'imrocket-diag-' + stamp)
+      fs.mkdirSync(folder, { recursive: true })
+      const st = loadSettings() as any
+      const crash = (() => { try { return readCrashLogTail(300) } catch { return null } })()
+      const info = buildDiagnosticInfo({
+        version: app.getVersion(),
+        electron: process.versions.electron,
+        chrome: process.versions.chrome,
+        node: process.versions.node,
+        arch: process.arch,
+        platform: process.platform,
+        packaged: app.isPackaged,
+        core: { running: !!coreState.running, pid: coreState.pid || 0, version: coreState.version || '', exitCode: coreState.lastExit ?? null },
+        settings: st,
+        subs: loadSubs(),
+        logs: (coreState.logs || []).slice(-200),
+        crash: (crash && crash.lines) || []
+      })
+      fs.writeFileSync(path.join(folder, 'diagnostic.json'), JSON.stringify(info, null, 2) + '\n')
+      fs.writeFileSync(path.join(folder, 'README.txt'), [
+        '梦火箭（imRocket）诊断包',
+        '导出时间：' + info.exportedAt,
+        '',
+        '包含：应用与内核版本、脱敏后的设置（密码/令牌等字段以 *** 替代）、订阅摘要（不含节点内容与链接参数）、最近内核日志、崩溃日志。',
+        '提交问题时附上此压缩包，可帮助快速定位。'
+      ].join('\n') + '\n')
+      const zipPath = folder + '.zip'
+      execFileSync('/usr/bin/ditto', ['-c', '-k', '--keepParent', folder, zipPath], { encoding: 'utf-8' })
+      try { fs.rmSync(folder, { recursive: true, force: true }) } catch { /* 保留文件夹也不影响 */ }
+      const bytes = fs.statSync(zipPath).size
+      return { ok: true, path: zipPath, bytes }
+    } catch (e: any) {
+      return { ok: false, reason: String(e?.message || e) }
+    }
+  })
+
   // ---- 诊断（崩溃日志 / 渲染层错误）----
   ipcMain.handle('diag:reportError', (_e, payload?: { message?: string; stack?: string; source?: string }) => {
     reportRendererError(payload || {})
@@ -2074,11 +2158,38 @@ function registerIpc(): void {
       return { ok: false, reason: String(e?.message || e) }
     }
   })
+  const rollbackAppPath = (): string => path.join(app.getPath('userData'), 'rollback', 'previous.app')
+  const rollbackMetaPath = (): string => path.join(app.getPath('userData'), 'rollback', 'meta.json')
+  ipcMain.handle('updater:rollbackInfo', () => {
+    const p = rollbackAppPath()
+    let meta: any = null
+    try { meta = JSON.parse(fs.readFileSync(rollbackMetaPath(), 'utf-8')) } catch { /* 无元数据 */ }
+    return { available: fs.existsSync(p), path: p, version: meta?.version || '', savedAt: meta?.savedAt || '' }
+  })
+  ipcMain.handle('updater:rollback', async () => {
+    const p = rollbackAppPath()
+    if (!fs.existsSync(p)) return { ok: false, reason: '没有可回滚的上一版本备份' }
+    try {
+      const r = rollbackApp(p, '/Applications', '梦火箭.app')
+      if (!r.ok) return { ok: false, reason: r.reason || '回滚失败' }
+      relaunchTarget = r.targetPath || '/Applications/梦火箭.app'
+      setTimeout(() => { try { app.quit() } catch { app.exit(0) } }, 350)
+      return { ok: true, target: relaunchTarget }
+    } catch (e: any) {
+      return { ok: false, reason: String(e?.message || e) }
+    }
+  })
   ipcMain.handle('updater:install', async (_e, opts?: { file?: string }) => {
     const file = String(opts?.file || '').trim()
     if (!file || !fs.existsSync(file)) return { ok: false, reason: '更新包不存在，请先下载' }
     try {
-      const r = installAppFromDmg(file, '/Applications', '梦火箭.app')
+      // 安装前把当前版本备份到 userData/rollback，更新异常时可一键回滚
+      const rp = rollbackAppPath()
+      try {
+        fs.mkdirSync(path.dirname(rp), { recursive: true })
+        fs.writeFileSync(rollbackMetaPath(), JSON.stringify({ version: app.getVersion(), savedAt: new Date().toISOString() }, null, 2))
+      } catch { /* 备份元数据失败不阻断安装 */ }
+      const r = installAppFromDmg(file, '/Applications', '梦火箭.app', { rollbackPath: rp })
       if (!r.ok) return { ok: false, reason: r.reason || '安装失败' }
       // 安装完成后退出旧进程并重新拉起 /Applications 里的新版本（只刷新渲染页不会加载新二进制）
       relaunchTarget = r.targetPath || '/Applications/梦火箭.app'
@@ -2662,6 +2773,7 @@ app.whenReady().then(async () => {
   ensureConfig()
   registerIpc()
   createWindow()
+  installAppMenu(() => win)
   // 启动对账：上次异常退出遗留的系统代理先还原（不覆盖其他代理），再按当前设置启动内核
   try { await reconcileStaleProxyOnStartup() } catch { /* 对账失败不阻塞启动 */ }
   try {

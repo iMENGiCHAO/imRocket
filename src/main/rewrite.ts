@@ -202,7 +202,7 @@ export function parseSurgeHeaderRewriteLine(line: string, id: string): HeaderRew
   }
   const action = actionMap[rest[0].toLowerCase()]
   if (!action) return []
-  let fields = rest.slice(1)
+  const fields = rest.slice(1)
   if (!fields.length) return []
   let name = fields[0]
   let value = ''

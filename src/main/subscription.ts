@@ -20,6 +20,55 @@ export interface Subscription {
   nodeCount: number
   /** Shadowrocket 风格的订阅节点筛选：正则或 $server 批量整理脚本 */
   filter?: string
+  /** 服务端 `subscription-userinfo` 响应头解析出的流量与到期信息 */
+  usage?: SubscriptionUsage
+}
+
+export interface SubscriptionUsage {
+  /** 已上传字节 */
+  upload: number
+  /** 已下载字节 */
+  download: number
+  /** 套餐总字节，0 表示服务端未提供 */
+  total: number
+  /** 到期时间（Unix 秒），0 表示服务端未提供 */
+  expire: number
+}
+
+/** 解析 `subscription-userinfo: upload=1; download=2; total=3; expire=1700000000`；无有效字段返回 null */
+export function parseUserInfo(raw: string | null | undefined): SubscriptionUsage | null {
+  if (!raw || typeof raw !== 'string') return null
+  const out: SubscriptionUsage = { upload: 0, download: 0, total: 0, expire: 0 }
+  let seen = false
+  for (const part of raw.split(';')) {
+    const m = part.trim().match(/^([a-zA-Z]+)\s*=\s*(-?[0-9.]+)$/)
+    if (!m) continue
+    const key = m[1].toLowerCase()
+    const n = Number(m[2])
+    if (!Number.isFinite(n) || n < 0) continue
+    const v = Math.floor(n)
+    if (key === 'upload') { out.upload = v; seen = true }
+    else if (key === 'download') { out.download = v; seen = true }
+    else if (key === 'total') { out.total = v; seen = true }
+    else if (key === 'expire') { out.expire = v; seen = true }
+  }
+  return seen ? out : null
+}
+
+export interface FetchResult {
+  text: string
+  headers: Record<string, string>
+}
+
+function userInfoHeader(headers: Record<string, unknown> | undefined | null): string {
+  if (!headers) return ''
+  for (const k of Object.keys(headers)) {
+    if (k.toLowerCase() === 'subscription-userinfo') {
+      const v = headers[k]
+      return Array.isArray(v) ? String(v[0] || '') : String(v || '')
+    }
+  }
+  return ''
 }
 
 const subFile = (): string => path.join(app.getPath('userData'), 'subscriptions.json')
@@ -51,7 +100,7 @@ function httpStatusError(status: number): Error {
 }
 
 /** 通过本机 HTTP 代理抓取（支持 http/https 与最多 5 次重定向），不依赖系统代理设置 */
-function fetchViaProxyOnce(url: string, proxyUrl: string, userAgent: string, timeoutMs: number, redirects: number): Promise<string> {
+function fetchViaProxyOnce(url: string, proxyUrl: string, userAgent: string, timeoutMs: number, redirects: number): Promise<FetchResult> {
   return new Promise((resolve, reject) => {
     const target = new URL(url)
     const proxy = new URL(proxyUrl)
@@ -63,7 +112,7 @@ function fetchViaProxyOnce(url: string, proxyUrl: string, userAgent: string, tim
       : ''
     let settled = false
     const fail = (e: any): void => { if (!settled) { settled = true; reject(e) } }
-    const succeed = (text: string): void => { if (!settled) { settled = true; resolve(text) } }
+    const succeed = (text: string, hdrs?: Record<string, unknown>): void => { if (!settled) { settled = true; resolve({ text, headers: { 'subscription-userinfo': userInfoHeader(hdrs) } }) } }
     const handleResponse = (res: http.IncomingMessage): void => {
       const status = Number(res.statusCode || 0)
       if ([301, 302, 303, 307, 308].includes(status) && res.headers.location) {
@@ -71,7 +120,7 @@ function fetchViaProxyOnce(url: string, proxyUrl: string, userAgent: string, tim
         if (redirects >= 5) return fail(new Error('订阅下载失败：重定向次数过多'))
         try {
           const nextUrl = new URL(String(res.headers.location), target).toString()
-          fetchViaProxyOnce(nextUrl, proxyUrl, userAgent, timeoutMs, redirects + 1).then(succeed, fail)
+          fetchViaProxyOnce(nextUrl, proxyUrl, userAgent, timeoutMs, redirects + 1).then((r) => succeed(r.text, r.headers), fail)
         } catch (e) { fail(e) }
         return
       }
@@ -83,7 +132,7 @@ function fetchViaProxyOnce(url: string, proxyUrl: string, userAgent: string, tim
         if (total > 32 * 1024 * 1024) { res.destroy(); return fail(new Error('订阅下载失败：响应内容过大')) }
         chunks.push(c)
       })
-      res.on('end', () => succeed(Buffer.concat(chunks).toString('utf8')))
+      res.on('end', () => succeed(Buffer.concat(chunks).toString('utf8'), res.headers))
       res.on('error', (e) => fail(new Error('订阅下载失败：读取响应内容失败（' + fetchErrorMessage(e) + '）')))
     }
     try {
@@ -126,7 +175,7 @@ function fetchViaProxyOnce(url: string, proxyUrl: string, userAgent: string, tim
   })
 }
 
-export async function fetchUrl(url: string, userAgent?: string, opts?: { proxyUrl?: string; timeoutMs?: number }): Promise<string> {
+export async function fetchUrlWithMeta(url: string, userAgent?: string, opts?: { proxyUrl?: string; timeoutMs?: number }): Promise<FetchResult> {
   const ua = userAgent || 'clash-verge/1.6.6'
   if (opts && opts.proxyUrl) {
     return fetchViaProxyOnce(url, opts.proxyUrl, ua, Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 20000, 0)
@@ -138,11 +187,16 @@ export async function fetchUrl(url: string, userAgent?: string, opts?: { proxyUr
     throw new Error('订阅下载失败：' + fetchErrorMessage(e))
   }
   if (!res.ok) throw httpStatusError(res.status)
+  const headers = { 'subscription-userinfo': res.headers.get('subscription-userinfo') || '' }
   try {
-    return await res.text()
+    return { text: await res.text(), headers }
   } catch (e: any) {
     throw new Error('订阅下载失败：读取响应内容失败（' + fetchErrorMessage(e) + '）')
   }
+}
+
+export async function fetchUrl(url: string, userAgent?: string, opts?: { proxyUrl?: string; timeoutMs?: number }): Promise<string> {
+  return (await fetchUrlWithMeta(url, userAgent, opts)).text
 }
 
 /**
@@ -260,7 +314,7 @@ export function parseSubscriptionText(text: string): { proxies: any[]; rules: st
       return dec && (PROTO_URI_RE.test(dec) || /^ssd:\/\//i.test(dec.trim())) ? dec : null
     } catch { return null }
   }
-  let uriText: string | null = PROTO_URI_RE.test(t) ? t : tryB64(t)
+  const uriText: string | null = PROTO_URI_RE.test(t) ? t : tryB64(t)
   if (uriText) {
     const trimmedUri = uriText.trim()
     if (/^ssd:\/\//i.test(trimmedUri)) {

@@ -10,6 +10,7 @@ const newRule = ref('')
 const custom = ref<string[]>([])
 const busy = ref(false)
 const advOpen = ref(false)
+const siteSheetOpen = ref(false)
 const CUSTOM_PREVIEW_COUNT = 6
 
 // 结构化规则编辑器（对齐 Shadowrocket 规则类型）
@@ -185,7 +186,7 @@ async function addSiteRules() {
   const fresh = parsed.rules.filter((r) => !custom.value.includes(r))
   if (!fresh.length) { toast('这些站点分流规则已经存在', true); return }
   const ok = await persist([...custom.value, ...fresh], '已添加 ' + fresh.length + ' 条站点分流' + (parsed.invalid.length ? '（忽略 ' + parsed.invalid.length + ' 项无效内容）' : ''))
-  if (ok) siteText.value = ''
+  if (ok) { siteText.value = ''; siteSheetOpen.value = false }
 }
 
 function customTargetChoices(r: string): string[] {
@@ -224,6 +225,29 @@ async function addRule() {
   const ok = await persist([...custom.value, r])
   if (ok) { newRule.value = ''; rulePayload.value = '' }
 }
+
+// 自定义规则拖拽排序（顺序即生效优先级，写在内核配置最前面）
+const ruleDragFrom = ref<number | null>(null)
+const ruleDragOver = ref<number | null>(null)
+function onRuleDragStart(e: DragEvent, idx: number) {
+  ruleDragFrom.value = idx
+  if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(idx)) }
+}
+function onRuleDragOver(idx: number) {
+  if (ruleDragFrom.value !== null && ruleDragFrom.value !== idx) ruleDragOver.value = idx
+}
+async function onRuleDrop(idx: number) {
+  const from = ruleDragFrom.value
+  ruleDragFrom.value = null
+  ruleDragOver.value = null
+  if (from === null || from === idx) return
+  const arr = custom.value.slice()
+  const moved = arr.splice(from, 1)[0]
+  if (moved === undefined) return
+  arr.splice(idx > from ? idx - 1 : idx, 0, moved)
+  await persist(arr, '规则顺序已保存')
+}
+function onRuleDragEnd() { ruleDragFrom.value = null; ruleDragOver.value = null }
 
 async function removeRule(i: number) {
   await persist(custom.value.filter((_, idx) => idx !== i))
@@ -399,35 +423,13 @@ onMounted(async () => {
 
   <template v-if="tab === 'custom'">
     <div class="section rules-custom-top">
-      <div class="site-card">
-        <div class="site-card-head">
-          <div class="site-card-ico"><Icon name="rules" :size="18" /></div>
-          <div class="site-card-titles">
-            <div class="site-card-title">快速添加站点分流</div>
-            <div class="site-card-sub">输入域名或链接，一键分流到指定策略</div>
-          </div>
+      <div class="site-quick-card" role="button" tabindex="0" v-kb @click="siteSheetOpen = true" aria-label="快速添加站点分流">
+        <div class="site-card-ico"><Icon name="plus" :size="18" /></div>
+        <div class="site-card-titles">
+          <div class="site-card-title">快速添加站点分流</div>
+          <div class="site-card-sub">输入域名或链接，一键分流到走代理 / 直连 / 拒绝</div>
         </div>
-        <textarea class="site-textarea" v-model="siteText" rows="3" placeholder="每行一个域名或完整 URL，如 youtube.com / https://www.google.com/search" aria-label="站点域名或 URL"></textarea>
-        <div class="site-targets" role="tablist" aria-label="站点命中策略">
-          <button class="proxy" :class="{ active: siteTarget === 'PROXY' }" @click="siteTarget = 'PROXY'" aria-label="网站走代理"><i></i>走代理</button>
-          <button class="direct" :class="{ active: siteTarget === 'DIRECT' }" @click="siteTarget = 'DIRECT'" aria-label="网站直连"><i></i>直连</button>
-          <button class="reject" :class="{ active: siteTarget === 'REJECT' }" @click="siteTarget = 'REJECT'" aria-label="网站拒绝"><i></i>拒绝</button>
-        </div>
-        <div class="site-presets-wrap">
-          <span class="site-presets-label">常用</span>
-          <div class="site-presets" aria-label="常用站点预设">
-            <button v-for="p in SITE_PRESETS" :key="p.name" @click="fillSitePreset(p)" :aria-label="'填入预设 ' + p.name">{{ p.name }}</button>
-          </div>
-        </div>
-        <div v-if="sitePreview.length || siteParsed.invalid.length" class="site-preview">
-          <div class="site-preview-head">将新增 <b>{{ siteNewRules.length }}</b> 条规则（识别 {{ siteParsed.rules.length }} 条<template v-if="siteParsed.invalid.length">，忽略 {{ siteParsed.invalid.length }} 项无效内容</template>）</div>
-          <code v-for="r in sitePreview" :key="r">{{ r }}</code>
-          <div v-if="siteParsed.rules.length > sitePreview.length" class="site-preview-more">…还有 {{ siteParsed.rules.length - sitePreview.length }} 条</div>
-        </div>
-        <button class="btn primary site-submit" :disabled="busy || !siteNewRules.length" @click="addSiteRules" aria-label="添加站点分流">
-          {{ busy ? '保存中…' : '添加站点分流（' + siteNewRules.length + '）' }}
-        </button>
-        <div class="site-footnote">完整链接会自动提取主域名（去掉 www. 与路径），支持 IP；规则写在所有规则之前，优先生效。</div>
+        <span class="chev"><Icon name="chevron-right" :size="18" /></span>
       </div>
     </div>
 
@@ -499,7 +501,11 @@ onMounted(async () => {
           <div class="rule-empty-sub">换个关键词，或切回「全部」查看</div>
         </div>
         <div v-else class="rule-list-card">
-          <div v-for="item in visibleCustom" :key="item.idx" class="rule-item">
+          <div v-for="item in visibleCustom" :key="item.idx" class="rule-item"
+            :class="{ dragging: ruleDragFrom === item.idx, dragover: ruleDragOver === item.idx }"
+            :draggable="!isCustomFiltering" @dragstart="onRuleDragStart($event, item.idx)" @dragover.prevent="onRuleDragOver(item.idx)"
+            @drop.prevent="onRuleDrop(item.idx)" @dragend="onRuleDragEnd">
+            <span v-if="!isCustomFiltering" class="rule-drag" title="拖动排序" aria-hidden="true">⋮⋮</span>
             <div class="rule-item-main">
               <div class="rule-item-top">
                 <span class="rule-type-chip">{{ item.d.type }}</span>
@@ -623,6 +629,35 @@ onMounted(async () => {
     </div>
   </template>
 
+  <div v-if="siteSheetOpen" class="sr-sheet-mask" @click="siteSheetOpen = false">
+    <div class="sr-sheet site-sheet" @click.stop>
+      <div class="sr-sheet-title">快速添加站点分流</div>
+      <div class="site-sheet-body">
+        <textarea class="site-textarea" v-model="siteText" rows="3" placeholder="每行一个域名或完整 URL，如 youtube.com / https://www.google.com/search" aria-label="站点域名或 URL"></textarea>
+        <div class="site-targets" role="tablist" aria-label="站点命中策略">
+          <button class="proxy" :class="{ active: siteTarget === 'PROXY' }" @click="siteTarget = 'PROXY'" aria-label="网站走代理"><i></i>走代理</button>
+          <button class="direct" :class="{ active: siteTarget === 'DIRECT' }" @click="siteTarget = 'DIRECT'" aria-label="网站直连"><i></i>直连</button>
+          <button class="reject" :class="{ active: siteTarget === 'REJECT' }" @click="siteTarget = 'REJECT'" aria-label="网站拒绝"><i></i>拒绝</button>
+        </div>
+        <div class="site-presets-wrap">
+          <span class="site-presets-label">常用</span>
+          <div class="site-presets" aria-label="常用站点预设">
+            <button v-for="p in SITE_PRESETS" :key="p.name" @click="fillSitePreset(p)" :aria-label="'填入预设 ' + p.name">{{ p.name }}</button>
+          </div>
+        </div>
+        <div v-if="sitePreview.length || siteParsed.invalid.length" class="site-preview">
+          <div class="site-preview-head">将新增 <b>{{ siteNewRules.length }}</b> 条规则（识别 {{ siteParsed.rules.length }} 条<template v-if="siteParsed.invalid.length">，忽略 {{ siteParsed.invalid.length }} 项无效内容</template>）</div>
+          <code v-for="r in sitePreview" :key="r">{{ r }}</code>
+          <div v-if="siteParsed.rules.length > sitePreview.length" class="site-preview-more">…还有 {{ siteParsed.rules.length - sitePreview.length }} 条</div>
+        </div>
+        <button class="btn primary site-submit" :disabled="busy || !siteNewRules.length" @click="addSiteRules" aria-label="添加站点分流">
+          {{ busy ? '保存中…' : '添加站点分流（' + siteNewRules.length + '）' }}
+        </button>
+        <div class="site-footnote">完整链接会自动提取主域名（去掉 www. 与路径），支持 IP；规则写在所有规则之前，优先生效。</div>
+      </div>
+    </div>
+  </div>
+
   <div v-if="previewOpen" class="sr-sheet-mask" @click="previewOpen = false">
     <div class="sr-sheet" @click.stop>
       <div class="sr-sheet-title">{{ previewData?.name }} · {{ previewData?.total }} 条</div>
@@ -644,6 +679,22 @@ onMounted(async () => {
 .rules-tabs-wrap .segmented { min-height: 36px; }
 .rules-tabs-wrap .segmented button { min-height: 32px; font-size: 13px; font-weight: 600; }
 .rules-custom-top { margin-top: 12px; }
+
+/* ── 快速添加入口（表单收进 sheet，列表回到主角位置） ── */
+.site-quick-card {
+  display: flex; align-items: center; gap: 10px; padding: 12px 14px;
+  background: var(--lg-surface); border: 0.5px solid var(--lg-line-outer); border-radius: 14px;
+  cursor: pointer; box-shadow: 0 1px 2px rgba(0,0,0,.03);
+}
+.site-quick-card:active { background: var(--lg-surface-hover); }
+.site-quick-card .chev { flex: none; display: flex; color: var(--tertiary); }
+.site-quick-card .site-card-ico { margin-bottom: 0; }
+.site-sheet-body { padding: 4px 16px 20px; }
+.site-sheet-body .site-textarea { min-height: 96px; }
+
+.rule-item.dragging { opacity: 0.45; }
+.rule-item.dragover { box-shadow: inset 0 0 0 1.5px var(--blue); border-radius: 12px; }
+.rule-drag { flex: none; color: var(--tertiary); font-size: 12px; line-height: 1; letter-spacing: -2px; padding: 2px 2px 2px 0; cursor: grab; user-select: none; }
 
 /* ── 快速添加站点分流卡片 ── */
 .site-card {

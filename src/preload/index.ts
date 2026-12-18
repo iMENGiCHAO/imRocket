@@ -22,10 +22,11 @@ const api = {
   updateAllSubs: (via?: 'auto' | 'proxy' | 'direct') => ipcRenderer.invoke('sub:updateAll', via),
   removeSub: (id: string) => ipcRenderer.invoke('sub:remove', id),
   updateSubMeta: (payload: { id: string; name?: string; url?: string }) => ipcRenderer.invoke('sub:updateMeta', payload),
+  reorderSubs: (ids: string[]) => ipcRenderer.invoke('sub:reorder', ids),
   setSubFilter: (payload: { id: string; filter?: string }) => ipcRenderer.invoke('sub:setFilter', payload),
   listProxies: () => ipcRenderer.invoke('proxy:list'),
   selectProxy: (group: string, name: string) => ipcRenderer.invoke('proxy:select', group, name),
-  testDelay: (name: string, method?: string) => ipcRenderer.invoke('proxy:delay', name, method),
+  testDelay: (name: string, method?: 'CONNECT' | 'TCP' | 'ICMP') => ipcRenderer.invoke('proxy:delay', name, method),
   proxyProviders: () => ipcRenderer.invoke('proxy:providers'),
   getCustomGroups: () => ipcRenderer.invoke('groups:getCustom'),
   addGroup: (g: any) => ipcRenderer.invoke('groups:add', g),
@@ -65,6 +66,11 @@ const api = {
   updateCore: () => ipcRenderer.invoke('core:update'),
   rollbackCore: () => ipcRenderer.invoke('core:rollback'),
   appVersion: () => ipcRenderer.invoke('app:version'),
+  setWideWindow: (on: boolean) => ipcRenderer.invoke('window:setWide', on),
+  diagExport: () => ipcRenderer.invoke('diag:export'),
+  rollbackInfo: () => ipcRenderer.invoke('updater:rollbackInfo'),
+  rollbackUpdate: () => ipcRenderer.invoke('updater:rollback'),
+  onMenu: (cb: (action: string) => void) => on('evt:menu', cb),
   reportError: (payload: { message?: string; stack?: string; source?: string }) => ipcRenderer.invoke('diag:reportError', payload),
   crashLog: (maxLines?: number) => ipcRenderer.invoke('diag:crashLog', maxLines),
   licenses: () => ipcRenderer.invoke('licenses:get'),
@@ -151,4 +157,5 @@ const api = {
   notifyTest: () => ipcRenderer.invoke('notify:test')
 }
 
+export type AppApi = typeof api
 contextBridge.exposeInMainWorld('api', api)

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { S, nodeList, currentNode, delayClass, delayText, delayRank, testOne, testAll, selectNode, loadProxies, loadSubs, toast, back, sortNodes, setSortMode, runGroupTest, groupAvailable, groupDelayClass } from '../state'
 import Icon from '../components/Icon.vue'
 import ConfirmSheet from '../components/ConfirmSheet.vue'
@@ -414,7 +414,15 @@ function loadMore() { shown.value = Math.min(shown.value + NODE_PAGE, filtered.v
 // provider 声明之后再建立 watch，避免 const 暂时性死区导致节点页白屏
 watch([q, provider, delayFilter], () => { shown.value = NODE_PAGE })
 
+function onFocusNode(e: Event) {
+  const name = String((e as CustomEvent).detail || '')
+  if (name) q.value = name
+}
+onBeforeUnmount(() => window.removeEventListener('xhj-focus-node', onFocusNode))
 onMounted(async () => {
+  window.addEventListener('xhj-focus-node', onFocusNode)
+  const pending = (window as any).__xhjFocusNode
+  if (pending) { delete (window as any).__xhjFocusNode; q.value = String(pending) }
   try { subNodesMap.value = await window.api.subNodes() } catch { /* 订阅节点缓存按需加载 */ }
 })
 </script>
@@ -649,6 +657,7 @@ onMounted(async () => {
   <div v-if="qr" class="sr-sheet-mask" @click="qr = null">
     <div class="sr-sheet" @click.stop>
       <div class="sr-sheet-title">二维码 · {{ qr.name }}</div>
+      <!-- eslint-disable-next-line vue/no-v-html -- 二维码 SVG 由本地 qrcode-generator 生成，内容可信 -->
       <div class="qr-box" v-html="qr.svg"></div>
       <div class="section-footer" style="word-break:break-all;text-align:left;margin:8px 0">{{ qr.uri }}</div>
       <div class="sr-sheet-btns">

@@ -14,11 +14,29 @@ jobs:
           lfs: true
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24'
+          cache: npm
       - run: npm ci
-      - name: 类型检查
+      - name: Lint（ESLint flat config）
+        run: npm run lint
+      - name: 类型检查（主进程 tsc + 渲染层 vue-tsc）
         run: npm run typecheck
       - name: 泄密门禁
         run: bash scripts/check-no-secrets.sh
       - name: 全量测试门禁
         run: bash tests/run-all.sh
+      - name: 生产构建
+        run: npm run build
+      - name: E2E 冒烟（真实 Electron，隔离 userData 与内核端口）
+        run: npm run e2e
+      - name: 打包冒烟（未签名目录包）
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          npm run dist:dir
+          APP=$(find dist -maxdepth 3 -name '*.app' -print -quit)
+          echo "packaged app: $APP"
+          test -n "$APP"
+          test -d "$APP/Contents/Resources/bin"
+          test -f "$APP/Contents/Resources/licenses/THIRD-PARTY-NOTICES.md"
+          ls -la "$APP/Contents/Resources/bin"

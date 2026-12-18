@@ -73,7 +73,7 @@ async function decodeQrFromDataUrl(dataUrl: string): Promise<string> {
 
 // 首页左上角扫码按钮：跳到本页后自动触发一次二维码识别
 function onAutoScan() { void scanQr() }
-onMounted(() => window.addEventListener('xhj-scan-qr', onAutoScan))
+onMounted(() => { loadSubs(); window.addEventListener('xhj-scan-qr', onAutoScan) })
 onBeforeUnmount(() => window.removeEventListener('xhj-scan-qr', onAutoScan))
 
 async function scanQr() {
@@ -111,6 +111,60 @@ async function refresh(id: string) {
   catch (e: any) { toast('更新失败：' + (e.message || e), true) }
   busy.value = ''
 }
+
+// ---- 订阅流量 / 到期（服务端 subscription-userinfo 响应头）与拖拽排序 ----
+function fmtBytes(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']
+  let i = 0
+  let v = n
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++ }
+  return (v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2)) + ' ' + units[i]
+}
+function usageText(s: any): string {
+  const u = s?.usage
+  if (!u) return ''
+  const used = (Number(u.upload) || 0) + (Number(u.download) || 0)
+  const total = Number(u.total) || 0
+  const parts: string[] = []
+  if (total > 0) parts.push('已用 ' + fmtBytes(used) + ' / ' + fmtBytes(total) + '（剩余 ' + fmtBytes(Math.max(0, total - used)) + '）')
+  else parts.push('已用 ' + fmtBytes(used))
+  if (Number(u.expire) > 0) {
+    const d = new Date(Number(u.expire) * 1000)
+    const date = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0')
+    parts.push(d.getTime() < Date.now() ? '已过期 ' + date : '到期 ' + date)
+  }
+  return parts.join(' · ')
+}
+function usagePct(s: any): number {
+  const u = s?.usage
+  if (!u) return 0
+  const total = Number(u.total) || 0
+  if (total <= 0) return 0
+  const used = (Number(u.upload) || 0) + (Number(u.download) || 0)
+  return Math.max(0, Math.min(100, (used / total) * 100))
+}
+const dragId = ref<string | null>(null)
+const dragOverId = ref<string | null>(null)
+function onSubDragStart(e: DragEvent, s: any) {
+  dragId.value = s.id
+  if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', s.id) }
+}
+function onSubDragOver(s: any) { if (dragId.value && dragId.value !== s.id) dragOverId.value = s.id }
+async function onSubDrop(s: any) {
+  const from = dragId.value
+  dragId.value = null
+  dragOverId.value = null
+  if (!from || from === s.id) return
+  const ids: string[] = S.subs.map((x: any) => x.id)
+  const a = ids.indexOf(from)
+  const b = ids.indexOf(s.id)
+  if (a < 0 || b < 0) return
+  ids.splice(b, 0, ids.splice(a, 1)[0])
+  S.subs = ids.map((id: string) => S.subs.find((x: any) => x.id === id)).filter(Boolean)
+  try { await window.api.reorderSubs(ids) } catch (e: any) { toast('排序保存失败：' + (e.message || e), true); await loadSubs() }
+}
+function onSubDragEnd() { dragId.value = null; dragOverId.value = null }
 
 async function updateAll() {
   busy.value = 'all'
@@ -229,18 +283,26 @@ async function confirmRemove() {
     <div class="section-header">我的订阅（{{ S.subs.length }}）</div>
     <div class="group">
       <div v-if="!S.subs.length" class="empty">还没有订阅</div>
-      <div v-for="s in S.subs" :key="s.id" class="row sub-row" @contextmenu.prevent="openSubMenu($event, s)">
+      <div v-for="s in S.subs" :key="s.id" class="row sub-row" :class="{ dragging: dragId === s.id, dragover: dragOverId === s.id }"
+        draggable="true" @dragstart="onSubDragStart($event, s)" @dragover.prevent="onSubDragOver(s)" @drop.prevent="onSubDrop(s)" @dragend="onSubDragEnd"
+        @contextmenu.prevent="openSubMenu($event, s)">
         <div class="icon"><Icon name="cloud" :size="18" /></div>
         <div class="row-main">
           <div class="row-title">{{ s.name }}</div>
           <div class="row-sub">{{ s.url ? '远程订阅' : '本地节点' }} · {{ s.updatedAt ? new Date(s.updatedAt).toLocaleString() : '未更新' }}</div>
           <div v-if="s.filter" class="row-sub">筛选：{{ s.filter.slice(0, 48) }}{{ s.filter.length > 48 ? '…' : '' }}</div>
+          <div v-if="s.usage" class="sub-usage">
+            <div v-if="s.usage.total > 0" class="sub-usage-bar" role="progressbar" :aria-valuenow="Math.round(usagePct(s))" aria-valuemin="0" aria-valuemax="100" aria-label="订阅流量使用比例">
+              <div class="sub-usage-fill" :class="{ over: usagePct(s) >= 90 }" :style="{ width: usagePct(s) + '%' }"></div>
+            </div>
+            <div class="sub-usage-text">{{ usageText(s) }}</div>
+          </div>
         </div>
         <button class="row-act" :disabled="!!busy" @click.stop="refresh(s.id)" aria-label="更新订阅"><Icon name="refresh" :size="17" /></button>
         <button class="row-act" @click.stop="openSubMenu($event, s)" aria-label="订阅更多操作"><Icon name="ellipsis" :size="18" /></button>
       </div>
     </div>
-    <div class="section-footer">节点自动更新：{{ autoSubText }}</div>
+    <div class="section-footer">节点自动更新：{{ autoSubText }} · 拖动订阅可调整顺序</div>
   </div>
 
 
@@ -375,4 +437,11 @@ async function confirmRemove() {
   .sub-add-card { box-shadow: none; }
   .sub-qr-ico { background: rgba(10,132,255,.18); }
 }
+.sub-row.dragging { opacity: 0.45; }
+.sub-row.dragover { box-shadow: inset 0 0 0 1.5px var(--blue); border-radius: 12px; }
+.sub-usage { margin-top: 5px; display: flex; flex-direction: column; gap: 4px; }
+.sub-usage-bar { height: 4px; border-radius: 2px; background: var(--fill); overflow: hidden; }
+.sub-usage-fill { height: 100%; border-radius: 2px; background: var(--blue); transition: width 0.2s; }
+.sub-usage-fill.over { background: var(--red); }
+.sub-usage-text { font-size: 11px; color: var(--secondary); line-height: 1.35; }
 </style>

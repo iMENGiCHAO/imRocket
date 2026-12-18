@@ -25,7 +25,7 @@ test('core.ts 提供崩溃专用钩子 setCoreCrashHook（与 coreExitHook 区�
 
 test('崩溃分支（非 intentionalStop 且退出码非 0）必须触发崩溃钩子', () => {
   // 定位 exit handler 里的崩溃分支
-  const m = core.match(/if \(!intentionalStop && code !== 0\) \{[\s\S]{0,600}?\n    \}/)
+  const m = core.match(/if \(!intentionalStop && code !== 0\) \{[\s\S]{0,600}?\n {4}\}/)
   ok(m, 'core.ts 里找不到「非主动停止且退出码非 0」的崩溃分支')
   ok(/coreCrashHook/.test(m[0]), '崩溃分支没有调用 coreCrashHook → 内核崩溃后系统代理不会恢复（I3 违反）')
 })
@@ -61,7 +61,7 @@ test('崩溃恢复流程：先关后开，且重启失败时保持关闭', () =>
 })
 
 test('崩溃钩子调用不阻断内核自动重连（失败要兜 try/catch）', () => {
-  const m = core.match(/if \(!intentionalStop && code !== 0\) \{[\s\S]{0,700}?\n    \}/)
+  const m = core.match(/if \(!intentionalStop && code !== 0\) \{[\s\S]{0,700}?\n {4}\}/)
   ok(m, '找不到崩溃分支')
   const hookIdx = m[0].indexOf('coreCrashHook')
   const startIdx = m[0].indexOf('startCore()')

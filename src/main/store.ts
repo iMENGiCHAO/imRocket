@@ -134,9 +134,15 @@ export interface Settings {
   hosts: string[]
   scripts: any[]
   modules: any[]
+  /** 宽屏布局：窗口放宽到 960，适合大屏整理节点/规则 */
+  wideLayout?: boolean
+  /** 界面语言：zh=简体中文，en=English */
+  lang?: 'zh' | 'en'
 }
 
 export const DEFAULTS: Settings = {
+  wideLayout: false,
+  lang: 'zh',
   mode: 'rule',
   netScenes: [],
   sysProxyOn: false,

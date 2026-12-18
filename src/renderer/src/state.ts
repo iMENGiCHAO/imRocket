@@ -21,6 +21,8 @@ export interface AppState {
   groupDelays: Record<string, Record<string, number | 'timeout'>>
   loaded: boolean
   sortMode: 'default' | 'delay' | 'name'
+  /** 全局搜索弹层是否打开（⌘F / ⌘K） */
+  searchOpen: boolean
 }
 
 /** 页面栈：保证二级页能「返回上一级」，而不是乱跳 */
@@ -62,7 +64,8 @@ export const S = reactive<AppState>({
   testingGroup: '',
   groupDelays: {},
   loaded: false,
-  sortMode: 'default'
+  sortMode: 'default',
+  searchOpen: false
 })
 
 /** 延迟值：未测/超时排最后 */

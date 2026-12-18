@@ -1,26 +1,30 @@
 <script setup lang="ts">
-import { onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
-import { S, loadSettings, loadCore, loadProxies, loadSubs, switchTab, toast, testAll, recordTrafficHistory } from './state'
+import { onMounted, onBeforeUnmount, watch, nextTick, defineAsyncComponent } from 'vue'
+import { S, loadSettings, loadCore, loadProxies, loadSubs, switchTab, go, toast, testAll, recordTrafficHistory } from './state'
 import Icon from './components/Icon.vue'
+import GlobalSearch from './components/GlobalSearch.vue'
+import { installUiLifecycle } from './modal'
+import { applyLanguage } from './i18n'
 import HomeView from './views/HomeView.vue'
-import NodesView from './views/NodesView.vue'
-import RulesView from './views/RulesView.vue'
-import ConnectionsView from './views/ConnectionsView.vue'
-import SettingsView from './views/SettingsView.vue'
-import SubsView from './views/SubsView.vue'
-import DnsView from './views/DnsView.vue'
-import LogsView from './views/LogsView.vue'
-import GroupsView from './views/GroupsView.vue'
-import ConfigView from './views/ConfigView.vue'
-import DataView from './views/DataView.vue'
-import RouteView from './views/RouteView.vue'
-import ScenesView from './views/ScenesView.vue'
-import MitmView from './views/MitmView.vue'
-import RewriteView from './views/RewriteView.vue'
-import HostsView from './views/HostsView.vue'
-import ScriptsView from './views/ScriptsView.vue'
-import ModulesView from './views/ModulesView.vue'
-import LicensesView from './views/LicensesView.vue'
+// 非首屏视图按需分包加载：首屏渲染包从 1.1MB 单块拆成主包 + 各视图 chunk
+const NodesView = defineAsyncComponent(() => import('./views/NodesView.vue'))
+const RulesView = defineAsyncComponent(() => import('./views/RulesView.vue'))
+const ConnectionsView = defineAsyncComponent(() => import('./views/ConnectionsView.vue'))
+const SettingsView = defineAsyncComponent(() => import('./views/SettingsView.vue'))
+const SubsView = defineAsyncComponent(() => import('./views/SubsView.vue'))
+const DnsView = defineAsyncComponent(() => import('./views/DnsView.vue'))
+const LogsView = defineAsyncComponent(() => import('./views/LogsView.vue'))
+const GroupsView = defineAsyncComponent(() => import('./views/GroupsView.vue'))
+const ConfigView = defineAsyncComponent(() => import('./views/ConfigView.vue'))
+const DataView = defineAsyncComponent(() => import('./views/DataView.vue'))
+const RouteView = defineAsyncComponent(() => import('./views/RouteView.vue'))
+const ScenesView = defineAsyncComponent(() => import('./views/ScenesView.vue'))
+const MitmView = defineAsyncComponent(() => import('./views/MitmView.vue'))
+const RewriteView = defineAsyncComponent(() => import('./views/RewriteView.vue'))
+const HostsView = defineAsyncComponent(() => import('./views/HostsView.vue'))
+const ScriptsView = defineAsyncComponent(() => import('./views/ScriptsView.vue'))
+const ModulesView = defineAsyncComponent(() => import('./views/ModulesView.vue'))
+const LicensesView = defineAsyncComponent(() => import('./views/LicensesView.vue'))
 
 const tabs = [
   { id: 'home', label: '首页', icon: 'home' },
@@ -37,6 +41,11 @@ const rootOf: Record<string, string> = {
 
 // 主题：固定跟随系统（用户要求浅深自动适配，不提供手动切换与自定义配色）
 watch(
+  () => (S.settings as any)?.lang,
+  (v) => { applyLanguage(v === 'en' ? 'en' : 'zh') },
+  { immediate: true }
+)
+watch(
   () => S.settings?.theme,
   () => { document.documentElement.setAttribute('data-theme', 'system') },
   { immediate: true }
@@ -46,6 +55,7 @@ watch(
 let offs: Array<() => void> = []
 let poll: any = null
 let histTimer: any = null
+let disposeUi: (() => void) | null = null
 
 /** 每个页面记住自己的滚动位置：切 Tab 从顶部开始，返回上一级恢复原位置 */
 const scrollByPage: Record<string, number> = {}
@@ -71,7 +81,19 @@ watch(
 /** 机身等比缩放：窗口装不下 424×896 时整体缩小，保证 iPhone 机身始终完整可见 */
 
 onMounted(async () => {
+  disposeUi = installUiLifecycle()
   await Promise.all([loadSettings(), loadCore(), loadProxies(), loadSubs()])
+  // 原生菜单栏（编辑 / 显示 / 窗口 / 帮助）：动作统一转到渲染层
+  offs.push(window.api.onMenu((action: string) => {
+    if (action === 'search') S.searchOpen = true
+    else if (action === 'settings') switchTab('settings')
+    else if (action === 'licenses') go('licenses')
+    else if (action === 'check-update') {
+      ;(window as any).__xhjAutoCheckUpdate = true
+      switchTab('settings')
+      setTimeout(() => window.dispatchEvent(new CustomEvent('xhj-check-update')), 120)
+    }
+  }))
   // 流量曲线历史独立于「数据」页生命周期：切走再切回仍有最近 48 秒曲线，开机即开始采样
   histTimer = setInterval(() => recordTrafficHistory(S.traffic.up, S.traffic.down), 1000)
 
@@ -191,11 +213,11 @@ onMounted(async () => {
   }, 2000)
 })
 
-onBeforeUnmount(() => { offs.forEach((f) => f()); if (poll) clearInterval(poll); if (histTimer) clearInterval(histTimer) })
+onBeforeUnmount(() => { offs.forEach((f) => f()); if (poll) clearInterval(poll); if (histTimer) clearInterval(histTimer); if (disposeUi) disposeUi() })
 </script>
 
 <template>
-  <div class="app-shell">
+  <div class="app-shell" :class="{ wide: !!(S.settings as any)?.wideLayout }">
     <div class="mac-titlebar" aria-hidden="true"></div>
     <div class="phone">
       <div class="screen">
@@ -229,6 +251,7 @@ onBeforeUnmount(() => { offs.forEach((f) => f()); if (poll) clearInterval(poll);
 
     </div>
 
+    <GlobalSearch v-if="S.searchOpen" @close="S.searchOpen = false" />
     <div v-if="S.toast" class="toast" :class="{ err: S.toastErr }">{{ S.toast }}</div>
   </div>
 </template>
