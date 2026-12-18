@@ -1,6 +1,6 @@
-# xiaohuojian · 小火箭 Desktop
+# imRocket · 梦小火箭
 
-Shadowrocket 风格的 macOS 桌面代理客户端。**Electron + Vue 3 + [mihomo](https://github.com/MetaCubeX/mihomo) 内核**。
+梦小火箭（imRocket）—— Shadowrocket 风格的 macOS 桌面代理客户端。**Electron + Vue 3 + [mihomo](https://github.com/MetaCubeX/mihomo) 内核**。
 
 > 界面与交互对标 iOS 版 Shadowrocket，全部核心能力由 mihomo 内核承载，本仓库只提供桌面端 GUI 与编排层。
 

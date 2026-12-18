@@ -1,7 +1,7 @@
 {
-  "name": "xiaohuojian",
+  "name": "imrocket",
   "version": "0.1.0",
-  "description": "Shadowrocket-style desktop proxy client (mihomo core)",
+  "description": "梦小火箭 imRocket — Shadowrocket 风格桌面代理客户端（mihomo 内核）",
   "main": "./out/main/index.js",
   "scripts": {
     "dev": "electron-vite dev",
@@ -29,5 +29,6 @@
   },
   "build": {
     "extends": "./electron-builder.yml"
-  }
+  },
+  "productName": "梦小火箭"
 }

@@ -1,5 +1,5 @@
 appId: com.xiaohuojian.desktop
-productName: 小火箭
+productName: 梦小火箭
 copyright: Copyright © 2026
 electronDist: node_modules/electron/dist   # 用本地已装好的 Electron 解压目录，离线打包不依赖 GitHub 下载
 directories:
