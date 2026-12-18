@@ -14,7 +14,10 @@ const esbuild = req('esbuild')
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'xhj-spx-'))
 const statePath = path.join(tmp, 'state.txt')
 const logPath = path.join(tmp, 'calls.log')
-const stub = path.join(base, 'tests/fixtures/networksetup-stub.sh')
+// 测试替身拷到临时目录（本地盘）再执行：仓库在慢速外置卷上，每次 execFile 跨卷读脚本会把门禁拖到数分钟
+const stub = path.join(tmp, 'networksetup-stub.sh')
+fs.copyFileSync(path.join(base, 'tests/fixtures/networksetup-stub.sh'), stub)
+fs.chmodSync(stub, 0o755)
 const INITIAL = [
   'Ethernet|http|0|127.0.0.1|10808',
   'Ethernet|https|1|127.0.0.1|10808',
@@ -100,6 +103,71 @@ function ok(v, msg) { if (!v) throw new Error(msg || 'expected truthy'); }
     ok(back !== null, '快照读不到');
     ok(back.length === 2, '快照服务数不对: ' + (back && back.length));
     ok(back[0].https.port === 10808, '快照内容不对');
+  });
+
+  console.log('\n== E. 基线归一化 / 清残留 / 不覆盖其他程序 ==');
+  await test('normalizeBaselineSnapshot：本应用端口（含关闭残留）归一化为空白，其他代理保留', async () => {
+    const snap = [
+      { service: 'Wi-Fi', http: { enabled: true, server: '127.0.0.1', port: 7897 }, https: { enabled: false, server: 'localhost', port: 7897 }, socks: { enabled: true, server: '127.0.0.1', port: 10808 } },
+      { service: 'Ethernet', http: { enabled: false, server: '127.0.0.1', port: 7897 }, https: { enabled: true, server: '127.0.0.1', port: 7897 }, socks: { enabled: false, server: '', port: 0 } }
+    ];
+    const out = spx.normalizeBaselineSnapshot(snap, 7897);
+    ok(out[0].http.enabled === false && out[0].http.server === '' && out[0].http.port === 0, '本应用启用项未归一化');
+    ok(out[0].https.enabled === false && out[0].https.server === '' && out[0].https.port === 0, '本应用关闭残留未清空');
+    ok(out[0].socks.enabled === true && out[0].socks.port === 10808, '其他代理设置被误改');
+    ok(out[1].http.port === 0 && out[1].https.port === 0, 'Ethernet 本应用残留未清空');
+    ok(out[1].https.enabled === false, 'Ethernet 本应用启用项应归一化为关闭');
+    ok(snap[0].http.enabled === true, 'normalize 不应修改入参');
+  });
+  await test('关闭还原：原始为关闭+空白时，退出后系统设置里不残留 127.0.0.1:7897', async () => {
+    fs.writeFileSync(statePath, ['Ethernet|http|0||0','Ethernet|https|0||0','Ethernet|socks|0||0','Wi-Fi|http|0||0','Wi-Fi|https|0||0','Wi-Fi|socks|0||0'].join('\n') + '\n');
+    const snap = spx.normalizeBaselineSnapshot(await spx.snapshotServices(), 7897);
+    spx.saveSnapshot(snap);
+    await spx.applyProxyAll(7897);
+    await spx.restoreServices(undefined, { ourPort: 7897 });
+    for (const svc of ['Ethernet', 'Wi-Fi']) for (const k of ['http', 'https', 'socks']) {
+      const p = get(svc, k);
+      ok(p.enabled === false, svc + ' ' + k + ' 应关闭');
+      ok(p.server === '' && p.port === 0, svc + ' ' + k + ' 仍残留地址端口: ' + JSON.stringify(p));
+    }
+    ok(spx.loadSnapshot() === null, '还原成功后快照应清理');
+  });
+  await test('退出还原不覆盖用户后来启用的其他代理（v2rayN 等）', async () => {
+    fs.writeFileSync(statePath, INITIAL.join('\n') + '\n');
+    const snap = await spx.snapshotServices();
+    spx.saveSnapshot(snap);
+    await spx.applyProxyAll(7897);
+    // 模拟用户在梦火箭运行/崩溃期间把 Wi-Fi http 切到了别的代理
+    const lines = readState().map(x => x.startsWith('Wi-Fi|http|') ? 'Wi-Fi|http|1|127.0.0.1|10809' : x);
+    fs.writeFileSync(statePath, lines.join('\n') + '\n');
+    await spx.restoreServices(undefined, { ourPort: 7897 });
+    const wifiHttp = get('Wi-Fi', 'http');
+    ok(wifiHttp.enabled === true && wifiHttp.port === 10809, '其他程序当前启用的代理被覆盖: ' + JSON.stringify(wifiHttp));
+    const ethHttps = get('Ethernet', 'https');
+    ok(ethHttps.enabled === true && ethHttps.port === 10808, '原本属于用户的 Ethernet https 应精确还原: ' + JSON.stringify(ethHttps));
+  });
+  await test('快照之后新增的网络服务只清本应用残留，不碰其他设置', async () => {
+    fs.writeFileSync(statePath, INITIAL.join('\n') + '\n');
+    const snapE = await spx.snapshotServices(['Ethernet']);
+    spx.saveSnapshot(snapE);
+    await spx.applyProxyAll(7897);
+    await spx.restoreServices(undefined, { ourPort: 7897 });
+    for (const k of ['http', 'https', 'socks']) {
+      const p = get('Wi-Fi', k);
+      ok(p.enabled === false && p.server === '' && p.port === 0, '快照外服务 Wi-Fi ' + k + ' 的本应用残留未清: ' + JSON.stringify(p));
+    }
+    ok(get('Ethernet', 'https').port === 10808, '快照内服务未还原');
+  });
+  await test('显式快照还原（崩溃瞬时）不删磁盘基线快照', async () => {
+    fs.writeFileSync(statePath, INITIAL.join('\n') + '\n');
+    const snap = await spx.snapshotServices();
+    spx.saveSnapshot(snap);
+    await spx.applyProxyAll(7897);
+    const persisted = spx.loadSnapshot();
+    await spx.restoreServices(persisted, { ourPort: 7897 });
+    ok(spx.loadSnapshot() !== null, '显式快照还原时不应删除磁盘快照（否则重启后退出无法还原）');
+    await spx.restoreServices(undefined, { ourPort: 7897 });
+    ok(spx.loadSnapshot() === null, '无参还原后应清理快照');
   });
 
   console.log('\n==============================');

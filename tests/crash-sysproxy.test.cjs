@@ -42,7 +42,7 @@ test('主动停止路径不触发崩溃钩子（避免热重载误关系统代�
 test('index.ts 注册了崩溃处理且崩溃时还原系统代理', () => {
   ok(/setCoreCrashHook/.test(idx), 'index.ts 没注册 setCoreCrashHook')
   ok(/handleCoreCrash/.test(idx), 'index.ts 缺 handleCoreCrash')
-  ok(/await restoreServices\(/.test(idx), 'handleCoreCrash 没在崩溃时还原系统代理（I3 违反）')
+  ok(/await (restoreSystemProxy|restoreServices)\(/.test(idx), 'handleCoreCrash 没在崩溃时还原系统代理（I3 违反）')
   ok(/await applyProxyAll\(/.test(idx), 'handleCoreCrash 没在内核重启后恢复系统代理')
 })
 
@@ -50,10 +50,12 @@ test('崩溃恢复流程：先关后开，且重启失败时保持关闭', () =>
   const m = idx.match(/async function handleCoreCrash[\s\S]*?\n}/)
   ok(m, '找不到 handleCoreCrash 实现')
   const body = m[0]
-  const iOff = body.indexOf('restoreServices()')
+  const mOff = body.match(/restore(SystemProxy|Services)\(/)
+  const iOff = mOff ? (mOff.index ?? 0) : -1
   const iOn = body.indexOf('applyProxyAll(proxyPort())')
   ok(iOff >= 0 && iOn >= 0, 'handleCoreCrash 必须同时有关闭与恢复两处')
   ok(iOff < iOn, '必须先关闭（崩溃瞬间）再恢复（重启成功后），顺序反了会把流量打进死端口')
+  ok(body.includes('keepSnapshot: true'), '崩溃瞬时还原必须保留原始基线快照，重启后退出才能再次还原')
   ok(/coreState\.running/.test(body), '恢复前必须等内核真的 running')
   ok(/for \(let i = 0/.test(body), '缺轮询等待内核重启的逻辑')
 })

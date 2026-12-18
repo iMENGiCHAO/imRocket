@@ -329,7 +329,7 @@ async function copyLan(url: string) {
       <div class="row">
         <div class="icon blue"><Icon name="wifi" :size="18" /></div>
         <div class="row-main"><div class="row-title">系统代理</div>
-          <div class="row-sub">127.0.0.1:{{ S.settings?.mixedPort }}<template v-if="S.settings?.tun?.enable"> · TUN 模式接管全局，自动停用系统代理</template></div></div>
+          <div class="row-sub">127.0.0.1:{{ S.settings?.mixedPort }} · 自动模式随应用启动接管、退出还原<template v-if="S.settings?.tun?.enable"> · TUN 模式接管全局，自动停用系统代理</template></div></div>
         <button class="ios-switch" :class="{ on: S.settings?.sysProxyOn && !S.settings?.tun?.enable }" :style="S.settings?.tun?.enable ? 'opacity:.45' : ''" @click="onToggleSysProxy" aria-label="系统代理开关"></button>
       </div>
       <div class="row">
@@ -433,10 +433,6 @@ async function copyLan(url: string) {
         <div class="icon blue"><Icon name="bolt" :size="18" /></div>
         <div class="row-main"><div class="row-title">开机自启</div></div>
         <button class="ios-switch" :class="{ on: autoStart }" @click="toggleAutoStart" aria-label="开机自启"></button>
-      </div>
-      <div class="row no-icon">
-        <div class="row-main"><div class="row-title">关闭窗口时隐藏到托盘</div></div>
-        <button class="ios-switch" :class="{ on: S.settings?.closeToTray }" @click="patch({ closeToTray: !S.settings.closeToTray })" aria-label="关闭窗口隐藏到托盘"></button>
       </div>
       <div role="button" tabindex="0" v-kb class="row clickable" @click="openConfigDir()" aria-label="配置文件">
         <div class="icon blue"><Icon name="doc" :size="18" /></div>

@@ -7,7 +7,7 @@ import { writeWithBackup } from './atomic-file'
 import {startCore, stopCore, startCoreElevated, stopCoreElevated, apiGet, apiRequest, coreState, coreBin, configPath, validateConfigText, reloadConfig, ensureGeoData, setCoreExitHook, setCoreCrashHook, setTunLive, isElevatedRunning, setControllerPort, setMixedPort } from './core'
 import { loadSettings, saveSettings, DEFAULTS } from './store'
 import { loadSubs, saveSubContent, rebuildAll, fetchUrl, parseSubscriptionText, proxyMeta, checkSubContent, toNodeUri, applySubFilter, detectImportInput } from './subscription'
-import { applyProxyAll, restoreServices, snapshotServices, saveSnapshot, detectForeignProxy, assertProxySafe } from './sysproxy'
+import { applyProxyAll, restoreServices, snapshotServices, saveSnapshot, loadSnapshot, clearSnapshot, normalizeBaselineSnapshot, detectForeignProxy, detectForeignProxyIn, assertProxySafe } from './sysproxy'
 import { startHealthGuard, stopHealthGuard } from './health-guard'
 import { formatRuleFile, parseRuleFile } from './rules-io'
 import { getActivityStore } from './activity'
@@ -51,7 +51,9 @@ async function handleCoreCrash(): Promise<void> {
   try { wasOn = !!loadSettings().sysProxyOn } catch { /* 设置读不到就不动代理 */ }
   if (!wasOn) return
   try {
-    await restoreServices()
+    // 快照只保留原始基线；崩溃瞬间先把系统代理还原，避免流量打进死端口
+    if (!loadSnapshot()) saveSnapshot(normalizeBaselineSnapshot(await snapshotServices(), proxyPort()))
+    await restoreSystemProxy({ keepSnapshot: true })
     coreState.logs.push('[sysproxy] 内核崩溃，已还原系统代理原始设置，待重启后恢复')
   } catch (e: any) {
     coreState.logs.push('[sysproxy] 内核崩溃后关闭系统代理失败：' + String(e && e.message || e))
@@ -60,8 +62,17 @@ async function handleCoreCrash(): Promise<void> {
   // 内核在 core.ts 里 2 秒后自动重连；这里等它真的起来再把代理开回去
   for (let i = 0; i < 40; i++) {
     await new Promise((r) => setTimeout(r, 1000))
+    if (quitting) return
     if (!coreState.running) continue
     try {
+      // 等待期间用户可能切到 v2rayN 等其他代理：不抢，保持系统代理指向对方
+      const foreign = await detectForeignProxy(proxyPort())
+      if (foreign) {
+        coreState.logs.push('[sysproxy] 内核重启后发现其他代理已接管（' + foreign.server + ':' + foreign.port + '），不再恢复系统代理')
+        const cur = loadSettings(); cur.sysProxyOn = false; saveSettings(cur); clearSnapshot()
+        if (win && !win.isDestroyed()) win.webContents.send('evt:sysproxy', false)
+        return
+      }
       assertCoreReady(); await applyProxyAll(proxyPort())
       coreState.logs.push('[sysproxy] 内核已重启，系统代理已恢复')
     } catch (e: any) {
@@ -70,6 +81,13 @@ async function handleCoreCrash(): Promise<void> {
     return
   }
   coreState.logs.push('[sysproxy] 内核未在 40 秒内恢复，系统代理保持关闭')
+  try {
+    const cur = loadSettings()
+    if (cur.sysProxyOn) {
+      cur.sysProxyOn = false; saveSettings(cur); clearSnapshot()
+      if (win && !win.isDestroyed()) win.webContents.send('evt:sysproxy', false)
+    }
+  } catch { /* ignore */ }
 }
 setCoreCrashHook(() => { void handleCoreCrash() })
 let quitting = false
@@ -177,11 +195,12 @@ function createWindow(): void {
   else win.loadFile(path.join(__dirname, '../renderer/index.html'))
   win.on('closed', () => { win = null })
   win.on('close', (e) => {
-    if (!quitting && loadSettings().closeToTray) {
+    // 关闭主窗口即退出应用：内核、TUN、系统代理一并清理，不在后台偷偷常驻
+    if (!quitting) {
       e.preventDefault()
-      win?.hide()
-      // 隐藏后停掉渲染定时器，进一步省 CPU
-      win?.webContents.setBackgroundThrottling(true)
+      // 先收起窗口给出「已关闭」的即时反馈，随后由 before-quit 还原网络并退出进程
+      try { win?.hide() } catch { /* ignore */ }
+      app.quit()
     }
   })
 }
@@ -465,7 +484,7 @@ async function rebuildAndRestart(): Promise<number> {
     const wasElevated = isElevatedRunning()
     // TUN 与系统代理互斥：TUN 接管系统全部流量，旧系统代理必须先还原，避免双接管冲突报错
     if (settings.sysProxyOn) {
-      try { await restoreServices() } catch (e: any) {
+      try { await restoreSystemProxy() } catch (e: any) {
         const msg = '无法还原原有系统代理，已取消应用配置：' + String((e && e.message) || e)
         coreState.lastError = msg
         throw new Error(msg)
@@ -485,6 +504,8 @@ async function rebuildAndRestart(): Promise<number> {
   }
   setDnsLogConfig(!!loadSettings().dnsLog, loadSettings().dns?.nameserver || [])
   startStreams()
+  // 重启后按当前模式恢复自动接管（例如关闭 TUN 后自动回到系统代理，不用用户再点一次）
+  if (!loadSettings().tun?.enable) await ensureAutoSystemProxy()
   refreshTrayMenu(() => win)
   void syncTrayState()
   return count
@@ -499,6 +520,118 @@ async function rebuildAndRestart(): Promise<number> {
 function proxyPort(): number {
   const s = loadSettings()
   return s.mixedPort || 7897
+}
+
+let autoProxyInFlight: Promise<boolean> | null = null
+let autoProxyWarned = ''
+
+/** 把当前系统代理状态记为原始基线；残留的本应用条目会归一化为「关闭+空白」，不把自己的代理当成用户原设置 */
+async function captureBaselineSnapshot(prefetched?: Awaited<ReturnType<typeof snapshotServices>>): Promise<void> {
+  if (loadSnapshot()) return
+  const snap = prefetched || (await snapshotServices())
+  saveSnapshot(normalizeBaselineSnapshot(snap, proxyPort()))
+}
+
+/** 还原本应用改过的系统代理：不覆盖其他程序当前启用的代理，同时清掉本应用遗留字段 */
+async function restoreSystemProxy(opts?: { keepSnapshot?: boolean }): Promise<void> {
+  await restoreServices(undefined, { ourPort: proxyPort(), keepSnapshot: !!opts?.keepSnapshot })
+}
+
+/** 手动或自动开启系统代理：先过护栏、拍基线，再应用到全部网络服务；失败回滚不留半套代理 */
+async function enableSystemProxyNow(opts?: { skipTunCheck?: boolean }): Promise<string[]> {
+  const s = loadSettings()
+  if (s.tun?.enable) throw new Error('TUN 模式已接管系统全部流量，无需再开启系统代理；请先关闭 TUN 模式')
+  const port = proxyPort()
+  // 安全护栏：别的代理软件（v2rayN 等）已在用系统代理或 TUN 时硬拒绝接管；内核必须已就绪
+  if (!opts?.skipTunCheck) {
+    const occ = await readTunOccupancy()
+    if (occ.routes.length > 0 || occ.dnsHijacked) {
+      throw new Error('检测到其他 TUN/VPN 正在接管系统网络，已拒绝修改系统代理（避免叠加冲突）')
+    }
+  }
+  // 一次读取同时用于「外来代理护栏」和「基线快照」，避免开启系统代理前重复扫描三遍网络服务
+  const currentSnap = await snapshotServices()
+  const foreign = detectForeignProxyIn(currentSnap, port)
+  assertProxySafe({ coreRunning: coreState.running, foreign })
+  await captureBaselineSnapshot(currentSnap)
+  let done: string[] = []
+  try {
+    done = await applyProxyAll(port)
+    if (!done.length) throw new Error('未找到可用的网络服务，无法配置系统代理')
+  } catch (e) {
+    try { await restoreSystemProxy() } catch { /* 回滚失败保留快照，下次启动对账 */ }
+    throw e
+  }
+  const cur = loadSettings()
+  cur.sysProxyOn = true
+  cur.sysProxyMode = 'auto'
+  saveSettings(cur)
+  refreshTrayMenu(() => win)
+  void syncTrayState()
+  if (win && !win.isDestroyed()) win.webContents.send('evt:sysproxy', true)
+  return done
+}
+
+/** 启动对账：上次异常退出遗留的系统代理/快照先恢复，避免启动瞬间指向死端口或覆盖其他代理 */
+async function reconcileStaleProxyOnStartup(): Promise<void> {
+  const s = loadSettings()
+  const needRestore = !!s.sysProxyOn || !!loadSnapshot()
+  // 正常启动没有遗留时不做全量扫描，内核立即启动；只有上次留下开启标记/快照才需要先对账
+  if (!needRestore) return
+  try {
+    await restoreSystemProxy()
+    if (s.sysProxyOn) {
+      const cur = loadSettings(); cur.sysProxyOn = false; saveSettings(cur)
+      coreState.logs.push('[sysproxy] 启动对账：已还原上次异常退出遗留的系统代理')
+      if (win && !win.isDestroyed()) win.webContents.send('evt:sysproxy', false)
+    }
+  } catch (e: any) {
+    coreState.logs.push('[sysproxy] 启动对账还原系统代理失败：' + String((e && e.message) || e))
+  }
+  if (needRestore) refreshTrayMenu(() => win)
+}
+
+/** 自动模式：内核就绪后自动接管系统代理，让应用启动即可用；其他代理占用时不抢、不乱改 */
+async function ensureAutoSystemProxy(): Promise<boolean> {
+  if (autoProxyInFlight) return autoProxyInFlight
+  autoProxyInFlight = doEnsureAutoSystemProxy().finally(() => { autoProxyInFlight = null })
+  return autoProxyInFlight
+}
+
+async function doEnsureAutoSystemProxy(): Promise<boolean> {
+  const s = loadSettings()
+  const port = proxyPort()
+  if (s.tun?.enable) return false
+  if ((s.sysProxyMode || 'auto') !== 'auto') return false
+  if (!coreState.running) return false
+  if (s.sysProxyOn) {
+    // 兼容旧状态：已标记开启但缺快照时补拍一份归一化基线，退出时仍能精确还原
+    if (!loadSnapshot()) {
+      try { saveSnapshot(normalizeBaselineSnapshot(await snapshotServices(), port)) } catch { /* ignore */ }
+    }
+    return true
+  }
+  try {
+    // 等自己的 TUN 关闭/遗留路由收尾（最多约 1.2s）；若是其他 VPN/TUN 接管则拒绝接管
+    for (let i = 0; i < 8; i++) {
+      const occ = await readTunOccupancy()
+      if (!occ.routes.length && !occ.dnsHijacked) break
+      if (i === 7) throw new Error('检测到其他 TUN/VPN 正在接管系统网络，未自动修改系统代理（避免叠加冲突）')
+      await new Promise((r) => setTimeout(r, 150))
+    }
+    await enableSystemProxyNow({ skipTunCheck: true })
+    autoProxyWarned = ''
+    coreState.logs.push('[sysproxy] 已自动配置系统代理 127.0.0.1:' + port)
+    return true
+  } catch (e: any) {
+    const msg = String((e && e.message) || e)
+    coreState.logs.push('[sysproxy] 自动配置系统代理未执行：' + msg)
+    if (autoProxyWarned !== msg) {
+      autoProxyWarned = msg
+      try { notify('未自动配置系统代理', msg, !!loadSettings().notify) } catch { /* ignore */ }
+    }
+    return false
+  }
 }
 
 /** 把「配置里的 MITM 主机名 + 启用模块的 hostname（%APPEND%/覆盖）」合并后喂给 MITM 白名单 */
@@ -621,6 +754,8 @@ async function startKernel(): Promise<void> {
   startStreams()
   // 网络自愈看门狗：内核崩了自动拉起、节点挂了自动切最快活节点、全挂了还原代理保命
   startAppHealthGuard()
+  // 启动即可用：自动模式下内核就绪即接管系统代理（有其他代理占用时不抢）
+  await ensureAutoSystemProxy()
   refreshTrayMenu(() => win)
   void syncTrayState()
   if (win && !win.isDestroyed()) win.webContents.send('evt:core-running', true)
@@ -633,12 +768,14 @@ async function stopKernel(): Promise<void> {
   stopHealthGuard()
   // 断开时系统代理必须先还原，否则代理仍指向死端口导致整机断网
   try {
-    if (loadSettings().sysProxyOn) {
-      await restoreServices()
-      const s = loadSettings(); s.sysProxyOn = false; saveSettings(s)
+    const cur = loadSettings()
+    if (cur.sysProxyOn || loadSnapshot()) {
+      await restoreSystemProxy()
+      const s = loadSettings()
+      if (s.sysProxyOn) { s.sysProxyOn = false; saveSettings(s) }
       if (win && !win.isDestroyed()) win.webContents.send('evt:sysproxy', false)
     }
-  } catch { /* 还原失败也要把内核停掉 */ }
+  } catch { /* 还原失败也要把内核停掉，快照保留供下次重试 */ }
   // TUN 模式主程序以 root 运行内核：必须先走 stopCoreElevated（写 core.stop 免授权收尾），再 stopCore
   try { await stopCoreElevated({ allowPrompt: false, waitMs: 2500 }) } catch { /* ignore */ }
   await stopCore()
@@ -651,9 +788,9 @@ async function stopKernel(): Promise<void> {
 }
 
 async function setCoreRunning(on: boolean): Promise<boolean> {
-  const s = loadSettings()
   try {
     if (on) {
+      const s = loadSettings()
       if (!coreState.running) {
         await startCoreBySettings()
         setDnsLogConfig(!!s.dnsLog, s.dns?.nameserver || [])
@@ -662,25 +799,19 @@ async function setCoreRunning(on: boolean): Promise<boolean> {
       // TUN 模式已接管系统全部流量，不能再同时启用系统代理（会互相抢路由/报错）
       if (s.tun?.enable) {
         if (s.sysProxyOn) {
-          await restoreServices()
-          s.sysProxyOn = false
-          saveSettings(s)
+          await restoreSystemProxy()
+          const cur = loadSettings(); cur.sysProxyOn = false; saveSettings(cur)
           if (win && !win.isDestroyed()) win.webContents.send('evt:sysproxy', false)
         }
-      } else if (!s.sysProxyOn) {
-        // 安全护栏：内核没就绪、或用户已有别的代理在用系统代理时，都不接管
-        const foreign = await detectForeignProxy(proxyPort())
-        assertProxySafe({ coreRunning: coreState.running, foreign })
-        saveSnapshot(await snapshotServices())
-        await applyProxyAll(proxyPort())
-        s.sysProxyOn = true
-        saveSettings(s)
+      } else {
+        // 自动模式：安全护栏通过后接管系统代理；用户选了「不改变/清除」则保持不动
+        await ensureAutoSystemProxy()
       }
     } else {
-      if (s.sysProxyOn) {
-        await restoreServices()
-        s.sysProxyOn = false
-        saveSettings(s)
+      if (loadSettings().sysProxyOn || loadSnapshot()) {
+        await restoreSystemProxy()
+        const s = loadSettings(); s.sysProxyOn = false; saveSettings(s)
+        if (win && !win.isDestroyed()) win.webContents.send('evt:sysproxy', false)
       }
       try { stopMitm() } catch { /* ignore */ }
       await stopCoreElevated({ allowPrompt: false, waitMs: 2500 })
@@ -1457,29 +1588,24 @@ function registerIpc(): void {
   })
 
   ipcMain.handle('sysproxy:set', async (_e, on: boolean) => {
-    const s = loadSettings()
     const port = proxyPort()
+    let done: string[] = []
     if (on) {
-      // TUN 与系统代理互斥：TUN 已接管系统全部流量时不再叠加系统代理（会互相覆盖/报错）
-      if (s.tun?.enable) {
-        throw new Error('TUN 模式已接管系统全部流量，无需再开启系统代理；请先关闭 TUN 模式')
-      }
-      // 安全护栏：别的代理软件（v2rayN 等）已在用系统代理时硬拒绝接管，不再「记日志后照样抢」——
-      // 抢过来会让用户浏览器断网。同时要求内核已就绪，避免代理指向没人监听的端口。
-      const foreign = await detectForeignProxy(port)
-      assertProxySafe({ coreRunning: coreState.running, foreign })
-      // 先快照原设置，关闭时精确还原（不再把用户的 v2rayN 设置清成 off）
-      saveSnapshot(await snapshotServices())
-      await applyProxyAll(port)
+      // 统一入口：TUN 互斥、内核就绪、外代理护栏、归一化基线快照、失败回滚都在里面
+      done = await enableSystemProxyNow()
     } else {
-      await restoreServices()
+      await restoreSystemProxy()
+      const cur = loadSettings()
+      cur.sysProxyOn = false
+      cur.sysProxyMode = 'keep'
+      saveSettings(cur)
+      refreshTrayMenu(() => win)
+      void syncTrayState()
+      if (win && !win.isDestroyed()) win.webContents.send('evt:sysproxy', false)
     }
-    s.sysProxyOn = on
-    s.sysProxyMode = on ? 'auto' : 'keep'
-    saveSettings(s)
-    refreshTrayMenu(() => win)
-    try { notify('系统代理' + (on ? '已开启' : '已关闭'), on ? '流量将走 127.0.0.1:' + proxyPort() : '已还原原有设置', !!s.notify) } catch { /* 通知失败不影响切换 */ }
-    return { ok: true, service: 'all-enabled-services' }
+    const s = loadSettings()
+    try { notify('系统代理' + (on ? '已开启' : '已关闭'), on ? '流量将走 127.0.0.1:' + port : '已还原原有设置', !!s.notify) } catch { /* 通知失败不影响切换 */ }
+    return { ok: true, service: on ? (done.join('、') || '全部网络服务') : 'all-enabled-services' }
   })
   ipcMain.handle('sysproxy:get', () => loadSettings().sysProxyOn)
   // 检测代理（手册 §检测代理）
@@ -1605,7 +1731,7 @@ function registerIpc(): void {
     // TUN 与系统代理互斥：开启 TUN 时先还原系统代理，避免两套接管叠加报错
     if (enable && s.sysProxyOn) {
       try {
-        await restoreServices()
+        await restoreSystemProxy()
       } catch (e: any) {
         coreState.lastError = String((e && e.message) || e)
         throw new Error('无法还原原有系统代理，已取消开启 TUN：' + String((e && e.message) || e))
@@ -1621,6 +1747,8 @@ function registerIpc(): void {
         s.tun = next
         saveSettings(s)
         writeConfig()
+        // 热关闭 TUN 后按自动模式切回系统代理，保持上网不断档
+        if (!enable) await ensureAutoSystemProxy()
         refreshTrayMenu(() => win)
         if (win && !win.isDestroyed()) win.webContents.send('evt:tun', s.tun)
         return s.tun
@@ -1640,6 +1768,7 @@ function registerIpc(): void {
         await stopCore()
         if (prev.enable) await startCoreElevated({ skipGuard: true })
         else { await startCore(); startStreams() }
+        if (!loadSettings().tun?.enable) await ensureAutoSystemProxy()
       } catch { /* ignore */ }
       refreshTrayMenu(() => win)
       if (win && !win.isDestroyed()) win.webContents.send('evt:tun', s.tun)
@@ -2488,10 +2617,25 @@ app.whenReady().then(async () => {
   ensureConfig()
   registerIpc()
   createWindow()
+  // 启动对账：上次异常退出遗留的系统代理先还原（不覆盖其他代理），再按当前设置启动内核
+  try { await reconcileStaleProxyOnStartup() } catch { /* 对账失败不阻塞启动 */ }
   try {
     await startKernel()
-  } catch (e) {
+  } catch (e: any) {
     console.error('[main] core start failed:', e)
+    // TUN 启动失败（常见：用户取消管理员授权）时回退普通内核 + 自动系统代理，保证启动即可用
+    try {
+      const s = loadSettings()
+      if (s.tun?.enable) {
+        s.tun = { ...s.tun, enable: false }
+        saveSettings(s)
+        writeConfig()
+        coreState.lastError = String((e && e.message) || e)
+        await startKernel()
+      }
+    } catch (e2) {
+      console.error('[main] fallback core start failed:', e2)
+    }
   }
   // 恢复脚本（含模块 [Script]）
   try { setScripts(buildEffectiveScripts(loadSettings())); syncCronScheduler(); emitEventScripts('core-ready', { port: 7897 }) } catch { /* ignore */ }
@@ -2523,27 +2667,16 @@ app.whenReady().then(async () => {
     const s = loadSettings()
     try {
       if (action === 'auto') {
-        if (s.tun?.enable) throw new Error('TUN 模式已接管系统全部流量，请先关闭 TUN 模式')
-        if (!s.sysProxyOn) {
-          // 护栏：内核没就绪或用户已有别的代理在用，都不接管
-          const foreign = await detectForeignProxy(proxyPort())
-          assertProxySafe({ coreRunning: coreState.running, foreign })
-          saveSnapshot(await snapshotServices())
-          await applyProxyAll(proxyPort())
-          s.sysProxyOn = true
-        }
-        s.sysProxyMode = 'auto'
-        saveSettings(s)
+        await enableSystemProxyNow()
         try { notify('系统代理已开启', '流量将走 127.0.0.1:' + proxyPort(), !!s.notify) } catch { /* ignore */ }
       } else {
-        if (s.sysProxyOn) {
-          await restoreServices()
-        }
-        s.sysProxyOn = false
-        s.sysProxyMode = action
-        saveSettings(s)
+        if (s.sysProxyOn || loadSnapshot()) await restoreSystemProxy()
+        const cur = loadSettings()
+        cur.sysProxyOn = false
+        cur.sysProxyMode = action
+        saveSettings(cur)
         try {
-          notify(action === 'clear' ? '系统代理已清除' : '不改变系统代理', action === 'clear' ? '已还原原有代理设置' : '后续不再自动修改系统代理', !!s.notify)
+          notify(action === 'clear' ? '系统代理已清除' : '不改变系统代理', action === 'clear' ? '已还原原有代理设置' : '以后启动不再自动修改系统代理', !!s.notify)
         } catch { /* ignore */ }
       }
     } catch (e: any) {
@@ -2551,7 +2684,7 @@ app.whenReady().then(async () => {
     }
     await syncTrayState()
     refreshTrayMenu(() => win)
-    if (win) win.webContents.send('evt:sysproxy', s.sysProxyOn)
+    if (win) win.webContents.send('evt:sysproxy', loadSettings().sysProxyOn)
   }, async (nodeName: string) => {
 
     // 托盘直接切换节点（写回内核 PROXY 组）
@@ -2581,10 +2714,10 @@ app.whenReady().then(async () => {
       await withTunLock(async () => {
       if (want) await assertTunSafe()
       // TUN 与系统代理互斥：开启 TUN 前先还原系统代理
-      if (want && s.sysProxyOn) { await restoreServices(); s.sysProxyOn = false; saveSettings(s); if (win) win.webContents.send('evt:sysproxy', false) }
+      if (want && s.sysProxyOn) { await restoreSystemProxy(); s.sysProxyOn = false; saveSettings(s); if (win) win.webContents.send('evt:sysproxy', false) }
       if (coreState.running && isElevatedRunning()) {
         const live = await setTunLive(want, s.tun?.stack)
-        if (live) { s.tun = { ...s.tun, enable: want }; saveSettings(s); writeConfig(); refreshTrayMenu(() => win); if (win) win.webContents.send('evt:tun', s.tun); void syncTrayState(); return }
+        if (live) { s.tun = { ...s.tun, enable: want }; saveSettings(s); writeConfig(); if (!want) await ensureAutoSystemProxy(); refreshTrayMenu(() => win); if (win) win.webContents.send('evt:tun', s.tun); void syncTrayState(); return }
       }
       s.tun = { ...s.tun, enable: want }; saveSettings(s); await rebuildAndRestart(); if (win) win.webContents.send('evt:tun', s.tun)
       })
@@ -2595,7 +2728,7 @@ app.whenReady().then(async () => {
       coreState.lastError = msg
       s.tun = { ...s.tun, enable: !want }; saveSettings(s); writeConfig(); refreshTrayMenu(() => win)
       if (win) win.webContents.send('evt:tun', s.tun)
-      try { if (!coreState.running) await startCoreBySettings(); startStreams() } catch { /* ignore */ }
+      try { if (!coreState.running) await startCoreBySettings(); startStreams(); if (!loadSettings().tun?.enable) await ensureAutoSystemProxy() } catch { /* ignore */ }
     }
   }, () => {
     // 状态栏「一键添加节点」：拉起主窗口并直达订阅页导入框
@@ -2645,28 +2778,29 @@ app.whenReady().then(async () => {
 })
 
 app.on('window-all-closed', () => {
-  // macOS 常驻托盘：关窗口不退出
-  if (process.platform !== 'darwin') app.quit()
+  // 关闭主窗口即退出应用（包括 macOS）；内核/系统代理/TUN 由 before-quit 统一清理
+  app.quit()
 })
 
 app.on('before-quit', async (e) => {
-  if (quitting) return
+  // 清理期间再次收到退出请求也要拦住，避免第二次退出跳过清理
+  if (quitting) { e.preventDefault(); return }
   quitting = true
   e.preventDefault()
   try {
-    const s = loadSettings()
     stopHealthGuard()
-    if (s.sysProxyOn) {
-      await restoreServices()
-      s.sysProxyOn = false
-      saveSettings(s)
+    if (loadSettings().sysProxyOn || loadSnapshot()) {
+      await restoreSystemProxy()
+      const cur = loadSettings()
+      if (cur.sysProxyOn) { cur.sysProxyOn = false; saveSettings(cur) }
+      if (win && !win.isDestroyed()) win.webContents.send('evt:sysproxy', false)
     }
-  } catch { /* best effort */ }
+  } catch { /* 尽力还原；快照留盘，下次启动对账继续还原 */ }
   stopStreams()
   try { stopMitm() } catch { /* ignore */ }
   // 退出流程绝不弹管理员授权框：优先写 core.stop 让 root 包装器免授权收尾；
-  // 即使包装器未及时退出，主进程一退出包装器也会因 APP PID 消失而自动 TERM/KILL 内核并撤销 TUN。
-  try { await stopCoreElevated({ allowPrompt: false, waitMs: 2500 }) } catch { /* ignore */ }
+  // 即使包装器未及时退出，主进程退出后包装器也会凭 APP PID 消失自动 TERM/KILL 内核并撤销 TUN。
+  try { await stopCoreElevated({ allowPrompt: false, waitMs: 3000 }) } catch { /* ignore */ }
   try { await stopCore() } catch { /* ignore */ }
   const next = relaunchTarget
   relaunchTarget = ''

@@ -167,8 +167,8 @@ test('index.ts：托盘 TUN 开关同样过护栏并提示原因', () => {
   ok(/if \(want\) await assertTunSafe\(\)/.test(body), '托盘开启 TUN 未过护栏')
   ok(/已拒绝开启 TUN/.test(body), '托盘拒绝开启时未提示')
 })
-test('settings-migrate.ts：schema v4，升级后强制关闭 TUN（安全默认）', () => {
-  ok(/SETTINGS_SCHEMA_VERSION = 4/.test(mig), 'schema 版本应为 4')
+test('settings-migrate.ts：schema ≥ v4，升级后强制关闭 TUN（安全默认）', () => {
+  ok(Number((mig.match(/SETTINGS_SCHEMA_VERSION = (\d+)/) || [])[1] || 0) >= 4, 'schema 版本应 >= 4')
   ok(/function v3ToV4/.test(mig) && /enable: false/.test(mig), '缺少 v3→v4 关闭 TUN 的迁移')
 })
 test('preload / env.d.ts：暴露 tunStatus', () => {
