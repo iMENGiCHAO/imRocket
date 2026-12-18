@@ -766,7 +766,7 @@ test('成品回归：Toast 可见性 / 切页滚动与流量历史 / 删除二�
 test('全栈联动：内核端口自检 / 托盘选节点同步 / 统一导入 / 分组测速', () => {
   const core = fs.readFileSync(path.join(base, 'src/main/core.ts'), 'utf-8')
   ok(core.includes('preflightCorePorts') && core.includes('findStaleCoreProcesses') && core.includes('portListening'), '内核启动前缺少端口/遗留进程自检')
-  ok(/waitReady\(30000,\s*\(\)\s*=>\s*child === proc && proc\.exitCode === null\)/.test(core), 'waitReady 未绑定子进程存活校验（会误认旧内核就绪）')
+  ok(/waitReady\(30000,\s*\(\)\s*=>\s*child === proc && proc\.exitCode === null[^)]*\)/.test(core), 'waitReady 未绑定子进程存活校验（会误认旧内核就绪）')
   ok(/if \(started\) \{[\s\S]{0,500}restartTimer/.test(core), '启动阶段失败仍会自动重连（应仅成功就绪后崩溃才重连）')
   const idx = fs.readFileSync(path.join(base, 'src/main/index.ts'), 'utf-8')
   ok(idx.includes('detectImportInput') && idx.includes('failures: SubUpdateFailure[]'), '订阅导入未使用统一识别或全量更新未返回失败原因')

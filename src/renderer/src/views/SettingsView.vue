@@ -337,9 +337,10 @@ async function copyLan(url: string) {
         <div class="row-main"><div class="row-title">TUN 模式</div>
           <div class="row-sub">接管所有流量，需管理员授权</div>
           <div class="row-sub" :style="tunStatus?.foreignTun ? 'color:var(--red)' : ''" aria-label="网络接管状态">{{ tunStatus ? tunStatus.summary : '正在检测网络接管状态…' }}</div>
+          <div class="row-sub" v-if="S.tunBusy" aria-label="TUN 切换中">正在切换 TUN，请在系统弹出的管理员授权窗口中输入密码…</div>
           <div class="row-sub" v-if="tunStatus" aria-label="当前出口 IP">{{ tunStatus.exitIp ? '出口 IP：' + tunStatus.exitIp : '出口 IP：暂不可用' }}</div>
         </div>
-        <button class="ios-switch" :class="{ on: S.settings?.tun?.enable }" @click="onToggleTun" aria-label="TUN 模式开关"></button>
+        <button class="ios-switch" :class="{ on: S.settings?.tun?.enable, busy: S.tunBusy }" :disabled="S.tunBusy" :aria-busy="S.tunBusy ? 'true' : 'false'" @click="onToggleTun" aria-label="TUN 模式开关"></button>
       </div>
       <div class="row no-icon">
         <div class="row-main"><div class="row-title">允许局域网连接</div></div>

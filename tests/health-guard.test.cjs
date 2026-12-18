@@ -66,6 +66,12 @@ function mkDeps(over) {
     ok(d.calls.includes('restoreProxy'), '内核起不来却没还原代理: ' + JSON.stringify(d.calls));
   });
 
+  await test('切换/等待授权期间（isBusy）→ 看门狗跳过，不重复拉起内核/弹窗', async () => {
+    const d = mkDeps({ isBusy: () => true, isCoreRunning: () => false, restartCore: async () => { d.calls.push('restartCore'); } });
+    await guardTick(d);
+    ok(!d.calls.includes('restartCore'), 'busy 时仍触发了 restartCore: ' + JSON.stringify(d.calls));
+  });
+
   console.log('\n== C. 节点挂了 → 自动切 AUTO（连续失败达阈值才切，防抖动）==');
   await test('第一次探测失败不切（等阈值）', async () => {
     const d = mkDeps({ probeNode: async () => null });

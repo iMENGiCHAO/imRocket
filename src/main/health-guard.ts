@@ -17,6 +17,8 @@
 export interface GuardDeps {
   /** 内核当前是否在跑 */
   isCoreRunning: () => boolean
+  /** 是否正在切换/启动（如等待 TUN 管理员授权）：期间跳过看门狗，避免重复拉起与重复弹窗 */
+  isBusy?: () => boolean
   /** 重启内核（内部已含提权与日志） */
   restartCore: () => Promise<void>
   /** 当前生效的代理组与选中的节点（读 mihomo API）；auto=true 表示当前组本身是 url-test/fallback 自动组 */
@@ -79,6 +81,10 @@ export async function guardTick(deps: GuardDeps): Promise<void> {
   const fallbackGroup = deps.fallbackGroup || 'AUTO'
   const threshold = deps.failureThreshold ?? 2
   const log = deps.log || (() => {})
+  if (deps.isBusy && deps.isBusy()) {
+    stats.lastAction = 'busy-skip'
+    return
+  }
   stats.ticks++
   stats.lastCheckAt = Date.now()
 

@@ -77,6 +77,18 @@ let relaunchTarget = ''
 let autoUpdateTimer: any = null
 let autoUpdateKick: any = null
 let autoUpdateBusy = false
+// 核心生命周期占用计数：等待管理员授权/重启内核期间，看门狗与其他自动拉起不得介入，避免重复弹窗
+let coreBusy = 0
+let tunToggleBusy = false
+async function withCoreBusy<T>(fn: () => Promise<T>): Promise<T> {
+  coreBusy++
+  try { return await fn() } finally { coreBusy = Math.max(0, coreBusy - 1) }
+}
+async function withTunLock<T>(fn: () => Promise<T>): Promise<T> {
+  if (tunToggleBusy) throw new Error('TUN 模式正在切换中，请稍候')
+  tunToggleBusy = true
+  try { return await fn() } finally { tunToggleBusy = false }
+}
 
 // ---- 脚本扩展运行时：cron 定时调度 + event 事件触发 ----
 const cronTimers = new Map<string, NodeJS.Timeout>()
@@ -445,6 +457,7 @@ async function syncProxiesAfterSwitch(broadcast: boolean, reason = '', group = '
 }
 
 async function rebuildAndRestart(): Promise<number> {
+  return withCoreBusy(async () => {
   const count = writeConfig()
   applyEffectiveMitmHostnames()
   const settings = loadSettings()
@@ -475,6 +488,7 @@ async function rebuildAndRestart(): Promise<number> {
   refreshTrayMenu(() => win)
   void syncTrayState()
   return count
+  })
 }
 
 /**
@@ -561,6 +575,7 @@ function assertCoreReady(): void {
 }
 /** 按设置启动内核：开启 TUN 前先过安全护栏；系统网络已被其他代理接管时拒绝 TUN 并回退普通模式，绝不叠加 TUN */
 async function startCoreBySettings(): Promise<void> {
+  return withCoreBusy(async () => {
   const s = loadSettings()
   if (s.tun?.enable) {
     // 老版本可能留下 tun.enable 与 sysProxyOn 同时为 true：启动 TUN 前先还原系统代理
@@ -596,9 +611,11 @@ async function startCoreBySettings(): Promise<void> {
   } else {
     await startCore()
   }
+  })
 }
 
 async function startKernel(): Promise<void> {
+  return withCoreBusy(async () => {
   await startCoreBySettings()
   setDnsLogConfig(!!loadSettings().dnsLog, loadSettings().dns?.nameserver || [])
   startStreams()
@@ -607,9 +624,11 @@ async function startKernel(): Promise<void> {
   refreshTrayMenu(() => win)
   void syncTrayState()
   if (win && !win.isDestroyed()) win.webContents.send('evt:core-running', true)
+  })
 }
 
 async function stopKernel(): Promise<void> {
+  return withCoreBusy(async () => {
   // 用户主动断开时必须停掉看门狗，否则 30 秒后它会把内核重新拉起来
   stopHealthGuard()
   // 断开时系统代理必须先还原，否则代理仍指向死端口导致整机断网
@@ -628,6 +647,7 @@ async function stopKernel(): Promise<void> {
   refreshTrayMenu(() => win)
   void syncTrayState()
   if (win && !win.isDestroyed()) win.webContents.send('evt:core-running', false)
+  })
 }
 
 async function setCoreRunning(on: boolean): Promise<boolean> {
@@ -894,6 +914,7 @@ async function applyRouteMode(mode: string): Promise<{ ok: boolean; message: str
 function startAppHealthGuard(): void {
   startHealthGuard({
     isCoreRunning: () => coreState.running,
+    isBusy: () => coreBusy > 0 || tunToggleBusy,
     restartCore: async () => {
       try {
         await startCoreBySettings()
@@ -1566,6 +1587,7 @@ function registerIpc(): void {
   })
 
   ipcMain.handle('tun:set', async (_e, enable: boolean, stack?: string) => {
+    return withTunLock(async () => {
     const s = loadSettings()
     const prev = { ...s.tun }
     const rollbackTun = (): void => { s.tun = prev }
@@ -1614,7 +1636,7 @@ function registerIpc(): void {
       saveSettings(s)
       writeConfig()
       try {
-        await stopCoreElevated({ allowPrompt: false, waitMs: 1200 })
+        await stopCoreElevated({ allowPrompt: false, waitMs: 2000 })
         await stopCore()
         if (prev.enable) await startCoreElevated({ skipGuard: true })
         else { await startCore(); startStreams() }
@@ -1624,6 +1646,7 @@ function registerIpc(): void {
       throw new Error('TUN 启动失败：' + (e.message || e))
     }
     return s.tun
+    })
   })
 
   // 网络接管状态：谁在接管系统网络 + 当前出口 IP（只读探测，不改任何系统设置）
@@ -2551,9 +2574,11 @@ app.whenReady().then(async () => {
     }
   }, async () => {
     // 菜单栏「TUN 模式」
+    if (tunToggleBusy) return
     const s = loadSettings()
     const want = !s.tun?.enable
     try {
+      await withTunLock(async () => {
       if (want) await assertTunSafe()
       // TUN 与系统代理互斥：开启 TUN 前先还原系统代理
       if (want && s.sysProxyOn) { await restoreServices(); s.sysProxyOn = false; saveSettings(s); if (win) win.webContents.send('evt:sysproxy', false) }
@@ -2562,8 +2587,10 @@ app.whenReady().then(async () => {
         if (live) { s.tun = { ...s.tun, enable: want }; saveSettings(s); writeConfig(); refreshTrayMenu(() => win); if (win) win.webContents.send('evt:tun', s.tun); void syncTrayState(); return }
       }
       s.tun = { ...s.tun, enable: want }; saveSettings(s); await rebuildAndRestart(); if (win) win.webContents.send('evt:tun', s.tun)
+      })
     } catch (e: any) {
       const msg = String((e && e.message) || e)
+      if (msg.includes('正在切换')) return
       if (want) { try { notify('已拒绝开启 TUN', msg, true) } catch { /* ignore */ } }
       coreState.lastError = msg
       s.tun = { ...s.tun, enable: !want }; saveSettings(s); writeConfig(); refreshTrayMenu(() => win)

@@ -15,6 +15,7 @@ export interface AppState {
   toast: string
   toastErr: boolean
   testingAll: boolean
+  tunBusy: boolean
   testing: boolean
   testingGroup: string
   groupDelays: Record<string, Record<string, number | 'timeout'>>
@@ -56,6 +57,7 @@ export const S = reactive<AppState>({
   toast: '',
   toastErr: false,
   testingAll: false,
+  tunBusy: false,
   testing: false,
   testingGroup: '',
   groupDelays: {},
@@ -319,7 +321,9 @@ export async function toggleSysProxy(): Promise<void> {
 }
 
 export async function toggleTun(): Promise<void> {
+  if (S.tunBusy) return
   const next = !S.settings.tun?.enable
+  S.tunBusy = true
   try {
     // 开启 TUN 需要 root，会弹系统授权窗口；先告诉用户为什么，避免被突然弹窗吓到
     if (next) toast((S.settings?.sysProxyOn ? '开启 TUN 将自动关闭系统代理；' : '') + '首次启用 TUN 需要 Mac 管理员密码，即将弹出系统授权窗口')
@@ -331,6 +335,8 @@ export async function toggleTun(): Promise<void> {
   } catch (e: any) {
     toast('TUN 切换失败：' + (e.message || e), true)
     try { await Promise.all([loadSettings(), loadCore()]) } catch { /* 忽略刷新失败 */ }
+  } finally {
+    S.tunBusy = false
   }
 }
 

@@ -6,7 +6,7 @@
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
-const { spawn } = require('node:child_process')
+const { spawn, spawnSync } = require('node:child_process')
 const { createRequire } = require('node:module')
 const base = path.resolve(__dirname, '..')
 const req = createRequire(path.join(base, 'package.json'))
@@ -95,6 +95,37 @@ async function main() {
     }
   })
 
+  test('launchd 作业退出时自撤标签，不会被 launchd 重新拉起抢占端口', async () => {
+    if (process.platform !== 'darwin') return
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'xhj-wrap-job-'))
+    const home = path.join(tmp, 'home')
+    fs.mkdirSync(home, { recursive: true })
+    const fakeBin = path.join(tmp, 'fake-mihomo.sh')
+    const fakePidFile = path.join(tmp, 'fake.pid')
+    fs.writeFileSync(fakeBin, '#!/bin/sh\necho $$ > ' + JSON.stringify(fakePidFile) + '\ntrap "exit 0" TERM\nwhile true; do sleep 0.1; done\n', { mode: 0o755 })
+    const stopFile = path.join(home, 'core.stop')
+    const pidFile = path.join(home, 'core-elevated.pid')
+    const label = 'com.xiaohuojian.wraptest.' + process.pid + '.' + Date.now()
+    const sub = spawnSync('/bin/launchctl', ['submit', '-l', label, '--', '/bin/sh', '-c', wrapper, 'xhj', fakeBin, home, path.join(home, 'config.yaml'), String(process.pid), stopFile, label], { encoding: 'utf-8' })
+    try {
+      ok(sub.status === 0, 'launchctl submit 失败: ' + (sub.stderr || ''))
+      ok(await waitFor(() => readPid(pidFile) > 0 || readPid(fakePidFile) > 0, 3000), '提权包装器未写出内核 PID')
+      const fakePid = readPid(pidFile) || readPid(fakePidFile)
+      ok(alive(fakePid), '包装器内核未启动')
+      fs.writeFileSync(stopFile, String(Date.now()))
+      ok(await waitFor(() => !alive(fakePid), 3000), '写 core.stop 后内核未退出')
+      ok(await waitFor(() => !fs.existsSync(stopFile) && !fs.existsSync(pidFile), 2000), '包装器退出后未清理信号/PID 文件（可能卡在僵尸等待）')
+      const jobGone = await waitFor(() => spawnSync('/bin/launchctl', ['print', 'gui/' + process.getuid() + '/' + label], { encoding: 'utf-8' }).status !== 0, 2000)
+      ok(jobGone, '包装器退出后 launchd 作业仍存在（会被反复拉起占端口）')
+      await sleep(1200)
+      ok(!fs.existsSync(pidFile) && (readPid(fakePidFile) === 0 || !alive(readPid(fakePidFile))), 'launchd 作业退出后被重新拉起（端口/实例残留根因）')
+    } finally {
+      spawnSync('/bin/launchctl', ['remove', label], { stdio: 'ignore' })
+      const p = readPid(pidFile) || readPid(fakePidFile); if (p) try { process.kill(p, 'SIGKILL') } catch { /* ignore */ }
+      fs.rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
   test('单次管理员授权命令合并「清理旧 root 内核 + 移除旧 job + 提交包装器」', () => {
     const cmd = core.buildElevatedLaunchCommand({ bin: '/A/mihomo', home: '/h', config: '/h/config.yaml', appPid: 123, stopFile: '/h/core.stop', killPids: [456, 789] })
     ok((cmd.match(/launchctl submit/g) || []).length === 1, '只应提交一次 launchctl job')
@@ -125,7 +156,7 @@ async function main() {
     ok(stopW >= 0 && wait >= 0 && launchctl >= 0, '缺少停止关键步骤')
     ok(stopW < wait && wait < launchctl, '必须先写 stop 文件等待退出，再 launchctl remove')
     ok(body.includes('allowPrompt !== false'), '需支持 allowPrompt:false')
-    ok(body.includes('if (!isElevatedRunning() && !elevatedStarted) return'), '普通内核模式应直接返回，交给 stopCore 清理')
+    ok(body.includes('if (!isElevatedRunning() && !elevatedStarted && !elevatedJobSubmitted) return'), '普通内核模式应直接返回，交给 stopCore 清理；已提交的提权作业必须能收尾')
     const early = body.slice(body.indexOf('if (!isElevatedRunning() && !elevatedStarted) return'), body.indexOf('const pid'))
     ok(!early.includes('child = null'), '普通内核模式不得清空 child 句柄导致 stopCore 漏杀')
   })
