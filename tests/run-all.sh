@@ -1,7 +1,7 @@
 #!/bin/bash
 # 统一门禁执行器：真实退出码，不经管道（管道会掩盖失败）
 cd "$(dirname "$0")/.."
-NODE=/Users/zhouchao/.nvm/versions/node/v24.22.3/bin/node
+NODE="${NODE:-$(command -v node)}"
 export NODE_PATH="$PWD/node_modules"
 SUITES="subscription settings-migrate userdata updater installer core-updater source-invariants syntax-gate share-uri share-protocols rules-io activity scheme-notify mitm mitm-e2e rewrite hosts script module ruletypes theme qr-scan sub-filter parity-batch detect-lan profiles icon-gate rule-test crash-sysproxy tun-auth tun-guard proxy-guard node-refs routing-rules sysproxy-state health-guard atomic-file net-scenes urlscheme-full group-params rule-ops tray-icon site-rules exit-residue lifecycle"
 fail=0
@@ -9,7 +9,7 @@ total_assert=0
 for s in $SUITES; do
   f="tests/$s.test.cjs"
   if [ ! -f "$f" ]; then echo "SKIP  $s (不存在)"; continue; fi
-  out=$($NODE "$f" 2>&1)
+  out=$("$NODE" "$f" 2>&1)
   code=$?
   line=$(printf '%s' "$out" | grep -E '^PASS=[0-9]+' | tail -1)
   n=$(printf '%s' "$line" | sed -n 's/^PASS=\([0-9]*\).*/\1/p')
