@@ -132,6 +132,8 @@ test('详情形态适配边栏：宽屏居中卡片 / 收起边栏底部面板�
   assert(sheet.includes('let compact = !wideMode'), '未按边栏状态切换形态')
   assert(sheet.includes('alignment: compact ? .bottom : .center'), '未按形态切换对齐方式')
   assert(sheet.includes('geo.size.width') && sheet.includes('geo.size.height'), '卡片尺寸未随窗口自适应')
+  assert(sheet.includes('let compactBottomInset: CGFloat = compact ? 84 : 0') && sheet.includes('.padding(.bottom, compactBottomInset)'), '收起边栏时卡片未让出底栏高度，底部关闭按钮会被底栏遮挡')
+  assert(sheet.includes('geo.size.height - 40 - compactBottomInset'), '卡片最大高度未扣除底栏避让高度')
 })
 test('worker 提供 node-detail / node-update 命令且校验失败不落盘', () => {
   const w = read('src/worker/index.ts')

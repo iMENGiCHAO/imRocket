@@ -1604,8 +1604,10 @@ struct NodeDetailHost: View {
     var body: some View {
         GeometryReader { geo in
             let compact = !wideMode
-            let cardW: CGFloat = compact ? max(300, geo.size.width) : min(460, max(340, geo.size.width - 56))
-            let cardMaxH: CGFloat = compact ? max(260, geo.size.height - 44) : min(640, max(320, geo.size.height - 64))
+            // 收起边栏时底部有悬浮底栏（按钮约 58 + 底边距 12），卡片必须上移让出底栏高度，避免底部按钮被遮挡
+            let compactBottomInset: CGFloat = compact ? 84 : 0
+            let cardW: CGFloat = compact ? max(300, geo.size.width - 24) : min(460, max(340, geo.size.width - 56))
+            let cardMaxH: CGFloat = compact ? max(240, geo.size.height - 40 - compactBottomInset) : min(640, max(320, geo.size.height - 64))
             ZStack(alignment: compact ? .bottom : .center) {
                 Color.black.opacity(compact ? 0.28 : 0.22)
                     .ignoresSafeArea()
@@ -1617,7 +1619,8 @@ struct NodeDetailHost: View {
                     .background(Color(NSColor.windowBackgroundColor), in: RoundedRectangle(cornerRadius: compact ? 20 : 16, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: compact ? 20 : 16, style: .continuous).strokeBorder(XTheme.hairline, lineWidth: 0.5))
                     .shadow(color: .black.opacity(0.24), radius: 26, y: compact ? -8 : 12)
-                    .padding(.bottom, compact ? 0 : 0)
+                    .padding(.bottom, compactBottomInset)
+                    .padding(.horizontal, compact ? 12 : 0)
                     .transition(compact ? .move(edge: .bottom).combined(with: .opacity) : .scale(scale: 0.97).combined(with: .opacity))
             }
             .frame(width: geo.size.width, height: geo.size.height)
