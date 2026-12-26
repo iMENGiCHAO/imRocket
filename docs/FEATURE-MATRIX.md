@@ -12,6 +12,7 @@
 | TUN 模式 | ✅ | `native/helperd.c`、`src/main/persistent-helper.ts` | 持久化 root 特权助手（一次授权后免密启停），pf 断网保护 |
 | 系统代理防漂移 | ✅ | `native/shell/Support.swift`、`Engine.swift` | 快照/还原/外部覆盖保护，异常退出自动还原网络 |
 | 订阅更新与筛选 | ✅ | `src/main/subscription.ts`、`src/main/streams.ts` | 代理优先抓取、失败回退直连、退避重试、正则筛选、节点排序 |
+| 单节点详情与编辑 | ✅ | `native/shell/AppUI.swift`、`native/shell/Engine.swift`、`src/worker/index.ts`（node-detail / node-update）、`src/main/node-edit.ts` | 原生详情卡片随侧边栏展开/收起自适应居中或底部形态；可编辑名称、服务器、端口、UUID/密码/用户名/加密/flow/传输、SNI、TLS、跳过证书校验、UDP；写回订阅并热重载，改名同步引用；仅保留底部关闭入口 |
 | 免费节点池 | ✅ | `src/main/free-nodes.ts` | 公开源聚合去重 → 真内核测活过滤 → 写入内置订阅 |
 | 协议覆盖 | ✅ 主流 | mihomo / sing-box | SS / SSR / VMess / VLESS / Trojan / Hysteria2 / TUIC / AnyTLS / WireGuard / Snell / SSH 等 |
 
@@ -49,7 +50,7 @@
 | 原生「连接」页 | ✅ | 直读内核 `/connections`：规则命中、节点链、进程、上下行；搜索、单条断开、一键加规则 |
 | ⌘K 命令面板 | ✅ | 模糊搜索页面 / 节点 / 开关 / 模式并一步执行 |
 | 首页服务器列表 | ✅ | 实时速率曲线、节点列表、国旗头像、延迟胶囊、下拉刷新、左滑操作 |
-| 紧凑悬浮底栏 | ✅ | 滚动收缩为首页胶囊，回顶展开（AppKit `boundsDidChange` 驱动） |
+| 紧凑悬浮底栏 | ✅ | 滚动收缩为首页图标胶囊（仅图标不显示文字），回顶展开（AppKit `boundsDidChange` 驱动） |
 | 应用内更新 | ✅ | 设置 →「应用更新」：检查 GitHub Releases → 应用内下载并校验（SHA-256 + codesign + 包 ID + 版本号）→ 备份旧版 → 替换 → 自动重启 |
 | 全局快捷键 | ✅ | Carbon `RegisterEventHotKey` |
 | 单实例锁 | ✅ | 同机只允许一个实例运行，重复启动唤起已有实例 |
@@ -82,5 +83,5 @@
 
 - 测试套件集中在 `tests/`，单文件独立运行，`tests/run-all.sh` 全量门禁 107 个套件。
 - 隔离真机 E2E（临时 userData + 动态端口，不碰正在运行的代理）：`tests/e2e-flow-ledger.cjs`（流账本 / 体检 / MCP 闭环）、`tests/e2e-quit-cleanup.cjs`、`tests/e2e-kernel-update.cjs` 等。
-- 原生层 Swift 离线单测：`tests/native-shell-tests.swift`（72 项，含应用自更新 15 项）；原生壳静态与集成约束：`tests/v150-native.test.cjs`。
+- 原生层 Swift 离线单测：`tests/native-shell-tests.swift`（76 项，含应用自更新与 release 清单/本机代理回退 19 项）；原生壳静态与集成约束：`tests/v150-native.test.cjs`。
 - 前端国际化：`tests/i18n-full.test.cjs`（中英切换不残留未翻译文案）。

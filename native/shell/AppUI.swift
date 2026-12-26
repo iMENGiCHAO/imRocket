@@ -505,18 +505,15 @@ struct MainShellView: View {
                         bottomCollapsed = false
                     }
                 } label: {
-                    HStack(spacing: 7) {
-                        Image(systemName: "house.fill")
-                            .font(.system(size: 15, weight: .semibold))
-                        Text(selectedTab.title)
-                            .font(.callout.weight(.medium))
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 11)
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .overlay(Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.6))
-                    .shadow(color: Color.black.opacity(0.10), radius: 10, y: 3)
-                    .foregroundStyle(XTheme.blue)
+                    Image(systemName: "house.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .frame(width: 22, height: 22)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.6))
+                        .shadow(color: Color.black.opacity(0.10), radius: 10, y: 3)
+                        .foregroundStyle(XTheme.blue)
                 }
                 .buttonStyle(PressScaleButtonStyle(pressedScale: 0.92))
                 .padding(.leading, 20)
@@ -670,7 +667,7 @@ struct MainShellView: View {
         case .home:
             HomeTabView(engine: engine, wideMode: wideMode, selectedTab: $selectedTab)
         case .nodes:
-            NodesTabView(engine: engine)
+            NodesTabView(engine: engine, wideMode: wideMode)
         case .conns:
             ConnectionsTabView(engine: engine)
         case .subs:
@@ -1227,7 +1224,7 @@ struct HomeTabView: View {
         .onAppear { reloadPreview() }
         .onChange(of: engine.uiCurrentNode) { _ in syncCurrentFlag() }
         .onReceive(engine.$dataRevision) { _ in reloadPreview() }
-        .sheet(item: $detailNode) { n in NodeDetailSheet(node: n, engine: engine, onClose: { detailNode = nil }) }
+        .overlay { if let n = detailNode { NodeDetailHost(node: n, wideMode: wideMode, engine: engine, onClose: { detailNode = nil }) } }
     }
 
     private var statusTitle: String {
@@ -1369,6 +1366,7 @@ enum NodeSortOrder: String, CaseIterable {
 
 struct NodesTabView: View {
     @ObservedObject var engine: NativeEngine
+    var wideMode: Bool = false
     @State private var items: [NodeItem] = []
     @State private var query = ""
     @State private var loading = true
@@ -1486,7 +1484,7 @@ struct NodesTabView: View {
         .onChange(of: engine.uiCurrentNode) { _ in syncCurrent() }
         .onReceive(engine.$dataRevision) { _ in reload() }
         .xToast($toastMsg)
-        .sheet(item: $detailNode) { n in NodeDetailSheet(node: n, engine: engine, onClose: { detailNode = nil }) }
+        .overlay { if let n = detailNode { NodeDetailHost(node: n, wideMode: wideMode, engine: engine, onClose: { detailNode = nil }) } }
     }
 
     private func nodeRow(_ item: NodeItem) -> some View {
@@ -1530,7 +1528,7 @@ struct NodesTabView: View {
         .contextMenu {
             Button("设为当前节点") { choose(item) }
             Button("测试延迟") { runSingle(item) }
-            Button("查看详情") { detailNode = item }
+            Button("查看与编辑") { detailNode = item }
             Button("复制节点名称") { copyToPasteboard(item.name); toastMsg = "已复制节点名称" }
         }
     }
@@ -1594,44 +1592,278 @@ struct NodesTabView: View {
     }
 }
 
-/// Instagram 风节点详情底部弹层
+/// 节点详情宿主：按主窗口边栏是否展开切换形态
+/// - 宽屏（侧边栏展开）：居中卡片，宽度随窗口自适应
+/// - 窄屏 / 收起边栏：底部面板，宽度铺满窗口内容区，高度随窗口自适应
+struct NodeDetailHost: View {
+    let node: NodeItem
+    let wideMode: Bool
+    @ObservedObject var engine: NativeEngine
+    var onClose: () -> Void
+
+    var body: some View {
+        GeometryReader { geo in
+            let compact = !wideMode
+            let cardW: CGFloat = compact ? max(300, geo.size.width) : min(460, max(340, geo.size.width - 56))
+            let cardMaxH: CGFloat = compact ? max(260, geo.size.height - 44) : min(640, max(320, geo.size.height - 64))
+            ZStack(alignment: compact ? .bottom : .center) {
+                Color.black.opacity(compact ? 0.28 : 0.22)
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture { onClose() }
+                NodeDetailSheet(node: node, engine: engine, wideMode: wideMode, compact: compact, onClose: onClose)
+                    .frame(width: cardW)
+                    .frame(maxHeight: cardMaxH)
+                    .background(Color(NSColor.windowBackgroundColor), in: RoundedRectangle(cornerRadius: compact ? 20 : 16, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: compact ? 20 : 16, style: .continuous).strokeBorder(XTheme.hairline, lineWidth: 0.5))
+                    .shadow(color: .black.opacity(0.24), radius: 26, y: compact ? -8 : 12)
+                    .padding(.bottom, compact ? 0 : 0)
+                    .transition(compact ? .move(edge: .bottom).combined(with: .opacity) : .scale(scale: 0.97).combined(with: .opacity))
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .animation(.spring(response: 0.30, dampingFraction: 0.86), value: node.id)
+        }
+    }
+}
+
+/// 节点详情：底部/居中卡片，可查看并编辑单节点信息（名称 / 服务器 / 端口 / 凭据 / TLS），仅保留底部关闭按钮
 struct NodeDetailSheet: View {
     let node: NodeItem
     @ObservedObject var engine: NativeEngine
+    var wideMode: Bool = false
+    var compact: Bool = false
     var onClose: (() -> Void)? = nil
-    @Environment(\.dismiss) private var dismiss
+
+    @State private var proxy: [String: Any] = [:]
+    @State private var loadingDetail = true
+    @State private var detailError = ""
+    @State private var editing = false
+    @State private var saving = false
     @State private var testing = false
     @State private var localDelay: Int? = nil
     @State private var isCurrentLocal = false
 
-    private func closeSheet() {
-        if let onClose { onClose() }
-        dismiss()
+    @State private var name = ""
+    @State private var server = ""
+    @State private var port = ""
+    @State private var uuid = ""
+    @State private var password = ""
+    @State private var username = ""
+    @State private var cipher = ""
+    @State private var flow = ""
+    @State private var network = ""
+    @State private var alterId = ""
+    @State private var sni = ""
+    @State private var tls = false
+    @State private var skipCert = false
+    @State private var udp = false
+
+    @State private var hasUUID = false
+    @State private var hasPassword = false
+    @State private var hasUsername = false
+    @State private var hasCipher = false
+    @State private var hasFlow = false
+    @State private var hasNetwork = false
+    @State private var hasAlterId = false
+    @State private var hasSNI = false
+    @State private var sniKey = "sni"
+    @State private var hasTLS = false
+    @State private var hasSkipCert = false
+    @State private var hasUDP = false
+    @State private var mustPassword = false
+
+    private var typeLabel: String {
+        let t = ((proxy["type"] as? String) ?? node.type)
+        return t.isEmpty ? "PROXY" : t.uppercased()
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                Spacer()
-                Button { closeSheet() } label: {
-                    Image(systemName: "xmark.circle.fill").font(.system(size: 24)).foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("关闭详情")
-                .help("关闭（Esc 或 ⌘W）")
-            }
-            .frame(height: 28)
-            HStack(spacing: 12) {
-                NodeAvatar(name: node.name, size: 48)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(node.name).font(.system(size: 17, weight: .bold)).lineLimit(2)
-                    Text(node.type.uppercased() + (isCurrentLocal ? " · 当前节点" : ""))
-                        .font(.system(size: 11.5, weight: .medium)).foregroundStyle(isCurrentLocal ? XTheme.blue : .secondary)
-                }
-                Spacer()
-                DelayPill(delay: localDelay, testing: testing)
-            }
+    private func closeSheet() {
+        if let onClose { onClose() }
+    }
 
+    private func stringVal(_ key: String) -> String {
+        if let v = proxy[key] as? String { return v }
+        if let v = proxy[key] as? NSNumber { return v.stringValue }
+        return ""
+    }
+    private func boolVal(_ key: String) -> Bool {
+        if let v = proxy[key] as? Bool { return v }
+        if let v = proxy[key] as? NSNumber { return v.boolValue }
+        return false
+    }
+
+    private func loadDetail() {
+        loadingDetail = true
+        detailError = ""
+        engine.fetchNodeDetail(node.name) { obj, msg in
+            loadingDetail = false
+            guard let obj else {
+                detailError = msg.isEmpty ? "读取节点信息失败" : msg
+                name = node.name
+                return
+            }
+            proxy = obj
+            fillForm(from: obj)
+        }
+    }
+
+    private func fillForm(from obj: [String: Any]) {
+        proxy = obj
+        let sv: (String) -> String = { key in
+            if let v = obj[key] as? String { return v }
+            if let v = obj[key] as? NSNumber { return v.stringValue }
+            return ""
+        }
+        let bv: (String) -> Bool = { key in
+            if let v = obj[key] as? Bool { return v }
+            if let v = obj[key] as? NSNumber { return v.boolValue }
+            return false
+        }
+        let type = ((obj["type"] as? String) ?? node.type).lowercased()
+        name = (obj["name"] as? String) ?? node.name
+        server = (obj["server"] as? String) ?? ""
+        port = sv("port")
+        uuid = (obj["uuid"] as? String) ?? ""
+        password = (obj["password"] as? String) ?? ""
+        username = (obj["username"] as? String) ?? ""
+        cipher = (obj["cipher"] as? String) ?? ""
+        flow = (obj["flow"] as? String) ?? ""
+        network = (obj["network"] as? String) ?? ""
+        alterId = sv("alterId")
+        let sk = obj["sni"] != nil ? "sni" : (obj["servername"] != nil ? "servername" : (obj["tls"] != nil ? "sni" : ""))
+        sniKey = sk.isEmpty ? "sni" : sk
+        hasSNI = !sk.isEmpty
+        sni = sk.isEmpty ? "" : sv(sk)
+        tls = bv("tls")
+        skipCert = bv("skip-cert-verify")
+        udp = bv("udp")
+        hasUUID = obj["uuid"] is String || ["vmess", "vless"].contains(type)
+        mustPassword = ["trojan", "ss", "ssr", "hysteria", "hysteria2", "tuic", "snell", "anytls"].contains(type)
+        hasPassword = obj["password"] is String || mustPassword || ["socks5", "http"].contains(type)
+        hasUsername = obj["username"] is String || ["socks5", "http"].contains(type)
+        hasCipher = obj["cipher"] is String || ["ss", "ssr", "vmess"].contains(type)
+        hasFlow = obj["flow"] is String
+        hasNetwork = obj["network"] is String
+        hasAlterId = obj["alterId"] != nil || type == "vmess"
+        hasTLS = obj["tls"] != nil || hasSNI
+        hasSkipCert = obj["skip-cert-verify"] != nil
+        hasUDP = obj["udp"] != nil
+    }
+
+    private func beginEdit() {
+        detailError = ""
+        if proxy.isEmpty { loadDetail() }
+        editing = true
+    }
+
+    private func saveEdit() {
+        detailError = ""
+        let newName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let newServer = server.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !newName.isEmpty else { detailError = "节点名称不能为空"; return }
+        guard !newServer.isEmpty else { detailError = "服务器地址不能为空"; return }
+        guard let p = Int(port.trimmingCharacters(in: .whitespacesAndNewlines)), p >= 1, p <= 65535 else {
+            detailError = "端口必须在 1-65535 之间"; return
+        }
+        var patch: [String: Any] = ["name": newName, "server": newServer, "port": p]
+        if hasUUID {
+            let v = uuid.trimmingCharacters(in: .whitespacesAndNewlines)
+            if v.isEmpty { detailError = "UUID 不能为空"; return }
+            patch["uuid"] = v
+        }
+        if hasPassword {
+            let v = password.trimmingCharacters(in: .whitespacesAndNewlines)
+            if mustPassword && v.isEmpty { detailError = "密码不能为空"; return }
+            patch["password"] = v
+        }
+        if hasUsername { patch["username"] = username.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if hasCipher && !cipher.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            patch["cipher"] = cipher.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if hasFlow { patch["flow"] = flow.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if hasNetwork { patch["network"] = network.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if hasAlterId {
+            let raw = alterId.trimmingCharacters(in: .whitespacesAndNewlines)
+            let a = Int(raw.isEmpty ? "0" : raw) ?? -1
+            if a < 0 || a > 65535 { detailError = "alterId 必须是 0-65535 的整数"; return }
+            patch["alterId"] = a
+        }
+        if hasSNI { patch[sniKey] = sni.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if hasTLS { patch["tls"] = tls }
+        if hasSkipCert { patch["skip-cert-verify"] = skipCert }
+        if hasUDP { patch["udp"] = udp }
+        saving = true
+        engine.updateNodeInfo(node.name, patch: patch) { ok, _, msg in
+            saving = false
+            if ok {
+                editing = false
+                closeSheet()
+            } else {
+                detailError = msg.isEmpty ? "保存失败" : msg
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func fieldBox(_ title: String, text: Binding<String>, placeholder: String = "", secure: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+            Group {
+                if secure { SecureField(placeholder, text: text) } else { TextField(placeholder, text: text) }
+            }
+            .textFieldStyle(.plain)
+            .font(.system(size: 13))
+            .padding(.horizontal, 10).padding(.vertical, 8)
+            .background(XTheme.fillSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(XTheme.hairline, lineWidth: 0.5))
+        }
+    }
+
+    private func infoRow(_ label: String, _ value: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Text(label).font(.system(size: 12)).foregroundStyle(.secondary).frame(width: 78, alignment: .leading)
+            Text(value).font(.system(size: 12.5, weight: .medium)).foregroundStyle(.primary)
+                .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 12) {
+            NodeAvatar(name: node.name, size: 44)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(node.name).font(.system(size: 16, weight: .bold)).lineLimit(2)
+                Text(typeLabel + (isCurrentLocal ? " · 当前节点" : ""))
+                    .font(.system(size: 11.5, weight: .medium)).foregroundStyle(isCurrentLocal ? XTheme.blue : .secondary)
+            }
+            Spacer(minLength: 8)
+            DelayPill(delay: localDelay, testing: testing)
+        }
+    }
+
+    private var viewContent: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            header
+            if loadingDetail {
+                HStack(spacing: 8) { ProgressView().controlSize(.small); Text("正在读取节点信息…").font(.caption).foregroundStyle(.secondary) }
+            } else if !detailError.isEmpty && proxy.isEmpty {
+                HStack(spacing: 8) {
+                    Text(detailError).font(.caption).foregroundStyle(.orange)
+                    Spacer()
+                    Button("重试") { loadDetail() }.buttonStyle(.plain).font(.caption.weight(.semibold)).foregroundStyle(XTheme.blue)
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    infoRow("服务器", "\(server):\(port)")
+                    if hasSNI && !sni.isEmpty { infoRow("SNI", sni) }
+                    if !network.isEmpty { infoRow("传输", network) }
+                    if hasTLS { infoRow("TLS", tls ? "已开启" : "关闭") }
+                    if hasSkipCert && skipCert { infoRow("证书校验", "已跳过") }
+                    if hasUDP { infoRow("UDP", udp ? "已开启" : "关闭") }
+                }
+                .padding(12)
+                .background(XTheme.fillSubtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
             HStack(spacing: 10) {
                 Button {
                     testing = true
@@ -1642,7 +1874,7 @@ struct NodeDetailSheet: View {
                 } label: {
                     Label(testing ? "测速中…" : "测试延迟", systemImage: "speedometer")
                 }
-                .buttonStyle(XSecondaryButtonStyle(height: 40))
+                .buttonStyle(XSecondaryButtonStyle(height: 38))
 
                 Button {
                     engine.selectNode(node.name) { ok in
@@ -1651,9 +1883,8 @@ struct NodeDetailSheet: View {
                 } label: {
                     Label(isCurrentLocal ? "当前使用" : "使用此节点", systemImage: isCurrentLocal ? "checkmark" : "bolt.fill")
                 }
-                .buttonStyle(XPrimaryButtonStyle(height: 40))
+                .buttonStyle(XPrimaryButtonStyle(height: 38))
             }
-
             Button {
                 copyToPasteboard(node.name)
             } label: {
@@ -1662,24 +1893,105 @@ struct NodeDetailSheet: View {
                     Spacer()
                     Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
                 }
-                .padding(12)
-                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
+                .padding(10)
+                .background(XTheme.fillSubtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
             .buttonStyle(.plain)
-
-            Text("左滑测速 · 点击即切")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            HStack { Spacer(); Button("关闭") { closeSheet() }.buttonStyle(XSecondaryButtonStyle(height: 36)) }
         }
-        .background(Button("") { closeSheet() }.keyboardShortcut("w", modifiers: .command).opacity(0).frame(width: 0, height: 0))
-        .padding(.horizontal, 20)
-        .padding(.bottom, 24)
-        .frame(minWidth: 320)
+    }
+
+    private var editContent: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("编辑节点").font(.system(size: 16, weight: .bold))
+                Spacer()
+                Text(typeLabel).font(.system(size: 10.5, weight: .bold)).foregroundStyle(XTheme.blue)
+                    .padding(.horizontal, 7).padding(.vertical, 2).background(XTheme.blueSoft, in: Capsule())
+            }
+            Text("修改后写回所属订阅并热重载，不影响其他节点。")
+                .font(.caption).foregroundStyle(.secondary)
+            fieldBox("节点名称", text: $name, placeholder: "节点名称")
+            HStack(alignment: .top, spacing: 10) {
+                fieldBox("服务器地址", text: $server, placeholder: "例如 example.com")
+                fieldBox("端口", text: $port, placeholder: "443").frame(width: 96)
+            }
+            if hasUUID { fieldBox("UUID", text: $uuid, placeholder: "UUID") }
+            if hasPassword { fieldBox("密码", text: $password, placeholder: "password", secure: true) }
+            if hasUsername { fieldBox("用户名", text: $username, placeholder: "username") }
+            if hasCipher || hasAlterId {
+                HStack(alignment: .top, spacing: 10) {
+                    if hasCipher { fieldBox("加密方式", text: $cipher, placeholder: "cipher") }
+                    if hasAlterId { fieldBox("alterId", text: $alterId, placeholder: "0").frame(width: 96) }
+                }
+            }
+            if hasFlow { fieldBox("flow", text: $flow, placeholder: "例如 xtls-rprx-vision") }
+            if hasNetwork { fieldBox("传输方式", text: $network, placeholder: "例如 ws / grpc / tcp") }
+            if hasSNI { fieldBox(sniKey == "servername" ? "服务器名称（SNI）" : "SNI", text: $sni, placeholder: "例如 example.com") }
+            if hasTLS || hasSkipCert || hasUDP {
+                VStack(alignment: .leading, spacing: 8) {
+                    if hasTLS { Toggle("启用 TLS", isOn: $tls) }
+                    if hasSkipCert { Toggle("跳过证书校验（不推荐）", isOn: $skipCert) }
+                    if hasUDP { Toggle("启用 UDP", isOn: $udp) }
+                }
+                .toggleStyle(.switch)
+                .font(.system(size: 12.5))
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                Group {
+                    if editing { editContent } else { viewContent }
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, compact ? 18 : 20)
+                .padding(.bottom, 14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if !detailError.isEmpty && editing {
+                Text(detailError)
+                    .font(.caption).foregroundStyle(.orange)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 20).padding(.bottom, 8)
+            }
+            Divider().overlay(XTheme.hairline)
+            HStack(spacing: 10) {
+                if editing {
+                    Button("取消") { editing = false; detailError = "" }
+                        .buttonStyle(XSecondaryButtonStyle(height: 38))
+                        .disabled(saving)
+                    Spacer()
+                    Button(saving ? "保存中…" : "保存修改") { saveEdit() }
+                        .buttonStyle(XPrimaryButtonStyle(height: 38))
+                        .disabled(saving || loadingDetail)
+                } else {
+                    Button("编辑节点") { beginEdit() }
+                        .buttonStyle(XSecondaryButtonStyle(height: 38))
+                        .disabled(loadingDetail && proxy.isEmpty)
+                    Spacer()
+                    Button("关闭") { closeSheet() }
+                        .buttonStyle(XPrimaryButtonStyle(height: 38))
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 12)
+            .padding(.bottom, compact ? 18 : 16)
+        }
+        .background(
+            Group {
+                Button("") { if editing { editing = false; detailError = "" } else { closeSheet() } }
+                    .keyboardShortcut(.cancelAction).opacity(0).frame(width: 0, height: 0)
+                Button("") { closeSheet() }
+                    .keyboardShortcut("w", modifiers: .command).opacity(0).frame(width: 0, height: 0)
+            }
+        )
         .onAppear {
             localDelay = node.delay
             isCurrentLocal = node.isCurrent || node.name == engine.uiCurrentNode
+            loadDetail()
         }
-        .onExitCommand { closeSheet() }
     }
 }
 
@@ -2129,7 +2441,7 @@ struct SettingsTabView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                group("连接与代理") {
+                group("") {
                     row(icon: "network", color: .blue) {
                         Text("开启系统代理")
                         Spacer()
@@ -2316,6 +2628,28 @@ struct SettingsTabView: View {
                     }
                 }
 
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 10) {
+                        Image(systemName: "person.crop.circle.fill").font(.system(size: 18)).foregroundStyle(XTheme.blue)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("作者：梦哥（iMENGiCHAO）").font(.callout.weight(.medium))
+                            HStack(spacing: 12) {
+                                Link("GitHub @iMENGiCHAO", destination: URL(string: "https://github.com/iMENGiCHAO")!)
+                                Link("zchaom@gmail.com", destination: URL(string: "mailto:zchaom@gmail.com")!)
+                            }
+                            .font(.caption)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    Text("许可：个人学习、研究与非商业使用免费；任何商业用途需事先取得作者书面授权（zchaom@gmail.com）。")
+                        .font(.caption2).foregroundStyle(.secondary)
+                    Text("第三方组件（mihomo / sing-box 等）仍按各自许可证分发。")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+                .padding(12)
+                .background(Color(NSColor.controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(XTheme.hairline, lineWidth: 0.5))
+
                 Text("iMrocket · 隐私优先的原生代理")
                     .font(.caption2).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .center).padding(.top, 4)
             }
@@ -2343,7 +2677,9 @@ struct SettingsTabView: View {
 
     private func group<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(.secondary).padding(.horizontal, 4)
+            if !title.isEmpty {
+                Text(title).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(.secondary).padding(.horizontal, 4)
+            }
             VStack(spacing: 0) { content() }
                 .background(Color(NSColor.controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(XTheme.hairline, lineWidth: 0.5))

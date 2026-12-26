@@ -6,7 +6,7 @@
   <img alt="macOS 13+" src="https://img.shields.io/badge/macOS-13%2B-111111?logo=apple&logoColor=white">
   <img alt="Universal" src="https://img.shields.io/badge/universal-x64%20%7C%20arm64-4c8bf5">
   <img alt="Core" src="https://img.shields.io/badge/core-mihomo%20%2F%20sing--box-7c5cff">
-  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-2ea44f"></a>
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Personal%20Use%20%C2%B7%20Commercial%20by%20permission-2ea44f"></a>
 </p>
 
 > **iMrocket** 是面向 macOS 的原生优先代理客户端：融合 X / Instagram 的现代视觉与交互，内置 **mihomo + sing-box 双内核**、原生 SwiftUI 常驻壳、持久化 TUN 断网保护、流量账本与规则体检 2.0、免费节点池，以及开放的本地 MCP / AI 智能体控制面。
@@ -46,7 +46,7 @@
 - **双内核可选**：默认 mihomo，一键切 sing-box 全功能第二内核（TUN、fake-ip / DoH、逻辑规则、WireGuard、Hysteria2、TUIC、AnyTLS…）。
 - **桌面级效率**：原生「连接」页（规则命中 / 节点链 / 一键断开 / ＋规则）、⌘K 命令面板、全局快捷键、本地 MCP / CLI / URL Scheme。
 - **不折腾的 TUN**：持久化特权助手（一次授权后免密启停）+ pf 断网保护 + 系统代理漂移自愈，异常退出自动还原网络。
-- **开源、可审计**：全量测试门禁 1800+ 断言、隔离真机 E2E（内核切换 / 内核升级 / 退出清理）、MIT 许可。
+- **开源、可审计**：全量测试门禁 1800+ 断言、隔离真机 E2E（内核切换 / 内核升级 / 退出清理）、个人学习免费（商业用途需作者书面授权）。
 
 ## 界面预览
 
@@ -74,8 +74,9 @@
 - **原生「连接」页**：主窗口直接读内核 `/connections` —— 每条连接的域名/IP、命中规则（rule + payload）、节点链、进程、网络类型、上下行字节；搜索、单条断开、全部断开、**「＋规则」一键把该域名加入自定义规则并立即热载**；2 秒自动刷新。
 - **⌘K 命令面板**（显示 → 打开命令面板）：模糊搜索「页面 / 节点 / 开关 / 模式」并一步执行（切页、切节点、开关连接 / 系统代理 / TUN、切换路由模式）。
 - **首页即服务器列表**：状态主卡内嵌 Canvas 实时速率曲线，下方直达订阅节点列表（国家旗帜头像、彩色延迟胶囊），点一下切换节点、点延迟胶囊单独测速。
-- **X / Instagram 视觉与交互**：`#1D9BF0` 强调色、0.5px 细分隔线、连续圆角分组卡；紧凑悬浮底栏上滑收缩为「主页」胶囊（AppKit `boundsDidChange` 实测驱动）、下拉刷新、节点行左滑「测速 / 链接」、骨架屏微光、弹簧胶囊 Toast，尊重系统「减弱动态效果」。
-- **应用内更新**：设置 →「应用更新」直连本仓库 GitHub Releases 检查新版；应用内下载并校验（SHA-256、代码签名、包 ID、版本号），备份旧版后替换并自动重启，校验失败不动当前版本。
+- **X / Instagram 视觉与交互**：`#1D9BF0` 强调色、0.5px 细分隔线、连续圆角分组卡；紧凑悬浮底栏上滑收缩为仅首页图标的胶囊（AppKit `boundsDidChange` 实测驱动）、下拉刷新、节点行左滑「测速 / 链接」、骨架屏微光、弹簧胶囊 Toast，尊重系统「减弱动态效果」。
+- **单节点详情与编辑**：原生壳点击节点信息按钮弹出详情，宽屏（侧边栏展开）居中卡片、收起边栏为底部面板，尺寸随窗口自适应；可直接修改节点名称、服务器、端口、UUID / 密码 / 用户名 / 加密方式、TLS / SNI / UDP 等并写回订阅热重载（改名同步策略组与分组引用）。
+- **应用内更新**：设置 →「应用更新」直连本仓库 GitHub Releases 检查新版（优先读取 Release 资产 `latest.json` 清单，匿名 API 限流时仍可用；内核运行时请求走本机混合端口代理）；应用内下载并校验（SHA-256、代码签名、包 ID、版本号），备份旧版后替换并自动重启，校验失败不动当前版本。
 - **菜单栏**：连接态红色小飞机；Popover 实时速率、快捷切节点、体检、主窗口 / 高级工具 / 退出。
 
 ### 网络与内核
@@ -103,6 +104,7 @@
 | --- | --- | --- |
 | 全局路由（配置 / 代理 / 直连 / 场景） | ✅ | 含 Wi-Fi / 网关指纹自动切换场景 |
 | 订阅更新、节点筛选（正则）、排序、测速 | ✅ | 延迟测试方法、测试地址可改 |
+| 单节点详情与编辑 | ✅ | 原生详情卡片随边栏切换居中/底部形态，可改名称、服务器、端口、凭据、TLS/SNI/UDP 并热重载 |
 | 代理链（dialer-proxy）、前置代理、负载均衡 | ✅ | 可批量设置 |
 | 规则测试、规则集、Hosts、DNS 进阶 | ✅ | 含 fake-ip / DoH |
 | URL / 头部 / 正文重写、本地映射、HTTPS 解密 | ✅ | MITM Inspector / HAR 导出 |
@@ -200,4 +202,4 @@ node scripts/package-native-app.cjs
 ## 作者与许可
 
 - 作者：**梦哥（iMENGiCHAO）** · [GitHub](https://github.com/iMENGiCHAO) · 邮箱：[zchaom@gmail.com](mailto:zchaom@gmail.com)
-- 许可：[MIT License](LICENSE)
+- 许可：[iMrocket Personal Use License 1.0](LICENSE) — 个人学习、研究与非商业使用免费；任何商业用途需联系作者获得书面授权（zchaom@gmail.com）。第三方组件（mihomo / sing-box 等）仍按各自许可证分发，详见 `THIRD-PARTY-NOTICES.md`。

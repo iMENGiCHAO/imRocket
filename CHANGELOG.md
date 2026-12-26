@@ -4,6 +4,27 @@
 
 ## [2.0.1] - 2026-12-26（紧凑底栏滚动收缩修复 · 手册对照）
 
+### 增补（2026-12-26 晚·第二轮）：设置/底栏细节 · 作者与许可 · 原生单节点编辑
+
+#### Added
+
+- **原生壳单节点详情编辑**：原生「首页 / 节点」详情改为自适应宿主 `NodeDetailHost` + `NodeDetailSheet`：侧边栏展开时居中卡片、收起边栏时底部面板，宽度/高度随窗口变化；去掉右上角关闭叉号，只保留底部「关闭」按钮（Esc 取消/关闭，⌘W 关闭）。新增「编辑节点」表单，按节点协议动态展示并修改名称、服务器、端口、UUID、密码、用户名、加密方式、alterId、flow、传输方式、SNI、TLS、跳过证书校验、UDP；保存经 worker 新命令 `node-detail` / `node-update` 写回订阅、重建并热重载，改名同步 folders / 自定义组 / 代理链 / 策略组引用（复用 `src/main/node-edit.ts`，校验失败不落盘）。
+- **作者信息**：原生设置页底部增加作者卡片（梦哥（iMENGiCHAO）、GitHub @iMENGiCHAO、zchaom@gmail.com，可点击跳转）与授权说明；Electron 许可页新增「作者与授权」区（作者、GitHub、联系邮箱、使用许可）。
+- **许可证**：`LICENSE` 从 MIT 改为 `iMrocket Personal Use License 1.0`：个人学习、研究与非商业使用免费；任何商业用途需作者书面授权（zchaom@gmail.com）；分发须保留署名与第三方声明；mihomo / sing-box 等第三方组件仍按原许可证（含 GPL-3.0）分发。同步更新 `package.json`、README、`THIRD-PARTY-NOTICES.md`、许可页与应用内 i18n。
+- **应用内更新 Release 清单**：`AppUpdater` 优先读取 `releases/latest/download/latest.json`（不经 GitHub API，避免匿名限流），再回退 Release API；下载与检查在内核运行时走本机混合端口代理；新增 `.github/workflows/release-manifest.yml` 在发布时自动生成/上传清单；已向 v2.0.1 Release 上传 `latest.json`。
+
+#### Changed
+
+- 主窗口设置页去掉顶部多余的「连接与代理」分组标题（`group("")` 且空标题不渲染）。
+- 底栏收缩态只显示首页图标，不再显示「首页」文字（保留胶囊底色与左侧 20pt 位置）。
+- README 更新许可徽章/说明、单节点编辑与更新通道描述；`docs/FEATURE-MATRIX.md` 增加单节点编辑行。
+
+#### Verified
+
+- 新增 `tests/node-edit.test.cjs`（13/0）：真模块测试定位/重名编号/编辑落盘/引用同步/非法输入拒绝；UI 静态断言覆盖单关闭入口、编辑字段、宽窄形态自适应、设置标题、底栏图标、作者信息与许可。
+- 隔离目录实测 worker：`node-detail` 返回真实节点；`node-update` 改名+改服务器/端口成功（`proxyCount=1772, configChanged=true`），策略组引用同步为「编辑验证节点」，非法端口 `99999` 被拒绝。
+- 相关测试：`node-edit` 13/0、`i18n-full` 7/0、`source-invariants` 77/0、`modal-ux` 11/0、`v171-xig-native` 32/0、`author` 7/0、`node-refs` 10/0、Swift 原生单测 76/0；`npm run typecheck`、eslint 通过。
+
 ### Fixed
 
 - **紧凑底栏上滑收缩 / 下滑展开在 macOS 上完全失效（实测复现）**：`handleScroll` 只在初始调用 1 次、滚动后永不更新；根因是 macOS SwiftUI ScrollView 滚动后 `onPreferenceChange` 不再触发（`.named` / `.global` 都无效）。改为 `ScrollOffsetSpy: NSViewRepresentable` 找 enclosing NSScrollView → 监听 clipView `NSView.boundsDidChangeNotification` → 用 `bounds.origin.y` 驱动 `handleScroll`。修复后离屏 harness 实测：向下滚动 collapsed=true（收缩首页胶囊），向上 collapsed=false（展开底栏），回到顶部自动展开。
@@ -40,9 +61,15 @@
 - **`docs/MULTI-KERNEL-FEASIBILITY.md`**：多内核并行可行性评估（现状、方案 A 前端路由 + 双后端 / 方案 B 双入口 / 方案 C sing-box 前端、14–22 人日估算、结论：短期不做并行，先做协议能力检测与一键切换）。
 - **`docs/SOAK-72H-STATUS.md`**：72h 长稳 / 混沌矩阵实测状态与补齐路径（诚实标注真实 72h 样本尚未积累）。
 
+#### Changed（应用内更新可靠性 + 文档清理）
+
+- **应用内更新检查增加 release 清单通道**：优先读取 `https://github.com/iMENGiCHAO/imRocket/releases/latest/download/latest.json`（发布资产，不经过 GitHub API，避免共享出口 IP 触发匿名限流），清单不可用时再回退 GitHub API；检查与下载在内核运行中优先走本机混合端口代理，失败回退直连（仅作用于更新请求的 `URLSessionConfiguration`，不改系统代理）。
+- 新增 `.github/workflows/release-manifest.yml`：Release 发布 / 编辑或手动触发时自动生成并上传 `latest.json`（含 version / tag / dmgName / dmgURL / sha256 digest / size / notes），与 GitHub Release API 字段对齐。
+- **公开文档去对比化**：删除内部对比 / 策略类文档；新增 `docs/FEATURE-MATRIX.md`（自有功能、已有实现、已知边界与路线图），README 增加「文档导航」与「应用内更新」说明；`ROUTING-RULES` / `PERFORMANCE` / `ARCHITECTURE` / `USER-GUIDE` / `THIRD-PARTY-NOTICES` 统一改为自有口径；源码注释与测试标题中的品牌对比措辞清理。GitHub 仓库 description 与 topics 同步更新。
+
 #### Verified
 
-- Swift 原生单测单独运行：**pass=72 fail=0**（含 AppUpdater 15 项离线单测：版本比较、按架构挑 DMG、sha256 摘要解析、文件摘要校验、挂载点解析、findApp、shellQuote、缺少 DMG 不改目标目录）。
+- Swift 原生单测单独运行：**pass=72 fail=0**（含 AppUpdater 15 项离线单测：版本比较、按架构挑 DMG、sha256 摘要解析、文件摘要校验、挂载点解析、findApp、shellQuote、缺少 DMG 不改目标目录）；后续新增 latest.json 清单映射与更新走本机代理辅助单测 4 项（待纳入下一轮编译验证）。
 - `tests/v150-native.test.cjs` 静态约束 53 项全过（含新增 5 条应用自更新约束与更新后的“设置页绑定真实回调”断言）；同套件内 Swift 子进程在本机外置卷上调度挂起被中止，单独运行同一测试二进制 72/0。
 - `node tests/v042-chaos.test.cjs` PASS=10；`node tests/v095-soak-report.test.cjs` PASS=8；`node tests/flow-ledger.test.cjs` PASS=24；`node tests/i18n-full.test.cjs` PASS=7。
 - GitHub 实际 latest release 核对：`iMENGiCHAO/imRocket` 最新 tag `v2.0.1`，资产 `iMrocket-2.0.1-universal.dmg`（346343583 B，digest `sha256:5c24b78e34ddf36a003b759118027b98cf5d3a609f9b46276c10b4c3da3ba1a8`）。

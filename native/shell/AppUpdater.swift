@@ -18,6 +18,30 @@ struct AppReleaseInfo: Equatable {
 
 enum AppUpdater {
     static let feedURL = "https://api.github.com/repos/iMENGiCHAO/imRocket/releases/latest"
+    /// 发布清单（release 资产 latest.json）：不经过 GitHub API，避免共享出口 IP 触发匿名限流
+    static let manifestURL = "https://github.com/iMENGiCHAO/imRocket/releases/latest/download/latest.json"
+
+    /// 检查/下载更新时是否走本机代理：内核运行中且端口合法才走，避免直连 GitHub 被网络环境阻断
+    static func updateProxyPort(coreRunning: Bool, mixedPort: Int) -> Int? {
+        guard coreRunning, mixedPort >= 1024, mixedPort <= 65535 else { return nil }
+        return mixedPort
+    }
+
+    /// 给 URLSessionConfiguration 配置本机 HTTP/HTTPS 代理（仅用于更新请求，不改系统代理）
+    static func applyLocalProxy(_ cfg: URLSessionConfiguration, port: Int?) {
+        guard let port = port, port >= 1024, port <= 65535 else {
+            cfg.connectionProxyDictionary = [:]
+            return
+        }
+        cfg.connectionProxyDictionary = [
+            "HTTPEnable": 1,
+            "HTTPProxy": "127.0.0.1",
+            "HTTPPort": port,
+            "HTTPSEnable": 1,
+            "HTTPSProxy": "127.0.0.1",
+            "HTTPSPort": port
+        ]
+    }
     static let productName = "iMrocket.app"
     static let bundleId = "com.imengichao.imrocket"
     static let defaultTargetDir = "/Applications"
@@ -146,6 +170,34 @@ enum AppUpdater {
         let notes = (json["body"] as? String) ?? ""
         let html = (json["html_url"] as? String) ?? ""
         return AppReleaseInfo(version: version, tag: tag, dmgName: name, dmgURL: url, sha256: sha, size: size, notes: notes, htmlURL: html)
+    }
+
+    /// 把 latest.json 清单（version/tag/dmgName/dmgURL/digest/size/notes）转成与 GitHub Release API 同构的字典，
+    /// 复用 parseRelease 做按架构挑包、sha256 摘要与大小校验。
+    static func manifestToRelease(_ obj: [String: Any]) -> [String: Any]? {
+        let version = String(describing: obj["version"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let tagRaw = String(describing: obj["tag"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let digest = String(describing: obj["digest"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let dmgURL = String(describing: obj["dmgURL"] ?? obj["browser_download_url"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let dmgName = String(describing: obj["dmgName"] ?? obj["name"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !version.isEmpty, !digest.isEmpty, !dmgURL.isEmpty, !dmgName.isEmpty else { return nil }
+        let segs = version.split(separator: ".").map(String.init)
+        let verOK = segs.count >= 2 && segs.allSatisfy { Int($0) != nil }
+        guard verOK else { return nil }
+        let tag = tagRaw.isEmpty ? ("v" + version) : tagRaw
+        var size = 0
+        if let n = obj["size"] as? Int { size = n } else if let n = obj["size"] as? NSNumber { size = n.intValue }
+        let notes = String(describing: obj["notes"] ?? "")
+        return [
+            "tag_name": tag,
+            "body": notes,
+            "assets": [[
+                "name": dmgName,
+                "browser_download_url": dmgURL,
+                "size": size,
+                "digest": digest
+            ]]
+        ]
     }
 
     // MARK: - 完整性校验
@@ -301,11 +353,12 @@ final class AppUpdateDownloader: NSObject, URLSessionDownloadDelegate {
         super.init()
     }
 
-    func run(url: URL, timeout: TimeInterval = 900) -> Result<URL, Error> {
+    func run(url: URL, timeout: TimeInterval = 900, proxyPort: Int? = nil) -> Result<URL, Error> {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 30
         cfg.timeoutIntervalForResource = timeout
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        AppUpdater.applyLocalProxy(cfg, port: proxyPort)
         let q = OperationQueue()
         q.maxConcurrentOperationCount = 1
         let s = URLSession(configuration: cfg, delegate: self, delegateQueue: q)

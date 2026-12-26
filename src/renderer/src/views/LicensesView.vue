@@ -45,7 +45,7 @@ function openSheet(which: 'gpl' | 'notices') { sheet.value = which }
     <div class="group">
       <div class="row no-icon">
         <div class="row-main"><div class="row-title">iMrocket</div>
-          <div class="row-sub">MIT License · 独立实现，不含第三方客户端代码或素材</div></div>
+          <div class="row-sub">个人学习与研究免费 · 商业用途需作者书面授权 · 独立实现</div></div>
         <span class="row-value">{{ info?.version || '—' }}</span>
       </div>
       <div class="row no-icon">
@@ -57,6 +57,30 @@ function openSheet(which: 'gpl' | 'notices') { sheet.value = which }
         <div class="row-main"><div class="row-title">内核</div>
           <div class="row-sub">mihomo · GPL-3.0 · 独立进程</div></div>
         <span class="row-value">{{ info?.mihomo || '—' }}</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="section">
+    <div class="section-header">作者与授权</div>
+    <div class="group">
+      <div class="row no-icon">
+        <div class="row-main"><div class="row-title">作者</div>
+          <div class="row-sub">梦哥（iMENGiCHAO）· 独立开发与维护</div></div>
+      </div>
+      <a class="row no-icon" href="https://github.com/iMENGiCHAO" target="_blank" rel="noopener noreferrer" aria-label="作者 GitHub">
+        <div class="row-main"><div class="row-title">GitHub</div>
+          <div class="row-sub">github.com/iMENGiCHAO</div></div>
+        <span class="row-value">@iMENGiCHAO</span>
+      </a>
+      <a class="row no-icon" href="mailto:zchaom@gmail.com" aria-label="作者邮箱">
+        <div class="row-main"><div class="row-title">联系邮箱</div>
+          <div class="row-sub">商业授权与合作请联系作者</div></div>
+        <span class="row-value">zchaom@gmail.com</span>
+      </a>
+      <div class="row no-icon">
+        <div class="row-main"><div class="row-title">使用许可</div>
+          <div class="row-sub">个人学习、研究与非商业使用免费；任何商业用途需事先取得作者书面授权</div></div>
       </div>
     </div>
   </div>

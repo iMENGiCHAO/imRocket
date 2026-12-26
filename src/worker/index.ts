@@ -4,8 +4,9 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
-import { loadSettings } from '../main/store'
+import { loadSettings, saveSettings } from '../main/store'
 import { loadSubs, saveSubContent } from '../main/subscription'
+import { applyNodePatch, getNodeDetail } from '../main/node-edit'
 import { writeConfigValidated } from '../main/config-build'
 import { addSubscriptionCore, refreshSubscriptionCore, updateSubscriptionsCore, fetchFreeSourceText } from '../main/sub-ops'
 import { ensureGeoData, ensurePersistentHelperForCurrentSettings, apiRequestRaw, configPath, getControllerPort, getControllerSecret, setControllerPort, setKernel, setMixedPort } from '../main/core'
@@ -111,6 +112,27 @@ async function main(): Promise<any> {
       return { proxyCount: built.proxyCount, configChanged: built.changed, configPath: built.path }
     })
     return { ok: true, ...r }
+  }
+
+  if (cmd === 'node-detail') {
+    return getNodeDetail(loadSubs(), argVal(args, '--name'))
+  }
+  if (cmd === 'node-update') {
+    const name = argVal(args, '--name')
+    let patch: Record<string, any> = {}
+    try { patch = JSON.parse(argVal(args, '--patch', '{}')) } catch { return { ok: false, message: '节点修改参数不是合法 JSON' } }
+    const r = await withSubsRollback(async () => {
+      const subs = loadSubs()
+      const st = loadSettings()
+      const res = applyNodePatch(subs, st, name, patch)
+      if (!res.ok) return res
+      // 先按内存里的新设置/新订阅构建并预校验配置；校验失败直接抛错，不落盘任何文件
+      const built = writeConfigValidated(st, subs)
+      if (res.renamed) saveSettings(st)
+      saveSubContent(subs)
+      return { ...res, proxyCount: built.proxyCount, configChanged: built.changed, configPath: built.path }
+    })
+    return r
   }
 
   if (cmd === 'free-pool') {

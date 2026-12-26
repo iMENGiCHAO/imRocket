@@ -391,6 +391,29 @@ let noDigestJSON: [String: Any] = ["tag_name": "v2.0.2", "assets": [["name": "iM
 check(AppUpdater.parseRelease(noDigestJSON, arch: "x64") == nil, "parseRelease rejects release asset without sha256 digest")
 let noDmgJSON: [String: Any] = ["tag_name": "v2.0.2", "assets": [["name": "source.zip", "browser_download_url": "https://example.com/s.zip", "digest": "sha256:" + digestHex]]]
 check(AppUpdater.parseRelease(noDmgJSON, arch: "x64") == nil, "parseRelease rejects release without .dmg asset")
+// latest.json 清单 → 与 Release API 同构 → parseRelease 复用（无 API 限流路径）
+let manifestJSON: [String: Any] = [
+    "version": "2.0.2",
+    "tag": "v2.0.2",
+    "dmgName": "iMrocket-2.0.2-universal.dmg",
+    "dmgURL": "https://github.com/iMENGiCHAO/imRocket/releases/download/v2.0.2/iMrocket-2.0.2-universal.dmg",
+    "digest": "sha256:" + digestHex,
+    "size": 123456789,
+    "notes": "manifest test"
+]
+let manifestRel = AppUpdater.manifestToRelease(manifestJSON)
+let manifestInfo = manifestRel.flatMap { AppUpdater.parseRelease($0, arch: "x64") }
+check(manifestInfo?.version == "2.0.2" && manifestInfo?.sha256 == digestHex && manifestInfo?.size == 123456789 && manifestInfo?.tag == "v2.0.2",
+      "manifestToRelease maps latest.json and reuses parseRelease")
+check(AppUpdater.manifestToRelease(["version": "2.0.2", "digest": "sha256:" + digestHex]) == nil,
+      "manifestToRelease rejects incomplete manifest")
+check(AppUpdater.updateProxyPort(coreRunning: true, mixedPort: 7897) == 7897 && AppUpdater.updateProxyPort(coreRunning: false, mixedPort: 7897) == nil && AppUpdater.updateProxyPort(coreRunning: true, mixedPort: 80) == nil,
+      "updateProxyPort only uses valid local mixed port while core is running")
+let proxyCfg = URLSessionConfiguration.ephemeral
+AppUpdater.applyLocalProxy(proxyCfg, port: 7897)
+let pd = proxyCfg.connectionProxyDictionary
+check((pd?["HTTPEnable"] as? Int) == 1 && (pd?["HTTPSPort"] as? Int) == 7897 && (pd?["HTTPSProxy"] as? String) == "127.0.0.1",
+      "applyLocalProxy configures local HTTP/HTTPS proxy without touching system proxy")
 // 校验文件摘要（真实文件内容）
 let shaFile = tmpRoot + "/app-update.bin"
 try? Data("imrocket-update-test".utf8).write(to: URL(fileURLWithPath: shaFile))

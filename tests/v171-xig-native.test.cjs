@@ -38,7 +38,7 @@ ok(ui.includes('chooseNode(item)') && ui.includes('runSingleTest(item)'), '首�
 
 // 节点页：排序分段 + 详情 Sheet + 下拉刷新联动 + 右键菜单
 ok(ui.includes('enum NodeSortOrder') && ui.includes('case delay = "延迟"') && ui.includes('case name = "名称"'), '节点页默认/延迟/名称分段排序')
-ok(ui.includes('struct NodeDetailSheet') && ui.includes('struct SheetGrabber') && ui.includes('.sheet(item: $detailNode)'), 'Instagram 风底部 Sheet（含 36x5 抓手）展示节点详情')
+ok(ui.includes('struct NodeDetailSheet') && ui.includes('struct NodeDetailHost') && ui.includes('.overlay { if let n = detailNode { NodeDetailHost('), '节点详情改为随边栏自适应卡片/底部面板（宽屏居中、收起边栏底部弹出）')
 
 // 订阅页：流量条 + 到期倒计时 + 底部 Sheet 添加 + 确认删除
 ok(ui.includes('private var usageInfo: Usage?') && ui.includes('天后到期') && ui.includes('addSheetView'), '订阅卡片流量进度/到期倒计时与底部 Sheet 添加订阅')

@@ -1782,6 +1782,46 @@ final class NativeEngine: NSObject, ObservableObject {
         return groupNow
     }
 
+    /// 读取节点完整配置（协议凭据 / TLS 等），供详情编辑表单回填
+    func fetchNodeDetail(_ name: String, completion: @escaping ([String: Any]?, String) -> Void) {
+        queue.async {
+            let r = self.runWorkerRaw(["node-detail", "--name", name], timeout: 30)
+            let proxy = (r.obj?["proxy"] as? [String: Any]) ?? [:]
+            let msg = (r.obj?["message"] as? String) ?? self.lastErrorSnapshot()
+            DispatchQueue.main.async { completion(r.ok ? proxy : nil, r.ok ? "" : msg) }
+        }
+    }
+
+    /// 编辑单个节点：写回订阅、重建配置并热重载（改名时同步引用与当前节点名）
+    func updateNodeInfo(_ name: String, patch: [String: Any], completion: @escaping (Bool, String, String) -> Void) {
+        queue.async {
+            guard JSONSerialization.isValidJSONObject(patch),
+                  let data = try? JSONSerialization.data(withJSONObject: patch),
+                  let json = String(data: data, encoding: .utf8) else {
+                DispatchQueue.main.async { completion(false, name, "节点修改参数无效") }
+                return
+            }
+            let r = self.runWorkerRaw(["node-update", "--name", name, "--patch", json], timeout: 90)
+            guard r.ok else {
+                let msg = (r.obj?["message"] as? String) ?? self.lastErrorSnapshot()
+                DispatchQueue.main.async { completion(false, name, msg.isEmpty ? "保存失败" : msg) }
+                return
+            }
+            let newName = (r.obj?["name"] as? String) ?? name
+            let wasCurrent = self.currentNodeNameSnapshot() == name
+            let applied = self.reloadAfterWorkerChange()
+            if newName != name && wasCurrent {
+                if applied && self.coreRunning { _ = self.switchNodeSync(newName) }
+                self.lock.lock()
+                if self.currentNode == name { self.currentNode = newName }
+                self.lock.unlock()
+                self.notifyUI { self.uiCurrentNode = newName }
+            }
+            let msg = applied ? "" : self.lastErrorSnapshot()
+            DispatchQueue.main.async { completion(applied, newName, applied ? "" : (msg.isEmpty ? "配置已保存，但热重载失败" : msg)) }
+        }
+    }
+
     func selectNode(_ name: String, group: String? = nil, completion: ((Bool) -> Void)? = nil) {
         queue.async {
             let g = group ?? self.groupNowName()
@@ -2850,26 +2890,44 @@ final class NativeEngine: NSObject, ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
             defer { self.lock.lock(); self.appUpdateBusy = false; self.lock.unlock() }
-            guard let url = URL(string: AppUpdater.feedURL) else {
+            guard let manifestURL = URL(string: AppUpdater.manifestURL), let apiURL = URL(string: AppUpdater.feedURL) else {
                 self.publishAppUpdate(["phase": "error", "reason": "更新地址无效"])
                 return
             }
-            let cfg = URLSessionConfiguration.ephemeral
-            cfg.timeoutIntervalForRequest = 15
-            cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
-            var req = URLRequest(url: url)
-            req.setValue("iMrocket", forHTTPHeaderField: "User-Agent")
-            req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-            let sem = DispatchSemaphore(value: 0)
-            var respData: Data?
-            var respErr: Error?
-            URLSession(configuration: cfg).dataTask(with: req) { data, _, err in
-                respData = data; respErr = err; sem.signal()
-            }.resume()
-            _ = sem.wait(timeout: .now() + 20)
-            guard let data = respData, respErr == nil,
-                  let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-                  let info = AppUpdater.parseRelease(obj, arch: AppUpdater.currentArch()) else {
+            let proxyPort = AppUpdater.updateProxyPort(coreRunning: self.coreRunning, mixedPort: self.mixedPort())
+            func fetchJSON(_ url: URL, proxyPort: Int?) -> [String: Any]? {
+                let cfg = URLSessionConfiguration.ephemeral
+                cfg.timeoutIntervalForRequest = 15
+                cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+                AppUpdater.applyLocalProxy(cfg, port: proxyPort)
+                var req = URLRequest(url: url)
+                req.setValue("iMrocket", forHTTPHeaderField: "User-Agent")
+                req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+                let sem = DispatchSemaphore(value: 0)
+                var respData: Data?
+                var respErr: Error?
+                URLSession(configuration: cfg).dataTask(with: req) { data, _, err in
+                    respData = data; respErr = err; sem.signal()
+                }.resume()
+                _ = sem.wait(timeout: .now() + 20)
+                guard let data = respData, respErr == nil else { return nil }
+                return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            }
+            func fetchRelease(url: URL, isManifest: Bool, proxyPort: Int?) -> AppReleaseInfo? {
+                guard let obj = fetchJSON(url, proxyPort: proxyPort) else { return nil }
+                if isManifest {
+                    guard let rel = AppUpdater.manifestToRelease(obj) else { return nil }
+                    return AppUpdater.parseRelease(rel, arch: AppUpdater.currentArch())
+                }
+                return AppUpdater.parseRelease(obj, arch: AppUpdater.currentArch())
+            }
+            // 顺序：清单（优先走本机代理 → 直连）→ GitHub API（优先走本机代理 → 直连），避免 API 限流导致检查失败
+            var info: AppReleaseInfo? = nil
+            if proxyPort != nil { info = fetchRelease(url: manifestURL, isManifest: true, proxyPort: proxyPort) }
+            if info == nil { info = fetchRelease(url: manifestURL, isManifest: true, proxyPort: nil) }
+            if info == nil && proxyPort != nil { info = fetchRelease(url: apiURL, isManifest: false, proxyPort: proxyPort) }
+            if info == nil { info = fetchRelease(url: apiURL, isManifest: false, proxyPort: nil) }
+            guard let info = info else {
                 self.lock.lock(); self.pendingAppRelease = nil; self.lock.unlock()
                 self.publishAppUpdate(["phase": "error", "reason": "检查更新失败，请检查网络后重试（或最新 Release 缺少带 SHA-256 摘要的 DMG 资产）"])
                 return
@@ -2910,7 +2968,8 @@ final class NativeEngine: NSObject, ObservableObject {
             let downloader = AppUpdateDownloader(dest: URL(fileURLWithPath: dmgPath)) { pct, _ in
                 self.publishAppUpdate(["phase": "downloading", "percent": min(100, max(0, pct)), "latest": info.version])
             }
-            switch downloader.run(url: dlURL) {
+            let dlProxy = AppUpdater.updateProxyPort(coreRunning: self.coreRunning, mixedPort: self.mixedPort())
+            switch downloader.run(url: dlURL, proxyPort: dlProxy) {
             case .failure(let err):
                 try? FileManager.default.removeItem(atPath: tmpDir)
                 self.publishAppUpdate(["phase": "error", "reason": "下载失败：" + err.localizedDescription])

@@ -1,0 +1,59 @@
+name: Release Manifest
+
+# 发布 Release 后自动生成/刷新 latest.json 资产：
+# 应用内更新优先读取 https://github.com/<repo>/releases/latest/download/latest.json，
+# 不经过 GitHub API，避免共享出口 IP 触发匿名限流；字段与 GitHub Release API 对齐（version/tag/dmgName/dmgURL/digest/size/notes）。
+on:
+  release:
+    types: [published, edited]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to refresh (e.g. v2.0.1)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  manifest:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Build and upload latest.json
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ -z "${TAG:-}" ]; then
+            echo "no release tag, skip"
+            exit 0
+          fi
+          python3 - <<'PY'
+          import json, os, subprocess
+          repo = os.environ['REPO']; tag = os.environ['TAG']
+          rel = json.loads(subprocess.check_output(['gh', 'api', f'repos/{repo}/releases/tags/{tag}'], text=True))
+          dmg = None
+          for a in rel.get('assets', []):
+              if a.get('name', '').endswith('.dmg'):
+                  dmg = a
+                  break
+          if not dmg or not dmg.get('digest'):
+              raise SystemExit('release has no DMG asset with sha256 digest')
+          manifest = {
+              'version': tag.lstrip('v'),
+              'tag': tag,
+              'dmgName': dmg['name'],
+              'dmgURL': dmg['browser_download_url'],
+              'digest': dmg['digest'],
+              'size': dmg['size'],
+              'notes': (rel.get('body') or '')[:1500],
+              'publishedAt': rel.get('published_at'),
+          }
+          with open('latest.json', 'w', encoding='utf-8') as f:
+              json.dump(manifest, f, ensure_ascii=False, indent=2)
+          print(json.dumps({k: manifest[k] for k in ('version', 'tag', 'dmgName', 'digest', 'size')}, ensure_ascii=False))
+          PY
+          gh release upload "$TAG" latest.json --repo "$REPO" --clobber
