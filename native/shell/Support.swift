@@ -165,6 +165,137 @@ enum JSONFile {
     }
 }
 
+// MARK: - 长稳采样（原生壳常驻 72h 监测，schema 与 src/main/soak.ts 对齐）
+
+enum SoakStore {
+    static let maxSamples = 4320
+    static let retentionMs: Int64 = 72 * 3600 * 1000
+
+    static func statePath(_ userData: String = EnvPaths.userData) -> String { userData + "/soak-stats.json" }
+
+    static func round(_ v: Double, _ digits: Int) -> Double {
+        let p = pow(10.0, Double(digits))
+        return (v * p).rounded() / p
+    }
+
+    static func number(_ v: Any?) -> Double {
+        if let n = v as? NSNumber { return n.doubleValue }
+        if let d = v as? Double { return d }
+        if let i = v as? Int { return Double(i) }
+        if let s = v as? String, let d = Double(s) { return d }
+        return 0
+    }
+
+    static func sanitizeSample(_ raw: [String: Any]) -> [String: Any]? {
+        let t = number(raw["t"])
+        guard t.isFinite, t > 0 else { return nil }
+        func nonNeg(_ key: String) -> Double {
+            let n = number(raw[key])
+            return n.isFinite && n >= 0 ? n : 0
+        }
+        let core: Bool
+        if let b = raw["core"] as? Bool { core = b }
+        else if let n = raw["core"] as? NSNumber { core = n.boolValue }
+        else { core = false }
+        return [
+            "t": Int64(t.rounded()),
+            "rssMB": round(nonNeg("rssMB"), 1),
+            "heapMB": round(nonNeg("heapMB"), 1),
+            "handles": Int64(nonNeg("handles").rounded()),
+            "lagMs": round(nonNeg("lagMs"), 2),
+            "core": core,
+            "crashBytes": Int64(nonNeg("crashBytes").rounded())
+        ]
+    }
+
+    static func sanitizeState(_ raw: [String: Any], nowMs: Int64) -> (startedAt: Int64, samples: [[String: Any]]) {
+        guard let rawSamples = raw["samples"] as? [[String: Any]] else { return (nowMs, []) }
+        var samples: [[String: Any]] = []
+        for r in rawSamples {
+            if let s = sanitizeSample(r) { samples.append(s) }
+        }
+        samples.sort { number($0["t"]) < number($1["t"]) }
+        let lastT: Int64 = samples.last.map { Int64(number($0["t"])) } ?? 0
+        let minT = lastT - retentionMs
+        samples = samples.filter { Int64(number($0["t"])) >= minT }
+        if samples.count > maxSamples { samples = Array(samples.suffix(maxSamples)) }
+        let firstT: Int64 = samples.first.map { Int64(number($0["t"])) } ?? nowMs
+        let startedRaw = Int64(number(raw["startedAt"]))
+        var startedAt: Int64 = startedRaw > 0 ? startedRaw : firstT
+        if nowMs - startedAt > retentionMs { startedAt = firstT }
+        return (startedAt, samples)
+    }
+
+    @discardableResult
+    static func appendSample(path: String, sample raw: [String: Any], nowMs: Int64, maxSamples: Int = maxSamples, retentionMs: Int64 = retentionMs) -> Bool {
+        guard let sample = sanitizeSample(raw) else {
+            let state = sanitizeState(JSONFile.readDict(path), nowMs: nowMs)
+            return JSONFile.write(path, ["version": 1, "startedAt": state.startedAt, "samples": state.samples], permissions: 0o600)
+        }
+        let disk = JSONFile.readDict(path)
+        var state = sanitizeState(disk, nowMs: nowMs)
+        let t = Int64(number(sample["t"]))
+        let maxKeep = Swift.max(1, maxSamples)
+        let keepRetention = Swift.max(0, retentionMs)
+        let minT = t - keepRetention
+        var kept = state.samples.filter {
+            let st = Int64(number($0["t"]))
+            return st >= minT && st <= t + 1000
+        }
+        if let last = kept.last, Int64(number(last["t"])) == t { kept[kept.count - 1] = sample }
+        else { kept.append(sample) }
+        if kept.count > maxKeep { kept = Array(kept.suffix(maxKeep)) }
+        var startedAt = state.startedAt
+        if startedAt <= 0 || t - startedAt > keepRetention { startedAt = t }
+        state = (startedAt, kept)
+        return JSONFile.write(path, ["version": 1, "startedAt": state.0, "samples": state.1], permissions: 0o600)
+    }
+
+    /// 当前进程常驻内存（MB，保留 1 位）
+    static func currentRSSMB() -> Double {
+        var info = mach_task_basic_info()
+        var count = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info>.size / MemoryLayout<natural_t>.size)
+        let kr = withUnsafeMutablePointer(to: &info) { ptr -> kern_return_t in
+            ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { p in
+                task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), p, &count)
+            }
+        }
+        guard kr == KERN_SUCCESS else { return 0 }
+        return round(Double(info.resident_size) / 1048576.0, 1)
+    }
+
+    /// 当前进程打开的 fd 数量（句柄趋势监测）
+    static func openFDCount() -> Int {
+        let ent = (try? FileManager.default.contentsOfDirectory(atPath: "/dev/fd")) ?? []
+        return Swift.max(0, ent.count - 1)
+    }
+
+    /// 崩溃日志字节数（crash.log + 轮转文件）
+    static func crashBytes(userData: String = EnvPaths.userData) -> Int {
+        let fm = FileManager.default
+        var total = 0
+        for name in ["crash.log", "crash.log.1"] {
+            if let attrs = try? fm.attributesOfItem(atPath: userData + "/" + name),
+               let size = attrs[.size] as? NSNumber {
+                total += Swift.max(0, size.intValue)
+            }
+        }
+        return total
+    }
+
+    static func makeSample(core: Bool, crashBytes: Int, nowMs: Int64) -> [String: Any] {
+        [
+            "t": nowMs,
+            "rssMB": currentRSSMB(),
+            "heapMB": 0.0,
+            "handles": openFDCount(),
+            "lagMs": 0.0,
+            "core": core,
+            "crashBytes": Swift.max(0, crashBytes)
+        ]
+    }
+}
+
 // MARK: - mihomo / sing-box 控制器 HTTP 客户端（同步封装，仅在后台队列调用）
 
 enum ControllerHTTP {

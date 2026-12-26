@@ -435,6 +435,28 @@ check(AppUpdater.shellQuote("/Applications/i Mrocket's.app") == "'/Applications/
 let missingDmg = AppUpdater.install(dmgPath: tmpRoot + "/missing.dmg", targetDir: tmpRoot, currentVersion: "2.0.1", expectedVersion: "2.0.2")
 check(!missingDmg.ok && !missingDmg.reason.isEmpty, "install rejects missing dmg without touching target")
 
+// MARK: - 长稳采样（SoakStore）离线单测
+let soakPath = tmpRoot + "/soak-stats.json"
+let s1 = SoakStore.makeSample(core: true, crashBytes: 128, nowMs: 1_000_000)
+check(SoakStore.appendSample(path: soakPath, sample: s1, nowMs: 1_000_000), "SoakStore writes first sample")
+let soakDisk1 = JSONFile.readDict(soakPath)
+let soakSamples1 = (soakDisk1["samples"] as? [[String: Any]]) ?? []
+check((soakDisk1["version"] as? Int) == 1 && soakSamples1.count == 1 && (soakDisk1["startedAt"] as? NSNumber) != nil,
+      "SoakStore state has version/startedAt/samples")
+check((s1["rssMB"] as? Double ?? 0) > 0 && (s1["handles"] as? Int ?? -1) >= 0, "SoakStore makeSample collects real RSS and fd count")
+for i in 0..<5 {
+    let sample = SoakStore.makeSample(core: false, crashBytes: 256, nowMs: 1_000_000 + Int64(i) * 60_000)
+    _ = SoakStore.appendSample(path: soakPath, sample: sample, nowMs: 1_000_000 + Int64(i) * 60_000, maxSamples: 3, retentionMs: 10 * 60_000)
+}
+let soakSamples2 = (JSONFile.readDict(soakPath)["samples"] as? [[String: Any]]) ?? []
+check(soakSamples2.count == 3, "SoakStore caps samples to maxSamples")
+let soakTs = soakSamples2.map { SoakStore.number($0["t"]) }
+check(soakTs == soakTs.sorted(), "SoakStore keeps samples time-sorted")
+try? Data("{not-json".utf8).write(to: URL(fileURLWithPath: soakPath))
+let recover = SoakStore.makeSample(core: true, crashBytes: 0, nowMs: 2_000_000)
+check(SoakStore.appendSample(path: soakPath, sample: recover, nowMs: 2_000_000), "SoakStore recovers from corrupt state file")
+check(((JSONFile.readDict(soakPath)["samples"] as? [[String: Any]]) ?? []).count == 1, "SoakStore resets corrupt state to one valid sample")
+
 try? fm.removeItem(atPath: tmpRoot)
 print("SWIFT_NATIVE_TESTS_SUMMARY pass=\(passCount) fail=\(failCount)")
 exit(failCount == 0 ? 0 : 1)

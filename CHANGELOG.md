@@ -4,6 +4,25 @@
 
 ## [2.0.1] - 2026-12-26（紧凑底栏滚动收缩修复 · 手册对照）
 
+### 增补（2026-12-26 晚·第三轮）：首页双卡等高 · 原生长稳采样 · 文档收口
+
+#### Added
+
+- **原生壳长稳采样**：新增 `SoakStore`（`native/shell/Support.swift`）与 60s 定时器（`native/shell/Engine.swift` `soakTick()`）。原生壳常驻即可采集进程 RSS、打开 fd 句柄、内核运行态与 crash.log 字节数，按 `src/main/soak.ts` 相同 schema 原子写入 `soak-stats.json`（0600，72h / 4320 条窗口），支持乱序排序、同时间戳去重、窗口裁剪与损坏文件自动恢复。至此 72h 真实样本不再依赖 Electron Studio 挂机。
+- **首页「智能选优 / 健康自愈」双卡等高**：说明文字统一 `lineLimit(2)` + `minHeight: 32` 两行预留，卡片使用 `maxHeight: .infinity, alignment: .topLeading` 对齐，解决一行文案卡与两行文案卡一高一矮的问题。
+
+#### Changed
+
+- 文档收口：`README.md`、`docs/FEATURE-MATRIX.md` 将「外观配色」标记为已完成（固定跟随系统浅/深色，不提供自定义配色），「云同步」如实标记未实现；`docs/USER-GUIDE.md` 将 `imrocket://color` 标为已停用兼容项；`docs/SOAK-72H-STATUS.md` 更新原生壳采样接线状态与仍待 72h 积累的诚实说明。
+- 全仓复查公开文档：README / CHANGELOG / LICENSE / docs / THIRD-PARTY-NOTICES 中无对比性口号与品牌字样；源码未发现 TODO/FIXME 标记。
+
+#### Verified
+
+- 新增 `tests/native-soak-cards.test.cjs`（9/0）：双卡对齐/两行预留/等宽高等静态断言 + 原生壳 SoakStore 与 60s 定时器接线断言 + 长稳文档状态断言。
+- Swift 原生壳离线单测：**pass=83 fail=0**（新增 SoakStore 7 项）。
+- 门禁：`node-edit` 13/0、`modal-ux` 11/0、`v171-xig-native` 32/0、`source-invariants` 77/0、`i18n-full` 7/0、`author` 7/0、`theme`、`urlscheme-full` 等通过。
+
+
 ### 增补（2026-12-26 晚·第二轮）：设置/底栏细节 · 作者与许可 · 原生单节点编辑
 
 #### Added

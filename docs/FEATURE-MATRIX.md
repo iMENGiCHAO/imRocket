@@ -54,7 +54,8 @@
 | 应用内更新 | ✅ | 设置 →「应用更新」：检查 GitHub Releases → 应用内下载并校验（SHA-256 + codesign + 包 ID + 版本号）→ 备份旧版 → 替换 → 自动重启 |
 | 全局快捷键 | ✅ | Carbon `RegisterEventHotKey` |
 | 单实例锁 | ✅ | 同机只允许一个实例运行，重复启动唤起已有实例 |
-| 深色 / 浅色外观 | ✅ | 跟随系统，语义化 token |
+| 深色 / 浅色外观 | ✅ | 固定跟随系统浅色/深色，语义化 token，不提供自定义配色 |
+| 长稳采样（原生壳） | ✅ | `native/shell/Support.swift` `SoakStore`、`native/shell/Engine.swift` 60s 定时器 | 原生壳常驻即写入 `soak-stats.json`（与 Electron `soak.ts` 同 schema，原子写 0600，72h / 4320 条窗口，损坏自动恢复），`npm run soak:report` 可直接读取 |
 
 ## 五、自动化与开放能力
 
@@ -74,9 +75,9 @@
 | Developer ID 签名与公证 | ⚠️ 未做 | 当前为 ad-hoc 签名，首次打开需在「隐私与安全性」放行；没有付费 Apple 开发者证书 |
 | 系统级 VPN（Network Extension） | ⚠️ 未做 | TUN 通过管理员授权助手 + pf 实现，不是 NEPacketTunnelProvider |
 | 多内核并行 | 🚧 评估完成，未实施 | 见 `docs/MULTI-KERNEL-FEASIBILITY.md`（结论：短期不做，先做协议能力检测与一键切换） |
-| 72 小时真实长稳样本 | 🚧 进行中 | 采样器与报告脚本已具备，模拟与混沌测试通过；原生壳尚未接采样器，真实 72h 样本待积累，见 `docs/SOAK-72H-STATUS.md` |
-| 外观配色方案 | 🚧 规划中 | 自定义配色 token + 分享链接 |
-| 端到端加密云同步 | 🚧 规划中 | 计划提供端到端加密的同步方案 |
+| 72 小时真实长稳样本 | 🚧 进行中 | 采样器已接入原生常驻壳，真实 72h 样本随日常运行自动积累；目前尚无连续 72h 实测结论，见 `docs/SOAK-72H-STATUS.md` |
+| 自定义外观配色 | ✅ 已收口 | 产品固定跟随系统浅/深色，不提供自定义配色；旧配色入口返回明确不支持提示，文档不再宣传 |
+| 端到端加密云同步 | 🚧 未实现 | 当前所有配置/订阅仅保存在本机，不做云同步宣传 |
 | 长尾协议（Juicity / Mieru / Brook 等） | 🚧 视内核支持 | 内核支持后按配置生成适配补齐 |
 
 ## 七、验证与质量门禁

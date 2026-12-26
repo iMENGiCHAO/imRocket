@@ -1159,12 +1159,15 @@ struct HomeTabView: View {
                 }
 
                 // 3. 智能工具双卡：一键选优 + 一键体检（原生守护）
-                HStack(spacing: 12) {
+                // 两张卡按最高内容对齐高度：说明文字统一预留两行高度，避免一行/两行导致卡片一高一矮
+                HStack(alignment: .top, spacing: 12) {
                     VStack(alignment: .leading, spacing: 8) {
                         Label("智能选优", systemImage: "bolt.fill")
                             .font(.system(size: 13, weight: .semibold)).foregroundStyle(XTheme.blue)
                         Text("自动测速并切换到最快节点")
                             .font(.system(size: 11.5)).foregroundStyle(.secondary)
+                            .lineLimit(2)
+                            .frame(minHeight: 32, alignment: .topLeading)
                             .fixedSize(horizontal: false, vertical: true)
                         Button("自动选最快") {
                             engine.pickFastest { ok, name, d in
@@ -1175,7 +1178,7 @@ struct HomeTabView: View {
                         .buttonStyle(XPrimaryButtonStyle(height: 32))
                         .disabled(!engine.uiCoreRunning)
                     }
-                    .padding(14).frame(maxWidth: .infinity, alignment: .leading).cardSurface()
+                    .padding(14).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).cardSurface()
 
                     VStack(alignment: .leading, spacing: 8) {
                         Label("健康自愈", systemImage: "stethoscope")
@@ -1183,12 +1186,13 @@ struct HomeTabView: View {
                         Text(engine.uiConnected ? "30s 自动巡检中 · " + friendlyAction(engine.uiLastAction) : "一键检查内核、代理与节点")
                             .font(.system(size: 11.5)).foregroundStyle(.secondary)
                             .lineLimit(2)
+                            .frame(minHeight: 32, alignment: .topLeading)
                             .fixedSize(horizontal: false, vertical: true)
                         Button(healing ? "正在体检…" : "一键体检修复") { runHeal() }
                             .buttonStyle(XSecondaryButtonStyle(height: 32))
                             .disabled(healing)
                     }
-                    .padding(14).frame(maxWidth: .infinity, alignment: .leading).cardSurface()
+                    .padding(14).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).cardSurface()
                 }
 
                 if !healNote.isEmpty {

@@ -38,6 +38,7 @@ final class NativeEngine: NSObject, ObservableObject {
     private var guardTimer: DispatchSourceTimer?
     private var autoUpdateTimer: DispatchSourceTimer?
     private var ratesTimer: DispatchSourceTimer?
+    private var soakTimer: DispatchSourceTimer?
     private var childProc: Process?
     private var lastProbeFailed = false
     private var lastCoreRestartAt: TimeInterval = 0
@@ -121,6 +122,7 @@ final class NativeEngine: NSObject, ObservableObject {
         guardTimer?.cancel()
         autoUpdateTimer?.cancel()
         ratesTimer?.cancel()
+        soakTimer?.cancel()
         controlServer?.stop()
         if lockFD >= 0 { close(lockFD) }
     }
@@ -380,6 +382,20 @@ final class NativeEngine: NSObject, ObservableObject {
         rt.setEventHandler { [weak self] in self?.ratesTick() }
         rt.resume()
         lock.lock(); ratesTimer = rt; lock.unlock()
+
+        // 长稳采样：原生壳常驻时每 60s 落一条 soak-stats.json（与 Studio 同一 schema），才能积累真实 72h 样本
+        let st = DispatchSource.makeTimerSource(queue: queue)
+        st.schedule(deadline: .now() + 5, repeating: 60, leeway: .seconds(5))
+        st.setEventHandler { [weak self] in self?.soakTick() }
+        st.resume()
+        lock.lock(); soakTimer = st; lock.unlock()
+    }
+
+    private func soakTick() {
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        lock.lock(); let running = coreRunning; lock.unlock()
+        let sample = SoakStore.makeSample(core: running, crashBytes: SoakStore.crashBytes(userData: userData), nowMs: nowMs)
+        _ = SoakStore.appendSample(path: SoakStore.statePath(userData), sample: sample, nowMs: nowMs)
     }
 
     func uiAppear() {
