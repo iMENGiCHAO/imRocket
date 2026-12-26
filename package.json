@@ -1,7 +1,7 @@
 {
   "name": "imrocket",
   "version": "2.0.1",
-  "description": "iMrocket — Shadowrocket 风格桌面代理客户端（mihomo 内核）",
+  "description": "iMrocket — 原生优先的 macOS 桌面代理客户端（mihomo / sing-box 双内核，带流量账本与本地 MCP）",
   "main": "./out/main/index.js",
   "author": {
     "name": "梦哥 (iMENGiCHAO)",

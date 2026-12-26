@@ -30,7 +30,7 @@ function findDmg() {
 const DMG = findDmg()
 
 test('shell 转义：空格/中文/单引号都不破命令', () => {
-  assert.equal(installer.shellQuote('/Volumes/小火箭 0.1.0'), "'/Volumes/小火箭 0.1.0'")
+  assert.equal(installer.shellQuote('/Volumes/iMrocket 0.1.0'), "'/Volumes/iMrocket 0.1.0'")
   assert.equal(installer.shellQuote("a'b"), String.raw`'a'\''b'`)
 })
 

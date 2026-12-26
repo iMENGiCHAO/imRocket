@@ -5,7 +5,7 @@ import Icon from '../components/Icon.vue'
 import NavBar from '../components/NavBar.vue'
 import IosSelect from '../components/IosSelect.vue'
 
-// 场景（Shadowrocket 手册 §376 / §346）：
+// 场景（Wi-Fi / 网关自动切换）：
 // 按当前网络连接类型（Wi-Fi / 蜂窝数据 / 默认）自动切换全局路由模式，并选择对应的节点或分组、配置文件。
 type Kind = 'wifi' | 'cellular' | 'default'
 type RMode = 'rule' | 'global' | 'direct'

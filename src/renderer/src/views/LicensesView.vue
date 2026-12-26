@@ -45,7 +45,7 @@ function openSheet(which: 'gpl' | 'notices') { sheet.value = which }
     <div class="group">
       <div class="row no-icon">
         <div class="row-main"><div class="row-title">iMrocket</div>
-          <div class="row-sub">MIT License · 不包含 Shadowrocket 代码或素材</div></div>
+          <div class="row-sub">MIT License · 独立实现，不含第三方客户端代码或素材</div></div>
         <span class="row-value">{{ info?.version || '—' }}</span>
       </div>
       <div class="row no-icon">

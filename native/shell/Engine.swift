@@ -568,7 +568,7 @@ final class NativeEngine: NSObject, ObservableObject {
         }
         setBusy("正在断开…")
         defer { setBusy("") }
-        // 1. 先停内核再还原系统代理（与原版一致的断开顺序），系统代理先指向已停的内核窗口极短，随后立即还原
+        // 1. 先停内核再还原系统代理（既有的断开顺序），系统代理先指向已停的内核窗口极短，随后立即还原
         let s = settings()
         let tunOn = ((s["tun"] as? [String: Any])?["enable"] as? Bool) ?? false
         if tunOn || HelperBridge.status().coreAlive {
@@ -2286,7 +2286,7 @@ final class NativeEngine: NSObject, ObservableObject {
         return (ok, ok ? "" : "控制器切换失败，节点名可能不存在")
     }
 
-    // MARK: - URL Scheme（imrocket://、shadowrocket://、sub://）
+    // MARK: - URL Scheme（imrocket://、历史兼容前缀、sub://）
 
     func handleScheme(_ urlStr: String) {
         guard let comps = URLComponents(string: urlStr) else { return }

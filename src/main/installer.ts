@@ -101,7 +101,7 @@ export function findAppIn(mountPoint: string): string | null {
   try { entries = fs.readdirSync(mountPoint) } catch { return null }
   const apps = entries.filter(e => e.endsWith('.app'))
   if (!apps.length) return null
-  const preferred = apps.find(e => /iMrocket|imrocket|小火箭|shadowrocket|rocket/i.test(e))
+  const preferred = apps.find(e => /iMrocket|imrocket|rocket/i.test(e))
   return path.join(mountPoint, preferred || apps[0])
 }
 

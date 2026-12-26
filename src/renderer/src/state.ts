@@ -246,7 +246,7 @@ export async function loadSettings(): Promise<void> {
   S.sortMode = st.sortByPing ? 'delay' : (st.sortMode === 'name' ? 'name' : st.sortMode === 'delay' ? 'delay' : 'default')
 }
 
-/** 切换排序模式并持久化（小火箭设置 > 订阅 > 根据 Ping 排序 与之联动） */
+/** 切换排序模式并持久化（排序设置与按延迟排序联动） */
 export async function setSortMode(mode: 'default' | 'delay' | 'name'): Promise<void> {
   S.sortMode = mode
   try {
@@ -378,7 +378,7 @@ export async function testAll(): Promise<void> {
       await new Promise((r) => setTimeout(r, 0))
     }
     const okCount = Object.values(S.delays).filter((d) => typeof d === 'number').length
-    // 测速完自动按延迟从低到高重排并持久化（未测/超时排最后）—— 与 iOS 小火箭一致；
+    // 测速完自动按延迟从低到高重排并持久化（未测/超时排最后）；
     // 之前只改内存态，重启就回到默认顺序，几百个节点又要重新翻。
     const keepName = S.sortMode === 'name'
     if (!keepName) await setSortMode('delay')

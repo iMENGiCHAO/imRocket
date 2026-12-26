@@ -61,7 +61,7 @@ test('install?url=<订阅地址>', () => {
   const r = parseSchemeUrl('shadowrocket://install?url=' + encodeURIComponent('https://example.com/sub2'))
   eq(r, { kind: 'sub', value: 'https://example.com/sub2' })
 })
-test('add/sub://<base64>（小火箭订阅格式）', () => {
+test('add/sub://<base64>（常见订阅格式）', () => {
   const b64 = Buffer.from('https://example.com/sub3').toString('base64')
   const r = parseSchemeUrl('shadowrocket://add/sub://' + b64)
   eq(r, { kind: 'sub', value: 'https://example.com/sub3' })

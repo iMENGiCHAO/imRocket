@@ -48,7 +48,7 @@ src/main/
 ├── script.ts            JS 脚本：Worker 线程 + node:vm 双隔离、$httpClient/$task、存储快照回放
 ├── ruletypes.ts         规则类型能力分层（native / MITM 等效 / invalid）
 ├── rule-test.ts / rules-io.ts / node-refs.ts      规则命中测试、导入导出、节点引用
-├── url-scheme.ts        shadowrocket:// / sub:// / imrocket:// 解析、回执与回调
+├── url-scheme.ts        imrocket:// / sub:// / 历史兼容前缀 解析、回执与回调
 ├── security.ts          导航/开窗/webview/权限/下载拦截
 ├── crash.ts             全局异常兜底、崩溃日志、渲染进程恢复
 ├── tray.ts / tray-icon.ts / autostart.ts / updater.ts
@@ -133,7 +133,7 @@ SIGTERM/SIGINT/SIGHUP 也走同一套收尾逻辑，避免终端退出、系统�
 2. 代理组：内置 `PROXY`、`AUTO` + 用户自定义分组 + 订阅自带分组；自定义组支持成员范围、订阅限定、正则筛选、策略组参数（url/interval/tolerance/lazy）；
 3. 规则分层（自上而下首次命中生效）：
    1. 禁用 STUN 时的端口拦截规则（可选）；
-   2. 模块规则（Shadowrocket 契约：模块规则优先）；
+   2. 模块规则（模块规则优先）；
    3. 局域网/私有地址直连规则 `LAN_DIRECT_RULES`（防断网）；
    4. 需直连的国外服务 `DIRECT_SERVICE_RULES`（NVIDIA 等）；
    5. 用户自定义规则 + 规则集 + 场景规则（`MATCH` 统一移到链尾兜底）；
@@ -200,7 +200,7 @@ CI（`.github/workflows/ci.yml`）在 `macos-latest` 执行 `npm ci`、泄密门
 - `electron-builder.yml`：
   - `appId: com.imengichao.imrocket`，`mac.minimumSystemVersion: 13.0`；
   - `extraResources` 打包 `resources/bin`（双架构 mihomo）、`resources/geo`、`resources/licenses` 与第三方声明；
-  - macOS 目标 `dmg` / `universal`，注册 `shadowrocket` 与 `imrocket` URL Scheme；
+  - macOS 目标 `dmg` / `universal`，注册 `imrocket` 与历史兼容 URL Scheme；
   - `hardenedRuntime: true` + `build/entitlements.mac.plist`；`asar: true`；应用名「iMrocket」；
 - `scripts/after-pack.cjs`：校验 x64 / arm64 内核与 geo 数据齐全，chmod 755 并 ad-hoc 签名；
 - `scripts/after-sign.cjs`：有 Developer ID 则正式签名；同时提供 `APPLE_ID` / `APPLE_APP_SPECIFIC_PASSWORD` / `APPLE_TEAM_ID` 时自动公证并装订；无证书则 ad-hoc 签名并明确告警。
@@ -224,7 +224,7 @@ npm run dist
 - **性能专项（v0.5.0）**：`i18n.ts` 去掉英文词典静态导入，`loadEnglishDict()` 动态 `import('./i18n-dict')` 并在完成后重建 `PHRASES` 子串兜底表；`applyLanguage` 异步化并用 `langSeq` 防竞态，仅英文模式挂 `MutationObserver`、切回中文立即 `disconnect` 并置空；`App.vue` 的 `HomeView`（带 `ViewLoading` 火箭占位）与 `GlobalSearch` 改为 `defineAsyncComponent` 按需加载（首屏主包 472→290 KB）；`ensureGeoData()` 改为异步并发复制 geo 文件，`app.whenReady` 先 `createWindow()`/`installAppMenu()`，配置重建与 geo 部署延后到 `ready-to-show`（1.5 秒兜底），`startKernel()` 前才 `await geoReady`；`app.commandLine.appendSwitch('enable-features', 'NetworkServiceInProcess2')` 将网络服务合并进 Browser 进程（空闲 2–3 进程）；首页宽屏新增「运行状态」卡（PID/内核版本/启动时间/混合端口/路由模式/DNS 模式/应用内存/句柄与延迟，`soakStats` 30 秒可见时轮询、卸载清理），配置页与数据页宽屏改双列栅格；`scripts/perf-bench.cjs` 固定流程复测冷启动与空闲 4 秒进程数/工作集/JS 堆，结果见 [PERFORMANCE.md](PERFORMANCE.md)。
 - **协议与订阅生态（v0.6.0）**：新增 `request-options.ts` 作为订阅请求头与 Mux 的 SSOT（`normalizeSubHeaders` 限制 20 项、token 名称、禁止 Host/Connection/UA 等传输层头与 CRLF，`sanitizeUserAgent` 去控制字符，`resolveSubRequest` 实现单订阅覆盖全局，`normalizeMuxSettings` 归一协议与 1–128/1–64 边界，`applyMuxToProxies` 仅作用于 SS/VMess/VLESS/Trojan/SOCKS5/HTTP、节点自带参数优先且全局关闭时不固化默认字段）。`store.ts` 新增 `subHeaders` / `mux` 默认与迁移归一；`index.ts` 的 `settings:set` / `sub:updateMeta` 校验新增字段，所有订阅抓取路径（新增/刷新/全部更新/自动更新）统一经 `resolveSubRequest` 并由 `fetchSubUrl` 透传请求头；直连与代理下载均支持跨域重定向剥离 `Authorization`/`Cookie`/`Proxy-Authorization`。`subscription.ts` 补全 sing-box 出站字段（SS/VMess/VLESS/Trojan multiplex 与 packet-encoding、hy2 server_ports/hop/up/down/fp、tuic disable-sni/reduce-rtt/udp-over-stream/heartbeat、WireGuard ip/ipv6 与 32 字节密钥校验、SOCKS5/HTTP 出站、ws 自定义头/max_early_data、httpupgrade/h2/http）、坏 REALITY 公钥退化普通 TLS、坏 WireGuard 密钥跳过，新增 `parseSingBoxConfig(report)` 与 `validateSingBoxConfig()` 返回跳过原因与结构错误；`buildConfig` 深拷贝节点后归一 wireguard 旧字段（`peer-public-key`→`public-key`、`address`→`ip`）并应用 Mux。分享链接往返补齐 hy2 `up/down/hop-interval/fp`、tuic `udp_over_stream` 与 trojan/vmess 传输层。渲染层在设置页高级区新增「订阅请求头」「多路复用 (Mux)」弹层，在订阅编辑弹层新增单订阅 UA/请求头，`header-utils.ts` 共用文本解析并补齐中英文词条。
 - **DNS 查询日志与界面细节（v0.6.1）**：`dnslog.ts` 改为优先调用 mihomo 控制器 `GET /dns/query?name=...&type=A`（Bearer secret，A 成功但无记录时再查 AAAA，控制器超时 1500ms）；120ms 内内核未响应即并发直连配置中的 DoH JSON API 兜底（`dns.alidns.com` / `dns.google` 的 `/dns-query` 自动映射到 `/resolve`，`doh.pub` 保留），内核成功时不会额外发 DoH 请求；最后保留旧 UDP / 系统 DNS 兜底。`streams.ts` 在 start/stop 注入 / 清理控制器端口与密钥，`index.ts` 7 处 DNS 配置统一合并 `nameserver + fallback`。preload 将 `{enabled, entries}` 归一为数组，`LogsView.vue` 每 2 秒轮询（仅 DNS 标签且页面可见）、支持手动查询 / 搜索 / 清空 / 一键开启，错误前缀清洗为纯中文；`DataView.vue` 增加直达入口。`store.ts` 默认 `dnsLog=true`，schema 升至 7（`v6ToV7` 一次性置 true，之后尊重用户关闭）。`build/icon.png`（1024 RGBA）、`build/icon.icns` 与侧栏 `logo.png`（256 RGBA）四角 alpha=0；`icon-gate.test.cjs` 增加透明度门禁。`style.css` 内容区 1440px 居中、双列栅格 `align-items:start`，暗色 `:root` 补 `--fg` / `--fg-2`；`HomeView.vue` 快捷工具在宽屏收为紧凑胶囊。
-- **平台差距（v0.6.1 审计）**：尚未购买 Developer ID 签名/公证，TUN 仍走管理员授权助手而非 Network Extension 或持久化特权 helper，仍缺 kill switch；v0.6.1 修复了 DNS 查询日志、透明图标与宽屏暗色可读性，v0.6.0 补齐协议与订阅生态（sing-box 字段补全/校验、订阅自定义 UA/请求头、Mux），v0.5.0 已补齐性能专项（懒加载、启动关键路径、宽屏信息密度与实测基准），v0.4.2 已补齐事件驱动场景监听与 72 小时长稳/切网混沌验证，v0.4.1 已补齐 DNS 进阶配置 UI、统一校验与 mihomo 预检/透传往返，v0.4.0 已补齐备份口令加密与 rule-provider 下载校验/失败保留旧缓存/自动退避，v0.3.1 已补齐脚本 Worker 隔离与网络 API、加密 DNS 默认预设、DNS/IPv6 泄漏体检，v0.3.0 已完成更新代理回退/签名校验；完整竞品差距与路线图见 [COMPETITIVE-AUDIT-2026-12.md](COMPETITIVE-AUDIT-2026-12.md)；
+- **平台差距（v0.6.1 审计）**：尚未购买 Developer ID 签名/公证，TUN 仍走管理员授权助手而非 Network Extension 或持久化特权 helper，仍缺 kill switch；v0.6.1 改进 DNS 查询日志、透明图标与宽屏暗色可读性，v0.6.0 补齐协议与订阅生态（sing-box 字段补全/校验、订阅自定义 UA/请求头、Mux），v0.5.0 已补齐性能专项（懒加载、启动关键路径、宽屏信息密度与实测基准），v0.4.2 已补齐事件驱动场景监听与 72 小时长稳/切网混沌验证，v0.4.1 已补齐 DNS 进阶配置 UI、统一校验与 mihomo 预检/透传往返，v0.4.0 已补齐备份口令加密与 rule-provider 下载校验/失败保留旧缓存/自动退避，v0.3.1 已补齐脚本 Worker 隔离与网络 API、加密 DNS 默认预设、DNS/IPv6 泄漏体检，v0.3.0 已完成更新代理回退/签名校验；完整能力与已知边界见 [FEATURE-MATRIX.md](FEATURE-MATRIX.md)；
 - 规则类型 `USER-AGENT` / `URL-REGEX` / `PROTOCOL` 与内容类型拒绝策略依赖 MITM 等效实现；
 - 发布包为 universal，但仓库默认产物是 ad-hoc 签名；对外分发需自备 Developer ID 证书并配置公证凭据；
 - 当前截图文档基于隔离测试实例生成，新增界面截图时请继续保持假数据与脱敏。

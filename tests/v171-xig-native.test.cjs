@@ -1,6 +1,6 @@
 'use strict'
 /**
- * v1.7.1 原生 X / Instagram 风格与交互超越小火箭门禁
+ * v1.7.1 原生 X / Instagram 风格与交互门禁
  * 锁定：XTheme 统一 Token、国旗头像与历史延迟、单节点测速、实时速率曲线、
  * 骨架微光、详情/添加订阅底部 Sheet 抓手、左滑/菜单动作、主题切换、CSS 微交互层。
  */
@@ -17,7 +17,7 @@ const eng = read('native/shell/Engine.swift')
 const css = read('src/renderer/src/style.css')
 const runAll = read('tests/run-all.sh')
 
-console.log('== v1.7.1 原生 X/IG 视觉与超越小火箭交互 ==')
+console.log('== v1.7.1 原生 X/IG 视觉与交互 ==')
 
 ok(ui.includes('enum XTheme') && ui.includes('0.114, green: 0.608, blue: 0.941'), '原生统一 XTheme 设计 Token 与 #1D9BF0 X 蓝')
 ok(ui.includes('static func flagEmoji(for name: String)') && ui.includes('struct NodeAvatar'), '节点国家 Emoji 国旗识别与柔和首字头像')
@@ -32,7 +32,7 @@ ok(eng.includes('uiRateHistory') && eng.includes('hist.removeFirst(hist.count - 
 ok(eng.includes('let histArr =') && eng.includes('items.append(NodeItem(id: n, name: n, type: t, delay: (lastDelay ?? 0) > 0 ? lastDelay : nil'), '节点列表直接填充内核 history 最新延迟（不再恒为 nil 显示 --）')
 ok(eng.includes('func testSingleDelay(_ name: String') && ui.includes('engine.testSingleDelay('), 'Engine 与原生 UI 接入单节点即时测速')
 
-// 首页：小火箭式服务器列表直达 + 下拉刷新 + 快捷工具
+// 首页：服务器列表直达 + 下拉刷新 + 快捷工具
 ok(ui.includes('var visibleNodes: [NodeItem]') && ui.includes('Text("服务器")') && ui.includes('.refreshable { await refreshPreviewAsync() }'), '首页内嵌可直达切换的服务器列表并支持下拉刷新')
 ok(ui.includes('chooseNode(item)') && ui.includes('runSingleTest(item)'), '首页节点行点击切换、延迟胶囊单独测速')
 

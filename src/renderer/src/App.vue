@@ -417,7 +417,7 @@ onMounted(async () => {
     void loadProxyStatus()
   }))
   offs.push(window.api.onSubsUpdated(() => { void loadSubs(); void loadProxies() }))
-  // URL Scheme（shadowrocket:// / sub://）唤起：节点/订阅导入、连通性测试由渲染层执行，
+  // URL Scheme（历史兼容前缀 / sub://）唤起：节点/订阅导入、连通性测试由渲染层执行，
   // 完成后 schemeDone 回执主进程（主进程据此决定 autoclose 与 X-callback-url 回调）
   offs.push(window.api.onSchemeUrl(async (d: any) => {
     const reqId = d && typeof d.reqId === 'number' ? d.reqId : null

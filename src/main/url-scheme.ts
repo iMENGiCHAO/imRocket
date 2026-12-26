@@ -1,7 +1,7 @@
 /**
  * URL Scheme 解析 + X-callback-url 构造（纯函数，无 electron 依赖，便于单测）
  *
- * 严格对齐小火箭手册《URL-Schemes》章节（README.md 1799–1866 行），手册列出的全部动作：
+ * 支持的 URL Scheme 动作：
  *   connect | open                启动 VPN 隧道
  *   disconnect | close            停止 VPN 隧道
  *   toggle                        切换 VPN 开关状态
@@ -139,7 +139,7 @@ export function parseSchemeUrl(raw: string): SchemeAction | null {
   if (!raw || typeof raw !== 'string') return null
   const s = raw.trim()
 
-  // sub://<base64>：小火箭订阅格式（也允许 sub://https://... 与 sub://<裸 base64 的 URL>）
+  // sub://<base64>：常见订阅格式（也允许 sub://https://... 与 sub://<裸 base64 的 URL>）
   const subM = /^sub:\/\/(.*)$/i.exec(s)
   if (subM) {
     const body = decodeLoose(subM[1].replace(/^\/+/, ''))

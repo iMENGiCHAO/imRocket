@@ -16,7 +16,7 @@
 
 负载条件：200 个 SS 节点订阅 + `GEOIP,CN` / `GEOSITE,cn` 规则，预热 geo 数据库，假 `networksetup` 与独立动态端口隔离运行。重构前基线包取自本地旧版 universal DMG（SHA-256 `61c8fbc6…` 与当时 GitHub Release 完全一致），最终版为三轮重构后 universal 包，两者均放 `/tmp` 内置盘测试。
 
-| 指标 | 重构前原版（同口径中位数） | 三轮极限重构后（同口径中位数） | 变化 |
+| 指标 | 重构前（同口径中位数） | 三轮极限重构后（同口径中位数） | 变化 |
 | --- | --- | --- | --- |
 | 冷启动到 `/ping` 响应 | 2924.2 ms | **171.4 ms** | **-94.1%** |
 | `/on` 触发到内核进程就绪 | 12871.9 ms | 13762.6 ms | +6.9%（未改善，波动区间） |
@@ -61,11 +61,11 @@
   - `tests/e2e-native-isolated.cjs`：**41/41 PASS**（双架构、worker rebuild、真 mihomo 拉起、HTTP 代理真实转发、模式切换、双实例互斥、`/off` 还原）；
   - `tests/e2e-free-pool-isolated.cjs`：**11/11 PASS**（免费源抓取、延迟测活过滤死节点、禁用源跳过）；
   - `tests/e2e-secret-401-isolated.cjs`：**3/3 PASS**（控制器密钥文件被删后 40 秒内内核无 401 重启循环）。
-- **线上无损热切换验证**：替换 `/Applications/iMrocket.app` 后仅 `SIGKILL` 旧原生壳（绕过 `shutdownForQuit` 避免杀内核/还原系统代理），新版以 `--menubar` 拉起并接管原 mihomo **PID 69290（全程未重启）**，`https://www.gstatic.com/generate_204` 经 `127.0.0.1:7897` 实测返回 **204（0.17s）**。原版已备份至 `/tmp/iMrocket-orig-backup.app`。
+- **线上无损热切换验证**：替换 `/Applications/iMrocket.app` 后仅 `SIGKILL` 旧原生壳（绕过 `shutdownForQuit` 避免杀内核/还原系统代理），新版以 `--menubar` 拉起并接管原 mihomo **PID 69290（全程未重启）**，`https://www.gstatic.com/generate_204` 经 `127.0.0.1:7897` 实测返回 **204（0.17s）**。旧版已备份至 `/tmp/iMrocket-orig-backup.app`。
 
 ## 五、UI / UX 升级与前后对比
 全部视觉升级使用原生 SwiftUI 代码实现，未引入任何 3D、粒子或滚动动画：
 - 首页 Hero 速率区重构为 Apple 风格主指标层级：下载速率 20pt 圆角等宽粗体作为主数字，上传速率 14pt 次级展示，右侧留白曲线，去掉冗余的「活动连接数」「轻量常驻守护中 ·」等视觉噪音文案。
 - 未连接副标题从「轻量常驻守护中 · 点击右侧开关开启连接」精简为「点击开关开启连接」；节点/订阅/设置页底部提示精简为「左滑测速 · 点击即切」「粘贴订阅链接，自动应用」「iMrocket · 隐私优先的原生代理」等短句。
 
-前后对比图（左为重构前原版，右为极限重构后，同 Mock 数据渲染）：旧版对比图与 `ui-before/ui-after` 原图已随旧版本文档清理，当前 UI 预览见仓库 README 的「界面预览」。
+前后对比图（左为重构前版本，右为极限重构后，同 Mock 数据渲染）：旧版对比图与 `ui-before/ui-after` 旧图已随旧版本文档清理，当前 UI 预览见仓库 README 的「界面预览」。

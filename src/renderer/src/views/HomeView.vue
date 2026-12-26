@@ -228,7 +228,7 @@ async function toggleExpand(id: string) {
   }
 }
 
-// 从节点名推断国旗（iOS 小火箭节点行左侧显示国旗）
+// 从节点名推断国旗（节点行左侧显示国旗）
 const FLAG_MAP: [RegExp, string][] = [
   [/日本|东京|大阪|JP\b/i, '🇯🇵'], [/韩国|首尔|春川|KR\b/i, '🇰🇷'],
   [/新加坡|狮城|SG\b/i, '🇸🇬'], [/美国|洛杉矶|硅谷|纽约|达拉斯|US\b|USA/i, '🇺🇸'],
@@ -266,7 +266,7 @@ const TYPE_LABEL: Record<string, string> = {
   hysteria2: 'HYSTERIA2', snell: 'SNELL', http: 'HTTP', socks5: 'SOCKS5'
 }
 
-// 与 iOS 小火箭一致：TYPE / [flow 优先, 否则 network] / UDP
+// 节点元信息格式：TYPE / [flow 优先, 否则 network] / UDP
 function protoLine(n: any): string {
   const t = TYPE_LABEL[String(n.type || '').toLowerCase()] || String(n.type || '').toUpperCase()
   const flow = String(n.flow || '').toLowerCase()

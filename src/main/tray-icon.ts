@@ -1,7 +1,7 @@
 /** 托盘状态：通了（内核运行且有可用节点）= 整个 LOGO 变红；没通 = 正常 LOGO 原色。 */
 export type TrayStatus = 'connected' | 'disconnected'
 
-/** 图标主色（供测试/文档核对）：connected=小火箭红，disconnected=LOGO 原色蓝。 */
+/** 图标主色（供测试/文档核对）：connected=红色，disconnected=LOGO 原色蓝。 */
 export const TRAY_COLORS: Record<TrayStatus, [number, number, number]> = {
   connected: [255, 59, 48],      // #FF3B30 红：VPN 已连接通网，整个 LOGO 染红
   disconnected: [10, 132, 255]   // #0A84FF 蓝：正常 LOGO 原色

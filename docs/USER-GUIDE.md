@@ -372,21 +372,21 @@
 
 ## 13. URL Scheme
 
-应用注册 `shadowrocket://` 与 `sub://` 协议，可在浏览器、快捷指令或其他应用里唤起。
+应用注册 `imrocket://`、`sub://` 以及历史兼容的 deep link 前缀，可在浏览器、快捷指令或其他应用里唤起。
 
-支持动作（对齐 Shadowrocket 手册）：
+支持动作如下（把示例前缀换成历史兼容前缀同样可用）：
 
 | 动作 | 示例 |
 |---|---|
-| 连接 / 断开 / 切换 | `shadowrocket://connect`、`shadowrocket://disconnect`、`shadowrocket://toggle` |
-| 连通性测试 | `shadowrocket://connectivity-test` |
-| 选择节点 | `shadowrocket://select?s=节点名称` |
-| 添加订阅或节点 | `shadowrocket://add/https://example.com/sub`、`shadowrocket://add/vmess://...`、`sub://<base64>` |
-| 更新订阅 | `shadowrocket://update-subs` |
-| 安装配置 | `shadowrocket://config/add/https://example.com/config.yaml` |
-| 安装模块 | `shadowrocket://install?module=https://example.com/module.yaml` |
-| 切换路由 | `shadowrocket://route/proxy`、`shadowrocket://route/config`、`shadowrocket://route/direct`、`shadowrocket://route/scene` |
-| 配色 | `shadowrocket://color?...` |
+| 连接 / 断开 / 切换 | `imrocket://connect`、`imrocket://disconnect`、`imrocket://toggle` |
+| 连通性测试 | `imrocket://connectivity-test` |
+| 选择节点 | `imrocket://select?s=节点名称` |
+| 添加订阅或节点 | `imrocket://add/https://example.com/sub`、`imrocket://add/vmess://...`、`sub://<base64>` |
+| 更新订阅 | `imrocket://update-subs` |
+| 安装配置 | `imrocket://config/add/https://example.com/config.yaml` |
+| 安装模块 | `imrocket://install?module=https://example.com/module.yaml` |
+| 切换路由 | `imrocket://route/proxy`、`imrocket://route/config`、`imrocket://route/direct`、`imrocket://route/scene` |
+| 配色 | `imrocket://color?...` |
 
 通用参数：
 - `autoclose=true`：动作完成后隐藏窗口；

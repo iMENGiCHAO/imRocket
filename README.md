@@ -18,7 +18,7 @@
   &nbsp;·&nbsp;
   <a href="CHANGELOG.md">更新日志</a>
   &nbsp;·&nbsp;
-  <a href="docs/SHADOWROCKET-FEATURE-MATRIX.md">功能矩阵</a>
+  <a href="docs/FEATURE-MATRIX.md">功能矩阵</a>
 </p>
 
 ---
@@ -34,6 +34,7 @@
 - [从源码构建](#从源码构建)
 - [架构概览](#架构概览)
 - [安全与隐私](#安全与隐私)
+- [文档导航](#文档导航)
 - [参与贡献](#参与贡献)
 - [作者与许可](#作者与许可)
 
@@ -74,6 +75,7 @@
 - **⌘K 命令面板**（显示 → 打开命令面板）：模糊搜索「页面 / 节点 / 开关 / 模式」并一步执行（切页、切节点、开关连接 / 系统代理 / TUN、切换路由模式）。
 - **首页即服务器列表**：状态主卡内嵌 Canvas 实时速率曲线，下方直达订阅节点列表（国家旗帜头像、彩色延迟胶囊），点一下切换节点、点延迟胶囊单独测速。
 - **X / Instagram 视觉与交互**：`#1D9BF0` 强调色、0.5px 细分隔线、连续圆角分组卡；紧凑悬浮底栏上滑收缩为「主页」胶囊（AppKit `boundsDidChange` 实测驱动）、下拉刷新、节点行左滑「测速 / 链接」、骨架屏微光、弹簧胶囊 Toast，尊重系统「减弱动态效果」。
+- **应用内更新**：设置 →「应用更新」直连本仓库 GitHub Releases 检查新版；应用内下载并校验（SHA-256、代码签名、包 ID、版本号），备份旧版后替换并自动重启，校验失败不动当前版本。
 - **菜单栏**：连接态红色小飞机；Popover 实时速率、快捷切节点、体检、主窗口 / 高级工具 / 退出。
 
 ### 网络与内核
@@ -89,7 +91,7 @@
 - 策略组、DNS 进阶（fake-ip / DoH / 域名白名单）、全局路由、Hosts、重写、脚本、模块
 
 ### 自动化与开放能力
-- 本地 **MCP Server**（15 工具 / 2 资源 / 4 提示词，新增 `imrocket_flow_query` / `imrocket_rule_attribution` / `imrocket_audit_log`，直接读本机账本与控制器，打包态原生壳下也可用）、`imrocket` CLI、URL Scheme（`shadowrocket://` 与 `imrocket://`）
+- 本地 **MCP Server**（15 工具 / 2 资源 / 4 提示词，新增 `imrocket_flow_query` / `imrocket_rule_attribution` / `imrocket_audit_log`，直接读本机账本与控制器，打包态原生壳下也可用）、`imrocket` CLI、URL Scheme（`imrocket://`，兼容历史 deep link 前缀）
 - 一键健康自愈（体检 → 修复 → 反馈）、局域网 iPhone 伴侣 **RemoteLink**（HTTPS + 证书指纹固定）
 - 单实例全机锁（同一台 Mac 只有一个 iMrocket 在跑）、退出清理全部关联进程、`/quit` 控制路由
 
@@ -174,9 +176,24 @@ node scripts/package-native-app.cjs
 - 免费节点池中的节点来自公开互联网共享，稳定性与隐私无法保证，**请勿用于登录账号、支付或处理敏感信息**。
 - 本项目为独立开发的开源客户端，与任何第三方代理客户端官方均无关联。
 
+## 文档导航
+
+| 文档 | 适合谁看 | 内容 |
+| --- | --- | --- |
+| [用户指南](docs/USER-GUIDE.md) | 所有用户 | 界面地图、订阅与节点、分流规则、TUN、DNS/MITM/脚本、数据与日志、URL Scheme、设置项、常见问题 |
+| [功能矩阵](docs/FEATURE-MATRIX.md) | 想快速了解能力的人 | 内核与网络、分流规则、专业工具、桌面体验、自动化、已知边界与路线图、验证门禁 |
+| [架构概览](docs/ARCHITECTURE.md) | 开发者 / 贡献者 | 原生常驻壳、一次性 worker、Electron 工具箱、特权助手、iOS 伴侣的分工与数据流 |
+| [路由规则说明](docs/ROUTING-RULES.md) | 配置规则的用户 | 规则优先级 8 层、`MATCH` 唯一性、去重与常见问题 |
+| [性能实测](docs/PERFORMANCE.md) | 关注性能的人 | 同机同口径基准、冷启动 / RSS / 配置重建数据与测量方法 |
+| [TUN 验收](docs/TUN-ACCEPTANCE.md) | 使用 TUN 的用户 | 特权助手、断网保护、系统代理漂移自愈的验收项 |
+| [多内核并行可行性](docs/MULTI-KERNEL-FEASIBILITY.md) | 关注路线图的人 | 双内核单活现状、并行方案对比、工作量估算与建议 |
+| [72h 长稳状态](docs/SOAK-72H-STATUS.md) | 关注稳定性的人 | 采样器接线、混沌测试实测结果、真实 72h 样本现状与补齐路径 |
+| [重构基准报告](docs/benchmarks/EXTREME-REFACTOR-REPORT.md) | 关注性能的人 | 冷启动、RSS、配置重建的前后对比原始记录 |
+| [更新日志](CHANGELOG.md) | 所有人 | 按版本记录新增、变更、修复与验证证据 |
+
 ## 参与贡献
 
-- 欢迎 Issue / PR：bug、体验建议、协议映射、竞品对照都欢迎。
+- 欢迎 Issue / PR：bug、体验建议、协议映射、文档改进都欢迎。
 - 提交前请跑 `npm run typecheck` 与 `bash tests/run-all.sh`；新增功能请附测试。
 - 感谢所有开源上游：mihomo、sing-box、Electron、Vue、SwiftUI 等（详见 `THIRD-PARTY-NOTICES.md`）。
 

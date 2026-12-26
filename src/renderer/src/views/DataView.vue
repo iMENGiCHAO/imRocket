@@ -73,7 +73,7 @@ async function clearSpeedHistory() {
   try { await window.api.speedClearHistory(); speedHistory.value = []; speedResult.value = null; toast('测速记录已清空') } catch (e: any) { toast('清空失败：' + (e && e.message || e), true) }
 }
 
-// ── 流量统计（原版「数据」首屏：实时速率曲线 + 累计流量 + 内存/连接数）──
+// ── 流量统计（数据首屏：实时速率曲线 + 累计流量 + 内存/连接数）──
 // 曲线历史保存在共享 state（App 每秒采样），切走再回来不会清零重来
 const upLine = computed(() => linePoints(padHistory(trafficHistory.up)))
 const downLine = computed(() => linePoints(padHistory(trafficHistory.down)))

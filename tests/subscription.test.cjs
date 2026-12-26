@@ -1,4 +1,4 @@
-/* 小火箭桌面端回归测试：固化本轮真实踩到的 bug
+/* 桌面端回归测试：固化本轮真实踩到的 bug
  * 运行: node tests/subscription.test.cjs
  */
 const path = require('node:path')

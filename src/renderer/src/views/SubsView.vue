@@ -357,7 +357,7 @@ async function saveEdit() {
   } catch (e: any) { toast('保存失败：' + (e.message || e), true) }
 }
 
-// 订阅节点筛选（Shadowrocket 首页 > 订阅 ⓘ > 过滤）：正则或 $server 批量整理脚本
+// 订阅节点筛选：正则或 $server 批量整理脚本
 const filterForm = ref<{ id: string; name: string; filter: string } | null>(null)
 function menuFilter(s: any) {
   subMenu.value = null

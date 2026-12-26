@@ -1,0 +1,86 @@
+# iMrocket 功能矩阵
+
+> 对应版本：v2.0.1（2026-12-26）。只记录仓库里已有实现与可复跑验证的能力；“规划中”表示尚未实现，不当作已有功能宣传。
+
+## 一、内核与网络
+
+| 能力 | 状态 | 实现位置 | 说明 |
+| --- | --- | --- | --- |
+| mihomo 内核 | ✅ | `src/main/kernel.ts`、`config-build.ts` | 默认内核，YAML 配置，预校验 `-t` 通过才落盘 |
+| sing-box 第二内核 | ✅ | `src/main/kernel.ts`、`src/main/core-updater.ts` | JSON 配置，`check` 预校验；设置里一键切换，失败回滚 |
+| 内核独立升级 | ✅ | `src/main/core-updater.ts` | 从上游 GitHub Releases 按架构挑包，SHA-256 校验，失败回滚 |
+| TUN 模式 | ✅ | `native/helperd.c`、`src/main/persistent-helper.ts` | 持久化 root 特权助手（一次授权后免密启停），pf 断网保护 |
+| 系统代理防漂移 | ✅ | `native/shell/Support.swift`、`Engine.swift` | 快照/还原/外部覆盖保护，异常退出自动还原网络 |
+| 订阅更新与筛选 | ✅ | `src/main/subscription.ts`、`src/main/streams.ts` | 代理优先抓取、失败回退直连、退避重试、正则筛选、节点排序 |
+| 免费节点池 | ✅ | `src/main/free-nodes.ts` | 公开源聚合去重 → 真内核测活过滤 → 写入内置订阅 |
+| 协议覆盖 | ✅ 主流 | mihomo / sing-box | SS / SSR / VMess / VLESS / Trojan / Hysteria2 / TUIC / AnyTLS / WireGuard / Snell / SSH 等 |
+
+## 二、分流与规则
+
+| 能力 | 状态 | 实现位置 | 说明 |
+| --- | --- | --- | --- |
+| 规则、策略组、全局路由 | ✅ | `src/main/subscription.ts`、`src/main/config-build.ts` | 配置 / 代理 / 直连 / 场景四种全局模式 |
+| 规则集（Rule Providers） | ✅ | `src/main/rule-provider.ts` | ETag / SHA-256 本地缓存，条件更新，失败保留旧缓存 |
+| 规则测试 | ✅ | `src/main/rule-test.ts` | 单条规则命中推演 |
+| 流量账本 Flow Ledger | ✅ | `src/main/flow-ledger.ts`、`FlowLedgerView.vue` | 连接结束按天 JSONL 落盘，域名 / 规则 / 订阅 / 节点 / 进程五维聚合，按进程下钻显示归因链，CSV/JSON 导出 |
+| 规则体检 2.0 | ✅ | `src/main/rule-audit.ts` | 用账本真实命中归因每条规则，给出 0 命中可删 / 顺序可疑 / 可合并建议；一键清理前自动快照，可回滚 |
+| 写操作审计 | ✅ | `src/main/audit-log.ts` | `audit-log.jsonl` 记录规则清理、快照回滚等写操作 |
+| 配置快照与回滚 | ✅ | `src/main/snapshots.ts` | 关键写操作前自动留快照 |
+| 场景（Wi-Fi / 网关自动切换） | ✅ | `src/main/net-scenes.ts` | 路由变化事件驱动 + 定时兜底复核 |
+
+## 三、专业工具（按需工具箱）
+
+| 能力 | 状态 | 说明 |
+| --- | --- | --- |
+| URL / Header / Body 重写、Map Local | ✅ | 规则解析与热载；配置快照可回滚 |
+| 脚本引擎 | ✅ | Worker 隔离 + 硬超时 + V8 内存上限，支持常见脚本 API 子集 |
+| 模块（Module） | ✅ | 模块规则优先级最高，可解析并合并多个模块 |
+| HTTPS 解密（MITM）与 Inspector | ✅ | 证书管理、连接查看、HAR 导出、cURL 复制、原字节重放 |
+| DNS 进阶 | ✅ | fake-ip / DoH / 域名白名单 / 解析日志 |
+| Hosts 自定义解析 | ✅ | 写入内核 hosts 配置 |
+| 泄漏演练 | ✅ | DNS / IPv6 / WebRTC 等 6 项检查报表 |
+| 网络时间线 | ✅ | 记录代理与网络状态变化事件 |
+
+## 四、桌面体验
+
+| 能力 | 状态 | 说明 |
+| --- | --- | --- |
+| 原生 SwiftUI / AppKit 常驻壳 | ✅ | 主窗口、菜单栏、内核生命周期、TUN 与代理守护均在原生层；后台常驻 RSS 约 35MB 量级 |
+| 原生「连接」页 | ✅ | 直读内核 `/connections`：规则命中、节点链、进程、上下行；搜索、单条断开、一键加规则 |
+| ⌘K 命令面板 | ✅ | 模糊搜索页面 / 节点 / 开关 / 模式并一步执行 |
+| 首页服务器列表 | ✅ | 实时速率曲线、节点列表、国旗头像、延迟胶囊、下拉刷新、左滑操作 |
+| 紧凑悬浮底栏 | ✅ | 滚动收缩为首页胶囊，回顶展开（AppKit `boundsDidChange` 驱动） |
+| 应用内更新 | ✅ | 设置 →「应用更新」：检查 GitHub Releases → 应用内下载并校验（SHA-256 + codesign + 包 ID + 版本号）→ 备份旧版 → 替换 → 自动重启 |
+| 全局快捷键 | ✅ | Carbon `RegisterEventHotKey` |
+| 单实例锁 | ✅ | 同机只允许一个实例运行，重复启动唤起已有实例 |
+| 深色 / 浅色外观 | ✅ | 跟随系统，语义化 token |
+
+## 五、自动化与开放能力
+
+| 能力 | 状态 | 说明 |
+| --- | --- | --- |
+| 本地 MCP Server | ✅ | 15 工具 / 2 资源 / 4 提示词；含 `imrocket_flow_query`、`imrocket_rule_attribution`、`imrocket_audit_log`，直读本机账本与审计文件，打包态原生壳下也可用 |
+| `imrocket` CLI | ✅ | 与 MCP 共用 worker 能力 |
+| URL Scheme | ✅ | `imrocket://` 动作（连接、选节点、加订阅、切路由、配色等），同时兼容历史 deep link 前缀 |
+| 本地 HTTP 控制接口 | ✅ | Unix Socket 控制面：`/status`、`/show`、`/quit`、`/app-update` 等 |
+| 健康自愈 | ✅ | 体检 → 修复 → 反馈闭环 |
+| iOS 局域网伴侣 RemoteLink | ✅ | 自研 SwiftUI 伴侣，HTTPS + 证书指纹固定 + Bearer 鉴权；查看状态 / 节点、切换模式、一键自愈 |
+
+## 六、已知边界与路线图
+
+| 项 | 状态 | 说明 |
+| --- | --- | --- |
+| Developer ID 签名与公证 | ⚠️ 未做 | 当前为 ad-hoc 签名，首次打开需在「隐私与安全性」放行；没有付费 Apple 开发者证书 |
+| 系统级 VPN（Network Extension） | ⚠️ 未做 | TUN 通过管理员授权助手 + pf 实现，不是 NEPacketTunnelProvider |
+| 多内核并行 | 🚧 评估完成，未实施 | 见 `docs/MULTI-KERNEL-FEASIBILITY.md`（结论：短期不做，先做协议能力检测与一键切换） |
+| 72 小时真实长稳样本 | 🚧 进行中 | 采样器与报告脚本已具备，模拟与混沌测试通过；原生壳尚未接采样器，真实 72h 样本待积累，见 `docs/SOAK-72H-STATUS.md` |
+| 外观配色方案 | 🚧 规划中 | 自定义配色 token + 分享链接 |
+| 端到端加密云同步 | 🚧 规划中 | 计划提供端到端加密的同步方案 |
+| 长尾协议（Juicity / Mieru / Brook 等） | 🚧 视内核支持 | 内核支持后按配置生成适配补齐 |
+
+## 七、验证与质量门禁
+
+- 测试套件集中在 `tests/`，单文件独立运行，`tests/run-all.sh` 全量门禁 107 个套件。
+- 隔离真机 E2E（临时 userData + 动态端口，不碰正在运行的代理）：`tests/e2e-flow-ledger.cjs`（流账本 / 体检 / MCP 闭环）、`tests/e2e-quit-cleanup.cjs`、`tests/e2e-kernel-update.cjs` 等。
+- 原生层 Swift 离线单测：`tests/native-shell-tests.swift`（72 项，含应用自更新 15 项）；原生壳静态与集成约束：`tests/v150-native.test.cjs`。
+- 前端国际化：`tests/i18n-full.test.cjs`（中英切换不残留未翻译文案）。

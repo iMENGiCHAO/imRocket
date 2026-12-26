@@ -8,7 +8,7 @@
 
 - **紧凑底栏上滑收缩 / 下滑展开在 macOS 上完全失效（实测复现）**：`handleScroll` 只在初始调用 1 次、滚动后永不更新；根因是 macOS SwiftUI ScrollView 滚动后 `onPreferenceChange` 不再触发（`.named` / `.global` 都无效）。改为 `ScrollOffsetSpy: NSViewRepresentable` 找 enclosing NSScrollView → 监听 clipView `NSView.boundsDidChangeNotification` → 用 `bounds.origin.y` 驱动 `handleScroll`。修复后离屏 harness 实测：向下滚动 collapsed=true（收缩首页胶囊），向上 collapsed=false（展开底栏），回到顶部自动展开。
 - 去掉死掉的 `ScrollOffsetKey` PreferenceKey；`handleScroll` 改为正 offset 语义（向下滚动 offset 增大）。
-- 新增 `docs/SHADOWROCKET-MANUAL-GAP-139.md`：对照 lowertop.github.io/Shadowrocket 手册 91 节的差距清单（已有 / 值得补 / 不学）。
+- 新增 `docs/FEATURE-MATRIX.md`：以自有功能与验证证据为中心的功能矩阵（含已知边界与路线图）。
 
 ### 增补（2026-12-26）：流量账本 · 规则体检 2.0 · 写操作审计 · MCP 新工具
 
@@ -22,7 +22,7 @@
 
 #### Changed
 
-- 版本号保持 **2.0.1**（单一基线，不另起新版本号）；README 改为自有特色介绍（功能一览），移除与第三方客户端的对照 / 超越类表述；`docs/USER-GUIDE.md` 新增 §24「流量账本与规则体检 2.0」与 §11 流量账本入口。
+- 版本号保持 **2.0.1**（单一基线，不另起新版本号）；README 改为自有特色介绍（功能一览），移除与第三方客户端的对比类表述；`docs/USER-GUIDE.md` 新增 §24「流量账本与规则体检 2.0」与 §11 流量账本入口。
 - MCP 工具清单 12 → 15，`tests/v110-mcp.test.cjs` 等断言同步。
 
 #### Verified

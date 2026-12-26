@@ -16,7 +16,7 @@ const advOpen = ref(false)
 const siteSheetOpen = ref(false)
 const CUSTOM_PREVIEW_COUNT = 6
 
-// 结构化规则编辑器（对齐 Shadowrocket 规则类型）
+// 结构化规则编辑器（支持常见规则类型）
 const RULE_TYPES = [
   { v: 'DOMAIN-SUFFIX', label: 'DOMAIN-SUFFIX', hint: '域名后缀，如 example.com 命中自身及子域名', ph: 'example.com' },
   { v: 'DOMAIN', label: 'DOMAIN', hint: '精确匹配单个域名', ph: 'www.example.com' },
@@ -114,7 +114,7 @@ async function persist(next: string[], okMsg = '规则已保存并生效'): Prom
   } finally { busy.value = false }
 }
 
-// ---- 快速添加站点分流（对齐小火箭：网站/域名 → 走代理 / 直连 / 拒绝）----
+// ---- 快速添加站点分流（网站/域名 → 走代理 / 直连 / 拒绝）----
 const siteText = ref('')
 const siteTarget = ref<SiteTarget>('PROXY')
 const siteParsed = computed(() => parseSiteRules(siteText.value, siteTarget.value))

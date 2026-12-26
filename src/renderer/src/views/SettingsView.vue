@@ -502,7 +502,7 @@ const singboxSkipText = computed(() => {
   const nodes = Array.isArray(r.unsupportedProxies) ? r.unsupportedProxies.length : 0
   return (rules || nodes) ? '已跳过 ' + rules + ' 条未映射规则、' + nodes + ' 个未映射节点（详见内核日志）' : ''
 })
-// ---- v1.2.0 全局 TLS / Reality 指纹（对标 Shadowrocket 全局强制指纹）----
+// ---- v1.2.0 全局 TLS / Reality 指纹 ----
 const tlsFingerprint = computed(() => String((S.settings as any)?.tlsFingerprint || ''))
 const tlsFingerprintBusy = ref(false)
 async function setTlsFingerprint(v: string | number) {

@@ -1799,7 +1799,7 @@ function proxyServerOf(name: string): string {
 
 /**
  * ICMP 延迟：用系统 ping 直连测服务器（不经过代理，测的是真实链路 RTT）。
- * 墙外服务器常常屏蔽 ICMP，此时返回 null，由界面显示超时——与原版行为一致。
+ * 部分服务器屏蔽 ICMP，此时返回 null，由界面显示超时。
  */
 function icmpDelay(name: string, timeoutMs = 3000): Promise<{ delay: number } | null> {
   const host = proxyServerOf(name)
@@ -3420,7 +3420,7 @@ function registerIpc(): void {
   // v0.8.0：订阅正文（单个可达成百上千 KB）只留在主进程；渲染层只需要元数据
   ipcMain.handle('sub:list', () => loadSubs().map((s) => {
     let name = s.name || ''
-    // 旧数据里 name 可能直接存的是订阅 URL：展示时用域名（与小火箭一致），原值不改
+    // 旧数据里 name 可能直接存的是订阅 URL：展示时用域名，原值不改
     if (/^https?:\/\//i.test(name)) { try { name = new URL(name).hostname || name } catch { /* 保留原值 */ } }
     const content = (s as any).content
     const { content: _omit, ...meta } = s as any

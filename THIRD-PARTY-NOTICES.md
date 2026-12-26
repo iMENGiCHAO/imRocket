@@ -40,5 +40,5 @@ sing-box 以 GPL-3.0 分发（许可证含附加条款：未经事先同意不�
 
 ## 备注
 
-- 本应用不包含任何 Shadowrocket 的代码或素材；`shadowrocket://` URL Scheme 仅用于兼容既有链接格式。
+- 本应用为独立实现，不包含任何第三方客户端的代码或素材；历史 deep link 前缀仅用于兼容既有链接格式。
 - 应用不上报遥测数据，崩溃日志仅保存在本机 `~/Library/Application Support/iMrocket/logs/`。

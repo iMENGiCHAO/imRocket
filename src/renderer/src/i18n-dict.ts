@@ -52,7 +52,7 @@ export const EN_DICT: Record<string, string> = {
   "IPv4 网段": "IPv4 network segment",
   "IPv6 网段": "IPv6 network segment",
   "IPv6 解析": "IPv6 parsing",
-  "MIT License · 不包含 Shadowrocket 代码或素材": "MIT License · Does not contain Shadowrocket code or materials",
+  "MIT License · 独立实现，不含第三方客户端代码或素材": "MIT License · Independent implementation; no third-party client code or assets",
   "MITM / 规则 / 重写 / 脚本 打包": "MITM/Rules/Rewrite/Script Packaging",
   "MITM 主机名 (": "MITM hostname (",
   "MITM 解密：模块要求开启 / 当前已开启": "MITM decryption: module requires to be turned on/currently turned on",

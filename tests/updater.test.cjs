@@ -54,8 +54,8 @@ test('更新源解析：缺字段/非法 url 一律拒绝（失败即不更新�
 test('SHA-256 校验：正确通过 / 错误拒绝 / 文件缺失拒绝', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xhj-upd-'))
   const f = path.join(dir, 'a.bin')
-  fs.writeFileSync(f, 'hello 小火箭')
-  const expect = crypto.createHash('sha256').update('hello 小火箭').digest('hex')
+  fs.writeFileSync(f, 'hello imrocket')
+  const expect = crypto.createHash('sha256').update('hello imrocket').digest('hex')
   assert.equal(updater.sha256File(f), expect)
   assert.equal(updater.verifyChecksum(f, expect).ok, true)
   assert.equal(updater.verifyChecksum(f, expect.toUpperCase()).ok, true)

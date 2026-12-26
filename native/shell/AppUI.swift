@@ -584,7 +584,7 @@ struct MainShellView: View {
                 .listStyle(.sidebar)
                 .frame(minWidth: 186, idealWidth: 206, maxHeight: .infinity)
 
-                // 侧栏底部状态胶囊：一眼看到连接态与实时速率（超越小火箭纯静态底部）
+                // 侧栏底部状态胶囊：一眼看到连接态与实时速率
                 Button { selectedTab = .home } label: {
                     HStack(spacing: 9) {
                         Circle()
@@ -950,7 +950,7 @@ private extension Array {
     subscript(safe i: Int) -> Element? { i >= 0 && i < count ? self[i] : nil }
 }
 
-// MARK: - 首页（小火箭式直达服务器列表 × X 风视觉层级）
+// MARK: - 首页（直达服务器列表 × X 风视觉层级）
 
 struct HomeTabView: View {
     @ObservedObject var engine: NativeEngine
@@ -970,7 +970,7 @@ struct HomeTabView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                // 1. 连接主卡：小火箭信息层级 + X 蓝分段控件 + 实时曲线
+                // 1. 连接主卡：信息层级 + X 蓝分段控件 + 实时曲线
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(spacing: 12) {
                         ZStack {
@@ -1060,7 +1060,7 @@ struct HomeTabView: View {
                 .padding(16)
                 .cardSurface()
 
-                // 2. 服务器列表直达（小火箭首页核心体验：直接展开订阅节点）
+                // 2. 服务器列表直达（首页核心体验：直接展开订阅节点）
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 8) {
                         Text("服务器")
@@ -1161,7 +1161,7 @@ struct HomeTabView: View {
                     }
                 }
 
-                // 3. 智能工具双卡：一键选优 + 一键体检（功能超越小火箭的原生守护）
+                // 3. 智能工具双卡：一键选优 + 一键体检（原生守护）
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 8) {
                         Label("智能选优", systemImage: "bolt.fill")

@@ -138,7 +138,7 @@ node scripts/perf-bench.cjs --exe "/Applications/iMrocket.app/Contents/MacOS/iMr
 | MITM 页（停留时） | 每 2 s 拉 status + records（隐藏也拉） | 隐藏不拉；未运行只拉 status | `tests/v080-audit.test.cjs` |
 | 弹层观察者 | 每次 DOM 变更加一次 `sync()`（全量查询弹层） | 每帧最多 1 次 | `modal.ts` |
 
-## 7.6 与 Shadowrocket / v2rayN 的口径
+## 7.6 对比口径说明
 
-- 两家客户端都是闭源/异构技术栈（Shadowrocket 为 iOS/macOS App Store 应用，v2rayN 为 Windows 桌面 .NET/WPF），没有与本机同口径（同一脚本、同一台 2011 款 i5、同一环境）的公开启动/内存/CPU 数据，**不做数字对比，也不宣称在资源占用上超越它们**。
-- 可比较的是能力维度，继续沿用 `docs/COMPETITIVE-AUDIT-2026-12.md` §16 的评分口径与差距说明（资源性能 6.4、分发更新 4.5 等低分维度本轮没有结构性变化）。
+- 不同客户端技术栈、运行平台与测试设备差异很大，没有同机同口径（同一脚本、同一环境）的数据时不做数字对比，只汇报本机可复跑实测。
+- 能力覆盖见 `docs/FEATURE-MATRIX.md`；未实现或未验证的项目明确标注，不当作已有功能宣传。
