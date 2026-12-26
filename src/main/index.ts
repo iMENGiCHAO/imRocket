@@ -31,7 +31,7 @@ import { installAppMenu } from './app-menu'
 import { buildDiagnosticInfo } from './diagnostics'
 import { fetchLatestCoreRelease, downloadCoreAsset, installCoreBinary, rollbackCoreBinary, detectPlatform, coreRepoFor, type CoreKernel } from './core-updater'
 import { apiRequestRaw } from './core'
-import { startStreams, stopStreams, trafficState } from './streams'
+import { startStreams, stopStreams, trafficState, resetFlowTracking } from './streams'
 import { setDnsLogConfig, getDnsLogState, clearDnsLogs, queryDnsManual } from './dnslog'
 import {createTray, refreshTrayMenu, bindTrayActions, setTrayProxies, setTrayState, getTrayTitle, refreshTrayTitle , hasTray } from './tray'
 import { setAutoStart, getAutoStartState } from './autostart'
@@ -69,7 +69,9 @@ import { initTimeline, getTimeline } from './timeline'
 import { SnapshotStore } from './snapshots'
 import { startControlServer, controlSocketPath } from './control-server'
 import { buildAgentInfo, pingControlSocket } from './agent-bridge'
-import { auditRules, summarizeRuleAudit, suggestPruning } from './rule-audit'
+import { auditRules, summarizeRuleAudit, suggestPruning, attributeRules, applyRuleAuditActions } from './rule-audit'
+import { getFlowLedger, configureFlowLedger, flowRuntime, normalizeFlowConfig, aggregateRecords, toCsv, toJson } from './flow-ledger'
+import { getAuditLog, recordAudit } from './audit-log'
 import { traceStartup } from './startup-trace'
 import { startMenubar, stopMenubar, syncMenubar } from './menubar'
 import { addSubscriptionCore, refreshSubscriptionCore, updateSubscriptionsCore, fetchSubUrlSmart, fetchFreeSourceText } from './sub-ops'
@@ -2464,6 +2466,146 @@ async function controlAutoHeal(): Promise<AutoHealResult> {
 }
 
 /** 控制面依赖集合：本机 Unix Socket（CLI/MCP）与局域网 HTTPS（iPhone 伴侣）共用同一套动作 */
+
+/* ───────────── 流量账本 / 规则流量归因 / 审计日志 ───────────── */
+
+/** 节点名 → 来源订阅（按订阅顺序模拟 autoRename 去重命名；30 秒缓存） */
+let flowSubLookupCache: { at: number; map: Map<string, { id: string; name: string }> } | null = null
+function flowNodeSubLookup(nodeName: string): { id: string; name: string } | null {
+  const now = Date.now()
+  if (!flowSubLookupCache || now - flowSubLookupCache.at > 30000) {
+    const map = new Map<string, { id: string; name: string }>()
+    try {
+      const autoRename = loadSettings().autoRename !== false
+      const seen = new Map<string, number>()
+      for (const sub of loadSubs()) {
+        if (!sub.content) continue
+        let proxies: any[] = []
+        try { proxies = applySubFilter(parseSubscriptionText(sub.content).proxies, sub.filter) } catch { proxies = [] }
+        for (const p of proxies) {
+          if (!p || !p.name) continue
+          let name = String(p.name)
+          const n = seen.get(name)
+          if (n !== undefined) {
+            seen.set(name, n + 1)
+            if (autoRename) name = name + '-' + (n + 1)
+          } else seen.set(name, 0)
+          if (!map.has(name)) map.set(name, { id: sub.id, name: sub.name })
+        }
+      }
+    } catch { /* 订阅解析失败不影响账本写入 */ }
+    flowSubLookupCache = { at: now, map }
+  }
+  return flowSubLookupCache.map.get(nodeName) || null
+}
+
+function syncFlowLedgerFromSettings(s?: any): void {
+  const st = s || loadSettings()
+  const prevEnabled = flowRuntime.config.enabled
+  configureFlowLedger({ config: st.flowLedger, subLookup: flowNodeSubLookup })
+  if (prevEnabled && !flowRuntime.config.enabled) {
+    try { resetFlowTracking() } catch { /* ignore */ }
+  }
+}
+
+function flowFiltersFromParams(p: Record<string, any> = {}): any {
+  const q: any = {}
+  const since = p.since !== undefined ? Number(p.since) : NaN
+  const until = p.until !== undefined ? Number(p.until) : NaN
+  if (Number.isFinite(since) && since > 0) q.since = since
+  if (Number.isFinite(until) && until > 0) q.until = until
+  for (const k of ['host', 'rule', 'sub', 'node', 'process', 'ruleType']) {
+    if (p[k] !== undefined && String(p[k]).trim()) q[k] = String(p[k]).trim()
+  }
+  if (p.limit !== undefined && Number.isFinite(Number(p.limit))) q.limit = Number(p.limit)
+  if (p.offset !== undefined && Number.isFinite(Number(p.offset))) q.offset = Number(p.offset)
+  return q
+}
+
+const FLOW_GROUPS = new Set(['domain', 'rule', 'sub', 'node', 'process'])
+
+function flowStatusPayload(): any {
+  let st: any = { records: 0, days: 0, up: 0, down: 0, bytes: 0, oldest: 0, newest: 0 }
+  let dir = ''
+  try {
+    const led = getFlowLedger()
+    st = led.stats()
+    dir = led.dir
+  } catch { /* ignore */ }
+  return { ok: true, enabled: !!flowRuntime.config.enabled, retentionDays: flowRuntime.config.retentionDays, dir, ...st }
+}
+
+function flowQueryPayload(params: any = {}): any {
+  const q = flowFiltersFromParams(params)
+  const by = String(params.groupBy || params.by || '').toLowerCase()
+  const led = getFlowLedger()
+  const res = led.query(q)
+  const out: any = { ok: true, total: res.total, matched: res.matched, summary: res.summary, records: res.records }
+  if (FLOW_GROUPS.has(by)) {
+    out.groupBy = by
+    out.rows = aggregateRecords(led.exportRecords(q), by as any)
+  }
+  return out
+}
+
+/** 运行时规则（保留内核 extra.hitCount / hitAt / missCount 与 size） */
+async function runtimeRulesWithExtra(): Promise<any[]> {
+  const rr = await apiGet('/rules')
+  return Array.isArray(rr && rr.rules) ? rr.rules.map((x: any) => ({
+    type: String(x && x.type || ''),
+    payload: String(x && x.payload || ''),
+    proxy: String(x && x.proxy || '').replace(/^route\(/, '').replace(/\)$/, ''),
+    ...(typeof x?.size === 'number' ? { size: x.size } : {}),
+    ...(x && x.extra && typeof x.extra === 'object' ? { extra: x.extra } : {})
+  })) : []
+}
+
+async function ruleAttributionPayload(params: any = {}): Promise<any> {
+  const rules = await runtimeRulesWithExtra()
+  const q = flowFiltersFromParams(params)
+  const days = Number(params.days)
+  if (q.since === undefined && Number.isFinite(days) && days > 0) q.since = Date.now() - days * 86400000
+  const flows = getFlowLedger().exportRecords(q)
+  const attribution = attributeRules(rules, flows)
+  return { ok: true, ruleCount: rules.length, attribution, flowSuggestions: attribution.flowSuggestions, summary: attribution.summary }
+}
+
+/** 规则体检一键清理：只删「自定义规则」里与目标匹配的行，写前存快照，写后留审计 */
+async function applyRuleAuditCleanup(rawIndexes: any[]): Promise<any> {
+  const indexes = (Array.isArray(rawIndexes) ? rawIndexes : []).map((n) => Number(n)).filter((n) => Number.isInteger(n) && n >= 0)
+  if (!indexes.length) return { ok: false, message: '没有选中要清理的规则' }
+  if (!coreState.running) return { ok: false, message: '内核未运行，无法读取当前规则列表' }
+  const rules = await runtimeRulesWithExtra()
+  const targets = indexes.map((i) => rules[i]).filter(Boolean).map((r: any) => ({ type: r.type, payload: r.payload, proxy: r.proxy }))
+  if (!targets.length) return { ok: false, message: '规则下标已过期，请重新体检' }
+  const st: any = loadSettings()
+  const before: string[] = Array.isArray(st.customRules) ? st.customRules : []
+  const applied = applyRuleAuditActions(before, targets)
+  if (!applied.removed.length) {
+    return { ok: false, message: '这些规则不在「自定义规则」里（来自内置/场景/规则集/订阅），无法直接删除；请到对应来源修改', removed: [] }
+  }
+  let snapshot: any = null
+  try { snapshot = snapshotStoreOf().capture('规则体检清理前', 'rule-audit-apply') } catch { snapshot = null }
+  if (!snapshot) return { ok: false, message: '创建配置快照失败，已取消清理' }
+  const next = { ...st, customRules: applied.rules }
+  const err = prevalidateSettings(next)
+  if (err) return { ok: false, message: '规则校验失败：' + err, snapshotId: snapshot.id }
+  saveSettings(next)
+  await applyConfigHot()
+  try { await ensureEnhancementsSync(loadSettings()) } catch { /* 增强层失败保留内核原生规则生效 */ }
+  const entry = recordAudit({
+    action: 'rule-audit-apply',
+    detail: `规则体检清理自定义规则 ${applied.removed.length} 条`,
+    removed: applied.removed,
+    indexes,
+    targets,
+    snapshotId: snapshot.id,
+    remaining: applied.rules.length
+  })
+  try { getTimeline().record('system', '规则体检已应用清理', `删除 ${applied.removed.length} 条自定义规则（快照 ${String(snapshot.id).slice(0, 8)}）`, 'warn', { snapshot: snapshot.id }) } catch { /* ignore */ }
+  return { ok: true, removed: applied.removed, removedCount: applied.removed.length, remaining: applied.rules.length, snapshotId: snapshot.id, auditId: entry?.id || '' }
+}
+
 function buildControlDeps(): ControlDeps {
   return {
     getStatus: buildControlStatus,
@@ -2501,7 +2643,25 @@ function buildControlDeps(): ControlDeps {
     pickFastest: controlPickFastest,
     nodeHealth: (limit?: number) => controlNodeHealth(limit && limit > 0 ? limit : 10),
     autoHeal: controlAutoHeal,
-    getGuard: () => getGuardStats() as any
+    getGuard: () => getGuardStats() as any,
+    flowQuery: async (params: Record<string, string>) => {
+      try { return flowQueryPayload(params) } catch (e: any) { return { ok: false, message: String((e && e.message) || e) } }
+    },
+    ruleAttribution: async (params: Record<string, string>) => {
+      try { return await ruleAttributionPayload(params) } catch (e: any) { return { ok: false, message: String((e && e.message) || e) } }
+    },
+    ruleApply: async (params: Record<string, string>) => {
+      try {
+        let indexes: any = params.indexes
+        if (typeof indexes === 'string') { try { indexes = JSON.parse(indexes) } catch { indexes = [] } }
+        return await applyRuleAuditCleanup(Array.isArray(indexes) ? indexes : [])
+      } catch (e: any) { return { ok: false, message: String((e && e.message) || e) } }
+    },
+    auditLog: async (params: Record<string, string>) => {
+      const limit = Number(params.limit) || 50
+      const entries = getAuditLog(limit)
+      return { entries, count: entries.length }
+    }
   }
 }
 
@@ -3069,9 +3229,11 @@ function registerIpc(): void {
       if (un.errors.length) throw new Error(un.errors[0])
       next.shortcuts = un.settings
     }
+    if (patch.flowLedger !== undefined) next.flowLedger = normalizeFlowConfig({ ...(cur.flowLedger || {}), ...(patch.flowLedger && typeof patch.flowLedger === 'object' ? patch.flowLedger : {}) })
     if (patch.traySpeed !== undefined) next.traySpeed = normalizeTraySpeed(patch.traySpeed)
     if (patch.menubarEnabled !== undefined) next.menubarEnabled = !!patch.menubarEnabled
     saveSettings(next)
+    if (patch.flowLedger !== undefined) syncFlowLedgerFromSettings(next)
     if (patch.kernel !== undefined) setKernel(next.kernel)
     if (patch.shortcuts !== undefined && !isStudio) refreshGlobalShortcuts()
     if (patch.traySpeed !== undefined || patch.lang !== undefined) refreshTrayTitle()
@@ -4716,26 +4878,77 @@ function registerIpc(): void {
   // ---- 网络洞察：统一时间线 / 配置快照 / 规则体检 ----
   ipcMain.handle('rules:audit', async () => {
     try {
-      if (!coreState.running) return { ok: false, message: '内核未运行，请先开启连接后再做规则体检', total: 0, hitCount: 0, unhitCount: 0, hitRate: 0, coverage: { totalConnections: 0, unmatchedRuleCount: 0, rate: 0 }, unhit: [], shadowed: [], conflicts: [], suggestions: [], byStrategy: {}, byType: {}, generatedAt: new Date().toISOString() }
-      const [rr, cr] = await Promise.all([
-        apiGet('/rules'),
+      if (!coreState.running) return { ok: false, message: '内核未运行，请先开启连接后再做规则体检', total: 0, hitCount: 0, unhitCount: 0, hitRate: 0, coverage: { totalConnections: 0, unmatchedRuleCount: 0, rate: 0 }, unhit: [], shadowed: [], conflicts: [], suggestions: [], flowSuggestions: [], attribution: { entries: [], flowSuggestions: [], summary: { records: 0, matched: 0, unmatched: 0, bytes: 0, firstAt: 0, lastAt: 0 } }, byStrategy: {}, byType: {}, generatedAt: new Date().toISOString() }
+      const [rules, cr] = await Promise.all([
+        runtimeRulesWithExtra(),
         apiGet('/connections').catch(() => ({ connections: [] }))
       ])
-      const rules = Array.isArray(rr && rr.rules) ? rr.rules.map((x: any) => ({
-        type: String(x && x.type || ''),
-        payload: String(x && x.payload || ''),
-        proxy: String(x && x.proxy || '').replace(/^route\(/, '').replace(/\)$/, ''),
-        ...(typeof x?.size === 'number' ? { size: x.size } : {})
-      })) : []
       const connections = Array.isArray(cr && cr.connections) ? cr.connections : []
       const res = auditRules(rules, connections)
+      // 规则体检 2.0：把流量账本样本归因到每条规则（0 命中 / 顺序可疑 / 可合并）
+      let attribution: any = { entries: [], flowSuggestions: [], summary: { records: 0, matched: 0, unmatched: 0, bytes: 0, firstAt: 0, lastAt: 0 } }
+      try { attribution = attributeRules(rules, getFlowLedger().exportRecords({})) } catch { /* 账本不可读不阻断原有体检 */ }
       return {
         ok: true, ...res,
         suggestions: suggestPruning(res),
         summary: summarizeRuleAudit(res),
-        sampleConnections: connections.length
+        sampleConnections: connections.length,
+        attribution,
+        flowSuggestions: attribution.flowSuggestions,
+        flowSummary: attribution.summary
       }
-    } catch (e: any) { return { ok: false, message: '规则体检失败：' + String((e && e.message) || e), total: 0, unhit: [], shadowed: [], conflicts: [], suggestions: [] } }
+    } catch (e: any) { return { ok: false, message: '规则体检失败：' + String((e && e.message) || e), total: 0, unhit: [], shadowed: [], conflicts: [], suggestions: [], flowSuggestions: [] } }
+  })
+  ipcMain.handle('rules:auditApply', async (_e, payload?: any) => {
+    try { return await applyRuleAuditCleanup(Array.isArray(payload?.indexes) ? payload.indexes : []) } catch (e: any) { return { ok: false, message: '应用清理失败：' + String((e && e.message) || e) } }
+  })
+  // 流量账本：查询 / 聚合 / 导出 / 状态 / 清空 + 写操作审计日志
+  ipcMain.handle('flow:query', (_e, q?: any) => {
+    try { return flowQueryPayload(q || {}) } catch (e: any) { return { ok: false, message: String((e && e.message) || e), total: 0, matched: 0, records: [], summary: { connections: 0, up: 0, down: 0, bytes: 0, firstAt: 0, lastAt: 0 } } }
+  })
+  ipcMain.handle('flow:aggregate', (_e, payload?: any) => {
+    try {
+      const p = payload || {}
+      const by = String(p.by || p.groupBy || 'domain').toLowerCase()
+      if (!FLOW_GROUPS.has(by)) return { ok: false, message: '不支持的聚合维度：' + by, rows: [] }
+      const recs = getFlowLedger().exportRecords(flowFiltersFromParams(p))
+      const rows = aggregateRecords(recs, by as any)
+      const bytes = recs.reduce((n, r) => n + r.up + r.down, 0)
+      return { ok: true, by, rows, total: { connections: recs.length, bytes } }
+    } catch (e: any) { return { ok: false, message: String((e && e.message) || e), rows: [] } }
+  })
+  ipcMain.handle('flow:export', async (_e, payload?: any) => {
+    try {
+      const p = payload || {}
+      const fmt: 'csv' | 'json' = p.format === 'json' ? 'json' : 'csv'
+      const recs = getFlowLedger().exportRecords(flowFiltersFromParams(p))
+      const content = fmt === 'csv' ? toCsv(recs) : toJson(recs)
+      let target = typeof p.targetPath === 'string' && p.targetPath.trim() ? p.targetPath.trim() : ''
+      if (!target) {
+        const { dialog } = require('electron')
+        const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '')
+        const r = await dialog.showSaveDialog({
+          title: '导出流量账本',
+          defaultPath: 'iMrocket-flow-' + stamp + '.' + fmt,
+          filters: fmt === 'csv'
+            ? [{ name: 'CSV 表格（Excel / Numbers）', extensions: ['csv'] }]
+            : [{ name: 'JSON 数据', extensions: ['json'] }]
+        })
+        if (r.canceled || !r.filePath) return { ok: false, canceled: true }
+        target = r.filePath
+      }
+      fs.writeFileSync(target, content, 'utf-8')
+      return { ok: true, path: target, count: recs.length, bytes: Buffer.byteLength(content), format: fmt }
+    } catch (e: any) { return { ok: false, message: String((e && e.message) || e) } }
+  })
+  ipcMain.handle('flow:status', () => {
+    try { return flowStatusPayload() } catch (e: any) { return { ok: false, message: String((e && e.message) || e) } }
+  })
+  ipcMain.handle('flow:clear', () => {
+    try { getFlowLedger().clear(); return { ok: true } } catch (e: any) { return { ok: false, message: String((e && e.message) || e) } }
+  })
+  ipcMain.handle('audit:log', (_e, payload?: any) => {
+    try { const entries = getAuditLog(Number(payload?.limit) || 50); return { ok: true, entries, count: entries.length } } catch (e: any) { return { ok: false, entries: [], message: String((e && e.message) || e) } }
   })
   ipcMain.handle('timeline:get', (_e, query?: any) => {
     try {
@@ -4774,6 +4987,7 @@ function registerIpc(): void {
         try { await rebuildAndRestart(); restarted = true } catch { /* 回滚文件已成功，重启失败仅记录 */ }
       }
       try { getTimeline().record('system', '已回滚配置快照', r.restored.join('、'), 'warn', { snapshot: id, restarted }) } catch { /* ignore */ }
+      recordAudit({ action: 'snapshot-rollback', detail: '回滚配置快照', snapshotId: id, restored: r.restored, restarted })
       return { ...r, restarted }
     } catch (e: any) { return { ok: false, restored: [], backupId: '', message: String((e && e.message) || e) } }
   })
@@ -5118,6 +5332,7 @@ app.whenReady().then(async () => {
   traceStartup('userdata-migrated')
   // v0.9.0：启动先把 settings.kernel 同步到 core 模块（决定二进制/配置路径/校验方式），再进入任何读写配置流程
   syncKernelFromSettings()
+  try { syncFlowLedgerFromSettings() } catch (e) { console.error('[flow-ledger] 初始化失败:', e) }
   traceStartup('kernel-synced')
   setCrashNotifier((title, body) => { try { notify(title, body, !!loadSettings().notify) } catch { /* ignore */ } })
   registerIpc()

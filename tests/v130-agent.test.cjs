@@ -62,7 +62,7 @@ async function main() {
     ok(info.ok && info.app === 'iMrocket' && info.version === '1.5.0')
     eq(info.launcherPath, path.join(base, 'resources/bin/imrocket-mcp'))
     ok(info.launcherExists === true && info.scriptExists === true && info.socketExists === false)
-    eq(info.tools.length, 12)
+    eq(info.tools.length, 15)
     eq(info.resources.length, 2)
     eq(info.prompts.length, 4)
     eq(info.clients.length, 3)
@@ -72,11 +72,11 @@ async function main() {
     ok(info.tools.every((t) => t.name && t.title && t.title.zh && t.title.en && t.description && t.description.zh && t.description.en && (t.category === 'read' || t.category === 'control')))
   })
 
-  await test('主进程工具清单与 MCP 脚本工具清单一致（12 个，含诊断/测速/选优/体检/自愈）', () => {
+  await test('主进程工具清单与 MCP 脚本工具清单一致（15 个，含诊断/测速/选优/体检/自愈/流量账本/规则归因/审计）', () => {
     const mcpSrc = read('resources/bin/imrocket-mcp.cjs')
     const names = [...mcpSrc.matchAll(/^\s{4}name: '(imrocket_[a-z_]+)'/gm)].map((m) => m[1])
     const catalog = agent.AGENT_TOOL_CATALOG.map((t) => t.name)
-    ok(names.length === 12, 'mcp tools=' + names.length)
+    ok(names.length === 15, 'mcp tools=' + names.length)
     eq(catalog.slice().sort(), names.slice().sort())
     ok(names.includes('imrocket_diagnose') && names.includes('imrocket_test_delay') && names.includes('imrocket_pick_fastest') && names.includes('imrocket_node_health') && names.includes('imrocket_autoheal'))
   })

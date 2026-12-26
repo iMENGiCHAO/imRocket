@@ -80,7 +80,7 @@ test('性能回归门禁脚本与 CI 采样步骤', () => {
   ok(/max-ready/.test(chk) && /processTreeRssMB/.test(chk), 'check-perf 应检查首屏与内存阈值')
   ok(/bench-startup\.cjs/.test(ci) && /check-perf\.cjs/.test(ci), 'CI 应采样并检查性能基线')
   ok(pkg.scripts['bench:startup'] && pkg.scripts['perf:check'], 'package.json 应暴露基准与门禁脚本')
-  ok(pkg.version === '2.0.1', '版本号应为 2.0.0')
+  ok(pkg.version === '2.0.1', '版本号应为 2.0.1')
 })
 
 console.log(`\nPASS=${pass} FAIL=${fail}`)

@@ -23,6 +23,7 @@ const RouteView = defineAsyncComponent(() => import('./views/RouteView.vue'))
 const ScenesView = defineAsyncComponent(() => import('./views/ScenesView.vue'))
 const MitmView = defineAsyncComponent(() => import('./views/MitmView.vue'))
 const NetmonView = defineAsyncComponent(() => import('./views/NetmonView.vue'))
+const FlowLedgerView = defineAsyncComponent(() => import('./views/FlowLedgerView.vue'))
 const RewriteView = defineAsyncComponent(() => import('./views/RewriteView.vue'))
 const HostsView = defineAsyncComponent(() => import('./views/HostsView.vue'))
 const ScriptsView = defineAsyncComponent(() => import('./views/ScriptsView.vue'))
@@ -60,7 +61,8 @@ const toolboxGroups = [
       { id: 'conns', label: '实时连接', icon: 'activity' },
       { id: 'insights', label: '网络洞察', icon: 'chart' },
       { id: 'logs', label: '运行日志', icon: 'doc-text' },
-      { id: 'netmon', label: '进程流量', icon: 'gauge' }
+      { id: 'netmon', label: '进程流量', icon: 'gauge' },
+      { id: 'flow', label: '流量账本', icon: 'clock' }
     ]
   },
   {
@@ -108,7 +110,7 @@ const sideCurrent = computed(() => {
 // 二级页高亮所属 Tab（按页面归属固定，不随跳转来源变化）
 const rootOf: Record<string, string> = {
   nodes: 'home', subs: 'settings', rules: 'config', conns: 'data', logs: 'data',
-  dns: 'config', groups: 'config', route: 'home', scenes: 'home', mitm: 'data', netmon: 'data', rewrite: 'data', hosts: 'data', scripts: 'data', modules: 'data', licenses: 'settings', insights: 'data', agent: 'settings'
+  dns: 'config', groups: 'config', route: 'home', scenes: 'home', mitm: 'data', netmon: 'data', flow: 'data', rewrite: 'data', hosts: 'data', scripts: 'data', modules: 'data', licenses: 'settings', insights: 'data', agent: 'settings'
 }
 
 // 主题：固定跟随系统（用户要求浅深自动适配，不提供手动切换与自定义配色）
@@ -559,6 +561,7 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onSideKey); offs.f
           <ScenesView v-else-if="S.page === 'scenes'" />
           <MitmView v-else-if="S.page === 'mitm'" />
           <NetmonView v-else-if="S.page === 'netmon'" />
+          <FlowLedgerView v-else-if="S.page === 'flow'" />
           <RewriteView v-else-if="S.page === 'rewrite'" />
           <HostsView v-else-if="S.page === 'hosts'" />
           <ScriptsView v-else-if="S.page === 'scripts'" />
@@ -615,6 +618,7 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onSideKey); offs.f
           <ScenesView v-else-if="S.page === 'scenes'" />
           <MitmView v-else-if="S.page === 'mitm'" />
           <NetmonView v-else-if="S.page === 'netmon'" />
+          <FlowLedgerView v-else-if="S.page === 'flow'" />
           <RewriteView v-else-if="S.page === 'rewrite'" />
           <HostsView v-else-if="S.page === 'hosts'" />
           <ScriptsView v-else-if="S.page === 'scripts'" />

@@ -206,6 +206,14 @@ const api = {
   snapshotRollback: (id: string) => ipcRenderer.invoke('snapshots:rollback', id),
   snapshotDelete: (id: string) => ipcRenderer.invoke('snapshots:delete', id),
   rulesAudit: () => ipcRenderer.invoke('rules:audit'),
+  rulesAuditApply: (payload?: any) => ipcRenderer.invoke('rules:auditApply', payload),
+  // 流量账本 + 写操作审计日志
+  flowQuery: (q?: any) => ipcRenderer.invoke('flow:query', q),
+  flowAggregate: (payload?: any) => ipcRenderer.invoke('flow:aggregate', payload),
+  flowExport: (payload?: any) => ipcRenderer.invoke('flow:export', payload),
+  flowStatus: () => ipcRenderer.invoke('flow:status'),
+  flowClear: () => ipcRenderer.invoke('flow:clear'),
+  auditLog: (payload?: any) => ipcRenderer.invoke('audit:log', payload),
   // v1.3 AI 智能体入口（本地 MCP）
   agentInfo: () => ipcRenderer.invoke('agent:info'),
   agentCopy: (kind: string, text?: string) => ipcRenderer.invoke('agent:copy', kind, text),

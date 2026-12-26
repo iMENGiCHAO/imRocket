@@ -300,3 +300,18 @@ v1.4.1 不新增功能清单，专注把「超越原版」建立在更稳的底�
 
 - 与 Aggregator（wzdnzd/aggregator，Apache-2.0，8085★）对比：未直接嵌入其 Python 代码（Python + 58MB Clash 二进制 + subconverter + 机场自动注册，体量与合规都不合适）；本项目用 TypeScript 原生实现其「多源聚合 → 校验 → 测活 → 转订阅」管线，仅依赖既有订阅解析器与内核延迟接口，零新增运行时依赖。
 - 安全提示：免费节点来自公开共享，稳定性/隐私无保证，UI 明确提示「请勿用于登录或支付等敏感场景」。
+
+
+## 十九、v2.0.1 增补（2026-12-26）：流量账本 · 规则体检 2.0 · 写操作审计 · MCP 新工具
+
+| # | 能力 | 实现 | 状态 | 实证 |
+|---|------|------|------|------|
+| 51 | 流量账本 Flow Ledger（按已结束连接归档 + 聚合 + 导出） | `src/main/flow-ledger.ts`、`src/main/streams.ts` 结束结算、`flow:*` IPC、`FlowLedgerView.vue`（数据页入口） | ✅ | 隔离真机 E2E `tests/e2e-flow-ledger.cjs` 58/0：真实经代理收发后账本落 `flow-ledger/2026-12-26.jsonl` 1 条；账本 vs 内核 `/connections` 字节对账 `up 32934/32934 · down 262323/262323 · maxDiff=0.000%`；聚合 domain/rule/sub/node/process 五维正确；CSV 带 UTF-8 BOM、JSON 为 `{exportedAt,count,records}`；重启后账本仍在；`flowClear` 归零 |
+| 52 | 规则体检 2.0（账本流量归因 + 一键清理 + 快照回滚） | `src/main/rule-audit.ts` 归因与建议、`applyRuleAuditCleanup`、`InsightsView.vue` 归因区块 | ✅ | E2E 实测：0 命中可删（zero-a.example）、相邻同策略可合并（zero-b.example）、顺序可疑（DOMAIN flowtest.example 被前序 IPCIDR 127.0.0.0/8 截走）；实际命中规则 IPCIDR 127.0.0.0/8 记 1 次 / 295257 B；应用删除仅移除选中的 zero-a，生成快照 `20261226-151429-4log`，热载后 `/rules` 不再含 zero-a；回滚后恢复 4 条自定义规则 |
+| 53 | 写操作审计日志 | `src/main/audit-log.ts`（`audit-log.jsonl`，0600）+ 体检页「写操作审计」区块 | ✅ | E2E 实测落盘两条：`rule-audit-apply`（含 `snapshotId / removed / indexes / remaining`）与 `snapshot-rollback`（`snapshotId / restored / restarted`）；UI 最近 8 条可查 |
+| 54 | 本地 MCP 新工具（只读，15 工具） | `resources/bin/imrocket-mcp.cjs`：`imrocket_flow_query` / `imrocket_rule_attribution` / `imrocket_audit_log`（直读本机账本与审计文件 + 只读请求控制器 `/rules`） | ✅ | E2E 实测 MCP initialize 版本 2.0.1、tools/list 15 个；`flow_query` 返回真实账本与聚合；`rule_attribution` 经真实控制器归因出 order/merge/delete 三类建议；`audit_log` 读到 `snapshot-rollback` 与 `rule-audit-apply` |
+| 55 | 单测门禁 | `tests/flow-ledger.test.cjs`（已纳入 `tests/run-all.sh`） | ✅ | 24/0 通过；`source-invariants` 77/0、`i18n-full` 7/0 同步转绿 |
+| 56 | 原生壳应用内自更新（GitHub Releases 直连下载 → SHA-256 校验 → 签名/包 ID/版本校验 → 备份旧版 → 替换 → 重启） | `native/shell/AppUpdater.swift`、`Engine.swift`（`app-update-status` / `app-update` 路由）、`AppUI.swift`（设置「应用更新」） | ✅ | Swift 离线单测 72 项全过（含 AppUpdater 15 项：版本比较/按架构挑 DMG/sha256 摘要解析/文件校验/挂载点解析/安装预检）；`v150-native` 静态约束 5 条通过；实测 GitHub latest release = `v2.0.1`、资产 `iMrocket-2.0.1-universal.dmg` 346343583 B、digest `sha256:5c24b78e…ba1a8` 与解析规则一致 |
+| 57 | 流量账本「进程归因」区块（进程 → 连接 → 规则 → 节点 → 流量） | `src/renderer/src/views/FlowLedgerView.vue`（按进程下钻时实时汇总主要规则 / 主要节点 / 归因链 / 流量与连接数） | ✅ | `flow-ledger` 单测 24/0、`i18n-full` 7/0 通过；下钻数据来自账本 `flowQuery` 真实记录（process 字段） |
+| 58 | 多内核并行可行性评估 | `docs/MULTI-KERNEL-FEASIBILITY.md`（现状、三套方案、工作量 14–22 人日、结论：短期不做并行，先做协议能力检测与一键切换） | ✅ 评估完成 / 未实施 | 基于 `kernel.ts` 双内核单活、`config-build.ts` 配置预校验、`core-updater.ts` 独立升级现状编写 |
+| 59 | 72h 长稳 / 混沌状态核查 | `docs/SOAK-72H-STATUS.md` | ⚠️ 部分 | `v042-chaos` PASS=10（含 4320 条 72h 模拟、泄漏判定、5000 轮追加无句柄增长）、`v095-soak-report` PASS=8；真实 72h 样本尚未积累（原生壳未接采样器，`soak-stats.json` samples=0），已在文档列出补齐路径 |

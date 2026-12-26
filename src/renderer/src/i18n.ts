@@ -137,6 +137,16 @@ const RULES: Array<[RegExp, string]> = [
   [/^事件驱动 · 路由变化时立即触发，每 (.+) 秒兜底复核；仅场景模式且存在场景时运行$/, 'Event-driven: triggers immediately on route changes, reconciles every $1 s as fallback; runs only in Scene mode with scenes'],
   [/^已设置 (\d+) 项附加请求头$/, '$1 custom headers set'],
   [/^(.+) · 最大连接 (\d+) · 最小流 (\d+)$/, '$1 · max connections $2 · min streams $3'],
+  // 流量账本 / 规则体检 2.0
+  [/^(.+) 天$/, '$1 days'],
+  [/^(.+) 条连接 · 最近 (.+)$/, '$1 connections · latest $2'],
+  [/^连接明细（(.+?)\s*条）$/, 'Connections ($1 items)'],
+  [/^连接明细（(.+)）$/, 'Connections ($1)'],
+  [/^当前筛选：(.+) 条 · ↓ (.+) \/ ↑ (.+)$/, 'Current filter: $1 items · ↓ $2 / ↑ $3'],
+  [/^已清理 (\d+) 条自定义规则（快照 (.+)）；仅删除「自定义规则」里的匹配项，内置\/场景\/规则集不受影响$/, 'Removed $1 custom rules (snapshot $2); only matches in “Custom Rules” are deleted; built-in/scenes/rule sets are untouched'],
+  [/^顺序可疑（(.+)）$/, 'Suspicious order ($1)'],
+  [/^可合并（(.+)）$/, 'Merge candidates ($1)'],
+  [/^可删 · 0 命中（(.+)）$/, 'Deletable · 0 hits ($1)'],
 ]
 
 let PHRASES: Array<[string, string]> = []

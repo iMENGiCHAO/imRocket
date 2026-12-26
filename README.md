@@ -9,7 +9,7 @@
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-2ea44f"></a>
 </p>
 
-> **iMrocket** 是面向 macOS 的原生优先代理客户端：以 Shadowrocket（小火箭）的直觉体验为蓝本，融合 X / Instagram 的现代视觉与交互，内置 **mihomo + sing-box 双内核**、原生 SwiftUI 常驻壳、持久化 TUN 断网保护、免费节点池，以及开放的本地 MCP / AI 智能体控制面。
+> **iMrocket** 是面向 macOS 的原生优先代理客户端：融合 X / Instagram 的现代视觉与交互，内置 **mihomo + sing-box 双内核**、原生 SwiftUI 常驻壳、持久化 TUN 断网保护、流量账本与规则体检 2.0、免费节点池，以及开放的本地 MCP / AI 智能体控制面。
 
 <p align="center">
   <a href="https://github.com/iMENGiCHAO/imRocket/releases/latest"><b>⬇ 下载最新版 DMG（Universal · Intel + Apple Silicon）</b></a>
@@ -18,7 +18,7 @@
   &nbsp;·&nbsp;
   <a href="CHANGELOG.md">更新日志</a>
   &nbsp;·&nbsp;
-  <a href="docs/SHADOWROCKET-MANUAL-GAP-139.md">小火箭手册对照</a>
+  <a href="docs/SHADOWROCKET-FEATURE-MATRIX.md">功能矩阵</a>
 </p>
 
 ---
@@ -28,7 +28,7 @@
 - [为什么是 iMrocket](#为什么是-imrocket)
 - [界面预览](#界面预览)
 - [核心特性](#核心特性)
-- [与 Shadowrocket 的对照](#与-shadowrocket-的对照)
+- [功能一览](#功能一览)
 - [性能实测](#性能实测)
 - [下载与安装](#下载与安装)
 - [从源码构建](#从源码构建)
@@ -84,35 +84,35 @@
 
 ### 专业工具（按需工具箱）
 - Surge 风格脚本 / 模块、URL / Header / Body Rewrite、Map Local、MITM Inspector（HAR 导出 / cURL 复制 / 原字节重放）
-- 规则集 ETag / SHA-256 缓存、规则体检、网络时间线、配置快照、6 项泄漏演练、场景（Wi-Fi / 网关指纹自动切换）
+- **流量账本**（每条已结束连接按天 JSONL 记账：域名 / 规则 / 订阅 / 节点 / 进程 / 上下行，可聚合下钻、CSV/JSON 导出）+ **规则体检 2.0**（用账本真实命中归因每条规则，给出 0 命中可删 / 顺序可疑 / 可合并建议，一键清理自动存快照可回滚）
+- 规则集 ETag / SHA-256 缓存、规则体检、网络时间线、配置快照、写操作审计（audit-log.jsonl）、6 项泄漏演练、场景（Wi-Fi / 网关指纹自动切换）
 - 策略组、DNS 进阶（fake-ip / DoH / 域名白名单）、全局路由、Hosts、重写、脚本、模块
 
 ### 自动化与开放能力
-- 本地 **MCP Server**（12 工具 / 2 资源 / 4 提示词）、`imrocket` CLI、URL Scheme（`shadowrocket://` 与 `imrocket://`）
+- 本地 **MCP Server**（15 工具 / 2 资源 / 4 提示词，新增 `imrocket_flow_query` / `imrocket_rule_attribution` / `imrocket_audit_log`，直接读本机账本与控制器，打包态原生壳下也可用）、`imrocket` CLI、URL Scheme（`shadowrocket://` 与 `imrocket://`）
 - 一键健康自愈（体检 → 修复 → 反馈）、局域网 iPhone 伴侣 **RemoteLink**（HTTPS + 证书指纹固定）
 - 单实例全机锁（同一台 Mac 只有一个 iMrocket 在跑）、退出清理全部关联进程、`/quit` 控制路由
 
 ---
 
-## 与 Shadowrocket 的对照
+## 功能一览
 
-> 逐项对照 [Shadowrocket 使用手册](https://lowertop.github.io/Shadowrocket/) 91 节，完整清单见 [docs/SHADOWROCKET-MANUAL-GAP-139.md](docs/SHADOWROCKET-MANUAL-GAP-139.md)。
-
-| 能力 | iMrocket | 说明 |
+| 能力 | 状态 | 说明 |
 | --- | --- | --- |
-| 全局路由（配置 / 代理 / 直连 / 场景） | ✅ | 含 Wi-Fi / 网关指纹场景 |
+| 全局路由（配置 / 代理 / 直连 / 场景） | ✅ | 含 Wi-Fi / 网关指纹自动切换场景 |
 | 订阅更新、节点筛选（正则）、排序、测速 | ✅ | 延迟测试方法、测试地址可改 |
 | 代理链（dialer-proxy）、前置代理、负载均衡 | ✅ | 可批量设置 |
 | 规则测试、规则集、Hosts、DNS 进阶 | ✅ | 含 fake-ip / DoH |
 | URL / 头部 / 正文重写、本地映射、HTTPS 解密 | ✅ | MITM Inspector / HAR 导出 |
 | 脚本、模块、隐藏代理分组 | ✅ | |
-| 原生「连接」页 + 一键加规则 | ✅ | 桌面端额外能力 |
-| ⌘K 命令面板、全局快捷键、MCP / CLI / URL Scheme | ✅ | 桌面端额外能力 |
-| 双内核（mihomo / sing-box） | ✅ | 小火箭为单内核 |
-| 协议广度（Snell / SSH / Juicity / Mieru…） | ⚠️ 部分 | 主流协议已覆盖，长尾待补 |
-| 节点感叹号（TLS 用 IP 无 SNI 安全提示） | ⚠️ 待补 | 计划中 |
-| 流量按连接归档、外观配色方案、iCloud 同步 | ⚠️ 待补 | 计划中 |
-| iOS 专属（小组件、按需连接、VPN 图标） | — | 不学，非 macOS 桌面价值 |
+| 原生「连接」页 + 一键加规则 | ✅ | 桌面端原生能力 |
+| ⌘K 命令面板、全局快捷键、MCP / CLI / URL Scheme | ✅ | 桌面端自动化能力 |
+| 双内核（mihomo / sing-box） | ✅ | 一键切换，失败自动回滚 |
+| 流量账本 + 规则体检 2.0 + 写操作审计 | ✅ | 按天 JSONL 账本，聚合域名/规则/订阅/节点/进程，可导出；按真实命中清理规则并可回滚 |
+| 协议覆盖（SS / VMess / VLESS / Trojan / Hysteria2 / TUIC / AnyTLS / Snell / SSH…） | ✅ 主流全覆盖 | 长尾协议（Juicity / Mieru / Brook）视内核支持逐步补齐 |
+| TLS 用 IP 且无 SNI 的节点安全提示 | 🚧 规划中 | 检测到后提示并可一键补 SNI |
+| 外观配色方案 | 🚧 规划中 | 自定义配色 token + 分享链接 |
+| iCloud 同步 | 🚧 规划中 | 计划提供端到端加密的云同步方案 |
 
 ## 性能实测
 
@@ -172,7 +172,7 @@ node scripts/package-native-app.cjs
 
 - 代理密钥、节点配置与控制器密钥仅存储在本机用户目录（文件权限 0600）。
 - 免费节点池中的节点来自公开互联网共享，稳定性与隐私无法保证，**请勿用于登录账号、支付或处理敏感信息**。
-- 本项目为独立开发的第三方客户端，与 Shadowrocket 官方无任何关联。
+- 本项目为独立开发的开源客户端，与任何第三方代理客户端官方均无关联。
 
 ## 参与贡献
 

@@ -359,6 +359,59 @@ _ = soakGroup.wait(timeout: .now() + 15)
 srv2.stop()
 try? fm.removeItem(atPath: soakSock)
 
+// MARK: - 应用自更新（AppUpdater）离线单测
+
+check(AppUpdater.compareVersions("2.0.2", "2.0.1") == 1 && AppUpdater.compareVersions("v2.0.1", "2.0.1") == 0 && AppUpdater.compareVersions("2.0.1", "2.0.2") == -1,
+      "AppUpdater compareVersions handles v-prefix and numeric segments")
+check(AppUpdater.compareVersions("2.10.0", "2.9.9") == 1 && AppUpdater.compareVersions("2.0.1-beta.1", "2.0.1") == -1 && AppUpdater.compareVersions("2.0.1", "2.0.1-beta.2") == 1,
+      "AppUpdater compareVersions numeric vs prerelease ordering")
+check(AppUpdater.isNewerVersion("v2.0.2", than: "2.0.1") && !AppUpdater.isNewerVersion("2.0.1", than: "2.0.1") && !AppUpdater.isNewerVersion("", than: "2.0.1"),
+      "AppUpdater isNewerVersion basic checks")
+check(AppUpdater.classifyArch("iMrocket-2.0.2-universal.dmg") == "universal" && AppUpdater.classifyArch("iMrocket-2.0.2-arm64.dmg") == "arm64" && AppUpdater.classifyArch("iMrocket-2.0.2-x64.dmg") == "x64" && AppUpdater.classifyArch("something.dmg") == "unknown",
+      "AppUpdater classifyArch recognizes universal/arm64/x64")
+let digestHex = String(repeating: "a", count: 64)
+check(AppUpdater.parseDigest("sha256:" + digestHex) == digestHex && AppUpdater.parseDigest("sha256:" + String(repeating: "z", count: 64)) == nil && AppUpdater.parseDigest(nil) == nil && AppUpdater.parseDigest("md5:abc") == nil,
+      "AppUpdater parseDigest accepts only sha256:<64 hex>")
+let ghAssets: [[String: Any]] = [
+    ["name": "iMrocket-2.0.1-x64.dmg", "browser_download_url": "https://example.com/x64.dmg", "digest": "sha256:" + digestHex, "size": NSNumber(value: 100)],
+    ["name": "iMrocket-2.0.1-universal.dmg", "browser_download_url": "https://example.com/universal.dmg", "digest": "sha256:" + digestHex, "size": NSNumber(value: 346343583)],
+    ["name": "notes.txt", "browser_download_url": "https://example.com/notes.txt", "digest": "sha256:" + digestHex]
+]
+let pickX64 = AppUpdater.pickDmgAsset(ghAssets, arch: "x64")
+let pickArm = AppUpdater.pickDmgAsset(ghAssets, arch: "arm64")
+check((pickX64?["name"] as? String) == "iMrocket-2.0.1-x64.dmg", "pickDmgAsset x64 prefers exact arch over universal")
+check((pickArm?["name"] as? String) == "iMrocket-2.0.1-universal.dmg", "pickDmgAsset arm64 falls back to universal, never cross-arch")
+let crossOnly: [[String: Any]] = [["name": "iMrocket-2.0.2-x64.dmg", "browser_download_url": "https://example.com/x64.dmg", "digest": "sha256:" + digestHex]]
+check(AppUpdater.pickDmgAsset(crossOnly, arch: "arm64") == nil, "pickDmgAsset never picks wrong-arch DMG")
+let releaseJSON: [String: Any] = ["tag_name": "v2.0.2", "body": "notes", "html_url": "https://github.com/iMENGiCHAO/imRocket/releases/tag/v2.0.2", "assets": ghAssets]
+let rel = AppUpdater.parseRelease(releaseJSON, arch: "arm64")
+check(rel != nil && rel?.version == "2.0.2" && rel?.sha256 == digestHex && rel?.size == 346343583 && rel?.dmgURL == "https://example.com/universal.dmg",
+      "parseRelease extracts version/digest/size/dmgURL for current arch")
+let noDigestJSON: [String: Any] = ["tag_name": "v2.0.2", "assets": [["name": "iMrocket-2.0.2-universal.dmg", "browser_download_url": "https://example.com/u.dmg"]]]
+check(AppUpdater.parseRelease(noDigestJSON, arch: "x64") == nil, "parseRelease rejects release asset without sha256 digest")
+let noDmgJSON: [String: Any] = ["tag_name": "v2.0.2", "assets": [["name": "source.zip", "browser_download_url": "https://example.com/s.zip", "digest": "sha256:" + digestHex]]]
+check(AppUpdater.parseRelease(noDmgJSON, arch: "x64") == nil, "parseRelease rejects release without .dmg asset")
+// 校验文件摘要（真实文件内容）
+let shaFile = tmpRoot + "/app-update.bin"
+try? Data("imrocket-update-test".utf8).write(to: URL(fileURLWithPath: shaFile))
+let actualSha = AppUpdater.sha256File(shaFile) ?? ""
+check(actualSha.count == 64 && AppUpdater.verifySHA256(file: shaFile, expected: actualSha) && !AppUpdater.verifySHA256(file: shaFile, expected: String(repeating: "0", count: 64)),
+      "AppUpdater sha256File / verifySHA256 detects match and mismatch")
+// hdiutil attach -plist 输出解析
+let mountPlist: [String: Any] = ["system-entities": [["dev-entry": "/dev/disk9", "potentially-mountable": false], ["dev-entry": "/dev/disk9s1", "potentially-mountable": true, "mount-point": "/Volumes/iMrocket"]]]
+if let pdata = try? PropertyListSerialization.data(fromPropertyList: mountPlist, format: .xml, options: 0) {
+    check(AppUpdater.parseMountPoint(plistData: pdata) == "/Volumes/iMrocket", "parseMountPoint reads first mountable system-entity")
+} else { check(false, "parseMountPoint fixture plist serialization") }
+check(AppUpdater.parseMountPoint(plistData: Data("not a plist".utf8)) == nil, "parseMountPoint returns nil on invalid plist")
+// 挂载点内查找 .app（优先 iMrocket.app）
+let fakeMount = tmpRoot + "/fake-mount"
+try? fm.createDirectory(atPath: fakeMount + "/Other.app", withIntermediateDirectories: true)
+try? fm.createDirectory(atPath: fakeMount + "/iMrocket.app", withIntermediateDirectories: true)
+check(AppUpdater.findApp(inMountPoint: fakeMount) == fakeMount + "/iMrocket.app", "findApp prefers iMrocket.app")
+check(AppUpdater.shellQuote("/Applications/i Mrocket's.app") == "'/Applications/i Mrocket'\\''s.app'", "shellQuote escapes single quotes safely")
+let missingDmg = AppUpdater.install(dmgPath: tmpRoot + "/missing.dmg", targetDir: tmpRoot, currentVersion: "2.0.1", expectedVersion: "2.0.2")
+check(!missingDmg.ok && !missingDmg.reason.isEmpty, "install rejects missing dmg without touching target")
+
 try? fm.removeItem(atPath: tmpRoot)
 print("SWIFT_NATIVE_TESTS_SUMMARY pass=\(passCount) fail=\(failCount)")
 exit(failCount == 0 ? 0 : 1)

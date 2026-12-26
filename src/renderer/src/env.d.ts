@@ -197,6 +197,13 @@ declare global {
       snapshotRollback: (id: string) => Promise<any>
       snapshotDelete: (id: string) => Promise<any>
       rulesAudit: () => Promise<any>
+      rulesAuditApply: (payload?: { indexes: number[] }) => Promise<any>
+      flowQuery: (q?: any) => Promise<any>
+      flowAggregate: (payload?: any) => Promise<any>
+      flowExport: (payload?: any) => Promise<any>
+      flowStatus: () => Promise<any>
+      flowClear: () => Promise<any>
+      auditLog: (payload?: any) => Promise<any>
       agentInfo: () => Promise<any>
       agentCopy: (kind: string, text?: string) => Promise<any>
       agentTest: () => Promise<any>

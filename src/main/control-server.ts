@@ -26,38 +26,73 @@ export interface ControlDeps {
   autoHeal?: () => Promise<Record<string, any>> | Record<string, any>
   /** 可选：自愈守护统计 */
   getGuard?: () => Promise<Record<string, any>> | Record<string, any>
+  /** 可选：流量账本查询 / 规则流量归因 / 规则清理应用 / 审计日志 */
+  flowQuery?: (params: Record<string, string>) => Promise<Record<string, any>> | Record<string, any>
+  ruleAttribution?: (params: Record<string, string>) => Promise<Record<string, any>> | Record<string, any>
+  ruleApply?: (params: Record<string, string>) => Promise<Record<string, any>> | Record<string, any>
+  auditLog?: (params: Record<string, string>) => Promise<Record<string, any>> | Record<string, any>
 }
 
 export interface ControlRequest {
-  action: 'status' | 'on' | 'off' | 'mode' | 'node' | 'nodes' | 'show' | 'delay' | 'best' | 'health' | 'autoheal' | 'guard' | 'ping' | 'unknown'
+  action: 'status' | 'on' | 'off' | 'mode' | 'node' | 'nodes' | 'show' | 'delay' | 'best' | 'health' | 'autoheal' | 'guard' | 'ping' | 'flow' | 'rule-attribution' | 'rule-apply' | 'audit-log' | 'unknown'
   arg: string
   method: string
+  /** 原始查询参数 / JSON 请求体扁平化参数（新增，旧 action 可忽略） */
+  params: Record<string, string>
 }
 
 export const CONTROL_MODES = ['rule', 'global', 'direct', 'scene'] as const
+
+function flattenParams(u: URL, bodyText: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const [k, v] of u.searchParams.entries()) out[k] = v
+  const raw = String(bodyText || '').trim()
+  if (raw) {
+    if (raw.startsWith('{') || raw.startsWith('[')) {
+      try {
+        const o = JSON.parse(raw)
+        if (o && typeof o === 'object' && !Array.isArray(o)) {
+          for (const [k, v] of Object.entries(o)) {
+            if (v === undefined || v === null) continue
+            out[k] = typeof v === 'string' ? v : JSON.stringify(v)
+          }
+        }
+      } catch { /* 非 JSON 体按表单处理 */ }
+    } else {
+      for (const [k, v] of new URLSearchParams(raw).entries()) if (k) out[k] = v
+    }
+  }
+  return out
+}
 
 /** 解析 HTTP 路径：兼容 /mode/rule 与 /mode?value=rule、/node?name=xxx */
 export function parseControlRequest(method: string, rawUrl: string, bodyText = ''): ControlRequest {
   const m = String(method || 'GET').toUpperCase()
   let u: URL
-  try { u = new URL(String(rawUrl || '/'), 'http://localhost') } catch { return { action: 'unknown', arg: '', method: m } }
+  try { u = new URL(String(rawUrl || '/'), 'http://localhost') } catch { return { action: 'unknown', arg: '', method: m, params: {} } }
   const parts = u.pathname.split('/').filter(Boolean).map((p) => { try { return decodeURIComponent(p) } catch { return p } })
   const head = (parts[0] || '').toLowerCase()
   const form = new URLSearchParams(String(bodyText || ''))
   const q = u.searchParams.get('value') || u.searchParams.get('name') || u.searchParams.get('mode') || form.get('value') || form.get('name') || form.get('mode') || ''
-  if (head === 'status' && m === 'GET') return { action: 'status', arg: '', method: m }
-  if (head === 'ping' && m === 'GET') return { action: 'ping', arg: '', method: m }
-  if (head === 'nodes' && m === 'GET') return { action: 'nodes', arg: '', method: m }
-  if (head === 'show' && (m === 'POST' || m === 'GET')) return { action: 'show', arg: '', method: m }
-  if ((head === 'on' || head === 'off') && (m === 'POST' || m === 'GET')) return { action: head as 'on' | 'off', arg: '', method: m }
-  if (head === 'mode' && (m === 'POST' || m === 'GET')) return { action: 'mode', arg: String(parts[1] || q || '').trim().toLowerCase(), method: m }
-  if (head === 'node' && (m === 'POST' || m === 'GET')) return { action: 'node', arg: String(parts[1] || q || '').trim(), method: m }
-  if (head === 'delay' && (m === 'POST' || m === 'GET')) return { action: 'delay', arg: String(parts[1] || q || u.searchParams.get('node') || '').trim(), method: m }
-  if (head === 'best' && (m === 'POST' || m === 'GET')) return { action: 'best', arg: '', method: m }
-  if (head === 'health' && (m === 'POST' || m === 'GET')) return { action: 'health', arg: String(u.searchParams.get('limit') || form.get('limit') || '').trim(), method: m }
-  if (head === 'autoheal' && (m === 'POST' || m === 'GET')) return { action: 'autoheal', arg: '', method: m }
-  if (head === 'guard' && (m === 'GET')) return { action: 'guard', arg: '', method: m }
-  return { action: 'unknown', arg: '', method: m }
+  const params = flattenParams(u, bodyText)
+  if (head === 'status' && m === 'GET') return { action: 'status', arg: '', method: m, params }
+  if (head === 'ping' && m === 'GET') return { action: 'ping', arg: '', method: m, params }
+  if (head === 'nodes' && m === 'GET') return { action: 'nodes', arg: '', method: m, params }
+  if (head === 'show' && (m === 'POST' || m === 'GET')) return { action: 'show', arg: '', method: m, params }
+  if ((head === 'on' || head === 'off') && (m === 'POST' || m === 'GET')) return { action: head as 'on' | 'off', arg: '', method: m, params }
+  if (head === 'mode' && (m === 'POST' || m === 'GET')) return { action: 'mode', arg: String(parts[1] || q || '').trim().toLowerCase(), method: m, params }
+  if (head === 'node' && (m === 'POST' || m === 'GET')) return { action: 'node', arg: String(parts[1] || q || '').trim(), method: m, params }
+  if (head === 'delay' && (m === 'POST' || m === 'GET')) return { action: 'delay', arg: String(parts[1] || q || u.searchParams.get('node') || '').trim(), method: m, params }
+  if (head === 'best' && (m === 'POST' || m === 'GET')) return { action: 'best', arg: '', method: m, params }
+  if (head === 'health' && (m === 'POST' || m === 'GET')) return { action: 'health', arg: String(u.searchParams.get('limit') || form.get('limit') || '').trim(), method: m, params }
+  if (head === 'autoheal' && (m === 'POST' || m === 'GET')) return { action: 'autoheal', arg: '', method: m, params }
+  if (head === 'guard' && (m === 'GET')) return { action: 'guard', arg: '', method: m, params }
+  // 流量账本 / 规则归因 / 规则清理 / 审计日志
+  if (head === 'flow' && (parts[1] || 'query').toLowerCase() === 'query' && m === 'GET') return { action: 'flow', arg: '', method: m, params }
+  if (head === 'rules' && (parts[1] || '').toLowerCase() === 'attribution' && m === 'GET') return { action: 'rule-attribution', arg: '', method: m, params }
+  if (head === 'rules' && (parts[1] || '').toLowerCase() === 'apply' && m === 'POST') return { action: 'rule-apply', arg: '', method: m, params }
+  if (head === 'audit' && ['', 'log'].includes((parts[1] || '').toLowerCase()) && m === 'GET') return { action: 'audit-log', arg: '', method: m, params }
+  return { action: 'unknown', arg: '', method: m, params }
 }
 
 export function controlSocketPath(userDataDir: string, env: NodeJS.ProcessEnv = process.env): string {
@@ -128,6 +163,26 @@ export async function handleControlRequest(req: ControlRequest, deps: ControlDep
     if (req.action === 'guard') {
       if (!deps.getGuard) return { status: 501, body: { ok: false, message: '当前版本不支持守护统计' } }
       const r = await deps.getGuard()
+      return { status: 200, body: { ok: true, ...r } }
+    }
+    if (req.action === 'flow') {
+      if (!deps.flowQuery) return { status: 501, body: { ok: false, message: '当前版本不支持流量账本查询' } }
+      const r = await deps.flowQuery(req.params || {})
+      return { status: r.ok === false ? 400 : 200, body: { ok: r.ok !== false, ...r } }
+    }
+    if (req.action === 'rule-attribution') {
+      if (!deps.ruleAttribution) return { status: 501, body: { ok: false, message: '当前版本不支持规则流量归因' } }
+      const r = await deps.ruleAttribution(req.params || {})
+      return { status: r.ok === false ? 400 : 200, body: { ok: r.ok !== false, ...r } }
+    }
+    if (req.action === 'rule-apply') {
+      if (!deps.ruleApply) return { status: 501, body: { ok: false, message: '当前版本不支持规则清理应用' } }
+      const r = await deps.ruleApply(req.params || {})
+      return { status: r.ok === false ? 500 : 200, body: { ok: r.ok !== false, ...r } }
+    }
+    if (req.action === 'audit-log') {
+      if (!deps.auditLog) return { status: 501, body: { ok: false, message: '当前版本不支持审计日志' } }
+      const r = await deps.auditLog(req.params || {})
       return { status: 200, body: { ok: true, ...r } }
     }
     return { status: 404, body: { ok: false, message: '未知命令' } }

@@ -400,7 +400,7 @@ async function main() {
     ok(m.includes("name: 'node-health'") && m.includes('调用 imrocket_autoheal'))
   })
 
-  await test('版本号统一：package.json / package-lock / MCP 均为 2.0.0', () => {
+  await test('版本号统一：package.json / package-lock / MCP 均为 2.0.1', () => {
     eq(JSON.parse(read('package.json')).version, '2.0.1')
     eq(JSON.parse(read('package-lock.json')).version, '2.0.1')
     eq(JSON.parse(read('package-lock.json')).packages[''].version, '2.0.1')

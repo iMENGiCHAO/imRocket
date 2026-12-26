@@ -106,7 +106,7 @@ async function main() {
     // 1. initialize
     const init = await mcp.call({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1' } } })
     ok('initialize 返回协议版本', init.id === 1 && init.result && init.result.protocolVersion === '2025-03-26')
-    ok('initialize serverInfo 为 imrocket 2.0.0', init.result.serverInfo.name === 'imrocket' && init.result.serverInfo.version === '2.0.1')
+    ok('initialize serverInfo 为 imrocket 2.0.1', init.result.serverInfo.name === 'imrocket' && init.result.serverInfo.version === '2.0.1')
     ok('initialize 声明 tools 能力', !!(init.result.capabilities && init.result.capabilities.tools))
     ok('initialize 声明 resources/prompts 能力', !!(init.result.capabilities && init.result.capabilities.resources && init.result.capabilities.prompts))
 
@@ -119,7 +119,8 @@ async function main() {
     const list = await mcp.call({ jsonrpc: '2.0', id: 3, method: 'tools/list' })
     const names = (list.result.tools || []).map((t) => t.name)
     const expected = ['imrocket_status', 'imrocket_connect', 'imrocket_disconnect', 'imrocket_set_mode', 'imrocket_list_nodes', 'imrocket_select_node', 'imrocket_show_window', 'imrocket_diagnose', 'imrocket_test_delay', 'imrocket_pick_fastest', 'imrocket_node_health', 'imrocket_autoheal']
-    ok('tools/list 返回 12 个工具', names.length === 12 && expected.every((n) => names.includes(n)), names.join(','))
+    expected.push('imrocket_flow_query', 'imrocket_rule_attribution', 'imrocket_audit_log')
+    ok('tools/list 返回 15 个工具', names.length === 15 && expected.every((n) => names.includes(n)), names.join(','))
     const modeTool = (list.result.tools || []).find((t) => t.name === 'imrocket_set_mode')
     ok('imrocket_set_mode schema 枚举 rule/global/direct', modeTool && modeTool.inputSchema.properties.mode.enum.join(',') === 'rule,global,direct')
     ok('imrocket_select_node 必填 name', (() => { const t = (list.result.tools || []).find((x) => x.name === 'imrocket_select_node'); return t && t.inputSchema.required.includes('name') })())
@@ -243,7 +244,7 @@ async function main() {
     cp.stdout.on('data', (d) => { out += d })
     cp.on('close', () => resolve(out.trim()))
   })
-  ok('--version 输出版本号 2.0.0', verOut === '2.0.1', verOut)
+  ok('--version 输出版本号 2.0.1', verOut === '2.0.1', verOut)
 
   server.close()
   try { fs.rmSync(TMP, { recursive: true, force: true }) } catch {}

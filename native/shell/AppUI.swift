@@ -2098,6 +2098,34 @@ struct SettingsTabView: View {
         return "正在更新内核…"
     }
 
+    private var appVersion: String { (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.1" }
+    private var appUpdatePhase: String { String(describing: engine.appUpdateStatus["phase"] ?? "idle") }
+    private var appUpdateBusy: Bool { ["checking", "downloading", "verifying", "installing", "relaunching"].contains(appUpdatePhase) }
+    private var appUpdatePercent: Double {
+        if let n = engine.appUpdateStatus["percent"] as? Double { return n }
+        if let n = engine.appUpdateStatus["percent"] as? Int { return Double(n) }
+        if let n = engine.appUpdateStatus["percent"] as? NSNumber { return n.doubleValue }
+        return 0
+    }
+    private var appUpdateLatest: String { (engine.appUpdateStatus["latest"] as? String) ?? "" }
+    private var appUpdateText: String {
+        let ph = appUpdatePhase
+        if ph == "idle" { return "" }
+        if ph == "error" { return (engine.appUpdateStatus["reason"] as? String) ?? "检查更新失败" }
+        if ph == "checking" { return "正在检查最新版本…" }
+        if ph == "available" {
+            let size = (engine.appUpdateStatus["size"] as? NSNumber)?.doubleValue ?? 0
+            let sizeText = size > 0 ? String(format: " · %.0f MB", size / 1024 / 1024) : ""
+            return "发现新版本 v\(appUpdateLatest)\(sizeText)，点击右侧按钮下载并自动安装"
+        }
+        if ph == "uptodate" { return (engine.appUpdateStatus["message"] as? String) ?? "已是最新版本" }
+        if ph == "downloading" { return "正在下载应用更新 \(Int(appUpdatePercent))%" }
+        if ph == "verifying" { return "正在校验安装包 SHA-256…" }
+        if ph == "installing" { return "正在安装并备份旧版本…" }
+        if ph == "relaunching" { return "安装完成，正在重启应用…" }
+        return ""
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
@@ -2239,6 +2267,34 @@ struct SettingsTabView: View {
                     }
                 }
 
+                group("应用更新") {
+                    row(icon: "arrow.down.circle.fill", color: XTheme.blue) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("应用版本")
+                            Text("iMrocket \(appVersion)").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if appUpdatePhase == "available" {
+                            Button("下载并安装 v\(appUpdateLatest)") { _ = engine.startAppUpdateInstall() }
+                                .buttonStyle(XSecondaryButtonStyle(height: 28))
+                        } else {
+                            Button(appUpdateBusy ? "检查中…" : "检查更新") { engine.startAppUpdateCheck() }
+                                .buttonStyle(XSecondaryButtonStyle(height: 28))
+                                .disabled(appUpdateBusy)
+                        }
+                    }
+                    if appUpdateText != "" {
+                        divider
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(appUpdateText).font(.caption).foregroundStyle(appUpdatePhase == "error" ? .red : .secondary)
+                            if appUpdatePhase == "downloading" {
+                                ProgressView(value: appUpdatePercent, total: 100).progressViewStyle(.linear)
+                            }
+                        }
+                        .padding(.horizontal, 12).padding(.vertical, 10)
+                    }
+                }
+
                 group("高级工具与维护") {
                     Button { engine.presentStudio() } label: {
                         row(icon: "slider.horizontal.3", color: .indigo) {
@@ -2251,16 +2307,6 @@ struct SettingsTabView: View {
                         }
                     }
                     .buttonStyle(.plain)
-                    divider
-                    row(icon: "arrow.down.circle.fill", color: .blue) {
-                        Text("检查应用更新")
-                        Spacer()
-                        Button("检查…") {
-                            notice = "正在检查最新版本…"
-                            engine.checkForAppUpdate { msg in notice = msg }
-                        }
-                        .buttonStyle(XSecondaryButtonStyle(height: 28))
-                    }
                     divider
                     row(icon: "info.circle.fill", color: .gray) {
                         Text("版本")

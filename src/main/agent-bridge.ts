@@ -101,6 +101,21 @@ export const AGENT_TOOL_CATALOG: AgentToolMeta[] = [
     name: 'imrocket_autoheal', category: 'control', icon: 'shield',
     title: { zh: '一键自愈', en: 'Auto-heal connection' },
     description: { zh: '按诊断自动执行修复（启动内核 / 接管网络 / 切换最快节点 / 无可用节点时还原直连），返回每一步动作和最终验证结果。', en: 'Repairs automatically (start core, capture traffic, switch to fastest node, or restore direct when all nodes are dead) and returns every step plus final verification.' }
+  },
+  {
+    name: 'imrocket_flow_query', category: 'read', icon: 'clock',
+    title: { zh: '查询流量账本', en: 'Query flow ledger' },
+    description: { zh: '按时间段 / 域名 / 规则 / 节点 / 进程查询历史连接账本，可按域名、规则、订阅、节点、进程聚合看上下行与占比（只读）。', en: 'Query the historical connection ledger by time range, host, rule, node or process, optionally grouped by domain, rule, subscription, node or process with byte totals and shares (read-only).' }
+  },
+  {
+    name: 'imrocket_rule_attribution', category: 'read', icon: 'rules',
+    title: { zh: '规则流量归因', en: 'Rule traffic attribution' },
+    description: { zh: '把流量账本归因到每条分流规则：命中次数、流量、最近命中、内核 hitCount，并给出 0 命中可删 / 顺序可疑 / 可合并建议（只读）。', en: 'Attributes ledger traffic to every rule (hits, bytes, last hit, kernel hitCount) and suggests zero-hit deletions, suspicious ordering and merge candidates (read-only).' }
+  },
+  {
+    name: 'imrocket_audit_log', category: 'read', icon: 'shield',
+    title: { zh: '查看写操作审计', en: 'Read write audit log' },
+    description: { zh: '读取规则清理、快照回滚等写操作留下的本地审计记录（含快照 id，可回滚）。', en: 'Reads local audit records for write operations such as rule cleanup and snapshot rollback, including rollback snapshot ids.' }
   }
 ]
 

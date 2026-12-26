@@ -51,9 +51,88 @@ function confidenceText(c: string): string {
   return CONFIDENCE_TEXT[c] || c || ''
 }
 
-const ACTION_TEXT: Record<string, string> = { delete: '删除', merge: '合并', observe: '观察' }
+const ACTION_TEXT: Record<string, string> = { delete: '删除', merge: '合并', observe: '观察', order: '顺序可疑' }
 function actionText(a: string): string {
   return ACTION_TEXT[a] || a || ''
+}
+
+// ── 规则体检 2.0：流量账本归因 + 一键清理/回滚 ──
+const flowSuggestions = computed<any[]>(() => (audit.value && Array.isArray(audit.value.flowSuggestions) ? audit.value.flowSuggestions : []))
+const flowAttrSummary = computed<any>(() => audit.value?.flowSummary || audit.value?.attribution?.summary || { records: 0, matched: 0, unmatched: 0, bytes: 0 })
+const orderSuggestions = computed(() => flowSuggestions.value.filter((s: any) => s.action === 'order'))
+const mergeSuggestions = computed(() => flowSuggestions.value.filter((s: any) => s.action === 'merge'))
+const deleteSuggestions = computed(() => flowSuggestions.value.filter((s: any) => s.action === 'delete'))
+const applyTarget = ref<any>(null)
+const applyBusy = ref(false)
+const lastApply = ref<any>(null)
+const rollbackBusy = ref(false)
+
+function askApplyDeletes() {
+  if (!deleteSuggestions.value.length || applyBusy.value) return
+  applyTarget.value = { indexes: deleteSuggestions.value.map((s: any) => s.index) }
+}
+async function confirmApplyCleanup() {
+  const t = applyTarget.value
+  applyTarget.value = null
+  if (!t || applyBusy.value) return
+  applyBusy.value = true
+  try {
+    const r: any = await window.api.rulesAuditApply({ indexes: t.indexes })
+    if (!r || r.ok === false) { toast((r && r.message) || '应用失败', true); return }
+    lastApply.value = r
+    toast(`已清理 ${r.removedCount} 条自定义规则，可一键回滚`)
+    await loadAudit()
+    void loadSnaps()
+    void loadAuditTrail()
+  } catch (e: any) {
+    toast('应用失败：' + String((e && e.message) || e), true)
+  } finally {
+    applyBusy.value = false
+  }
+}
+async function rollbackLastApply() {
+  const id = lastApply.value && lastApply.value.snapshotId
+  if (!id || rollbackBusy.value) return
+  rollbackBusy.value = true
+  try {
+    const r: any = await window.api.snapshotRollback(id)
+    if (r && r.ok === false) { toast(r.message || '回滚失败', true); return }
+    toast('已回滚到清理前快照')
+    lastApply.value = null
+    await loadAudit()
+    void loadSnaps()
+    void loadAuditTrail()
+  } catch (e: any) {
+    toast('回滚失败：' + String((e && e.message) || e), true)
+  } finally {
+    rollbackBusy.value = false
+  }
+}
+function flowSugMeta(s: any): string {
+  const bits: string[] = []
+  bits.push(`账本命中 ${Number(s.hits) || 0} 条 / ${fmtBytes(Number(s.bytes) || 0)}`)
+  if (s.kernelHits !== null && s.kernelHits !== undefined) bits.push(`内核 hitCount=${s.kernelHits}`)
+  if (s.confidence) bits.push(`置信度 ${confidenceText(s.confidence)}`)
+  return bits.join(' · ')
+}
+
+// ── 写操作审计日志（规则清理 / 快照回滚等） ──
+const auditTrail = ref<any[]>([])
+const AUDIT_ACTION_TEXT: Record<string, string> = {
+  'rule-audit-apply': '规则体检清理',
+  'rule-audit-cleanup': '规则体检清理',
+  'snapshot-rollback': '快照回滚'
+}
+function auditActionText(a: string): string {
+  return AUDIT_ACTION_TEXT[a] || a || ''
+}
+async function loadAuditTrail() {
+  try {
+    const r: any = await window.api.auditLog({ limit: 8 })
+    auditTrail.value = r && Array.isArray(r.entries) ? r.entries : []
+  } catch {
+    auditTrail.value = []
+  }
 }
 
 // ── 网络时间线 ──
@@ -226,7 +305,7 @@ function switchTab(t: Tab) {
   else if (t === 'snapshots' && !loaded.snapshots) { loaded.snapshots = true; void loadSnaps() }
 }
 
-onMounted(() => { loaded.audit = true; void loadAudit() })
+onMounted(() => { loaded.audit = true; void loadAudit(); void loadAuditTrail() })
 </script>
 
 <template>
@@ -265,6 +344,96 @@ onMounted(() => { loaded.audit = true; void loadAudit() })
     </div>
 
     <template v-else>
+      <!-- 规则体检 2.0：流量账本归因（真实命中次数 / 流量 / 0 命中可删 / 顺序可疑 / 可合并） -->
+      <div class="section">
+        <div class="section-header">流量归因（规则体检 2.0）</div>
+        <div class="group fa-card">
+          <div class="fa-sum">
+            <span>账本样本 <b>{{ flowAttrSummary.records }}</b> 条</span>
+            <span>已归因 <b>{{ flowAttrSummary.matched }}</b></span>
+            <span>未归因 <b>{{ flowAttrSummary.unmatched }}</b></span>
+            <span>流量 <b>{{ fmtBytes(Number(flowAttrSummary.bytes) || 0) }}</b></span>
+          </div>
+          <div v-if="!flowAttrSummary.records" class="fa-note">暂无账本样本：先产生连接并断开（流量账本自动记账），再回来体检即可看到每条规则的真实命中与流量</div>
+          <div v-else-if="!flowSuggestions.length" class="fa-note">账本里暂未发现 0 命中 / 顺序可疑 / 可合并的规则</div>
+          <div v-if="deleteSuggestions.length || lastApply" class="fa-actions">
+            <button v-if="deleteSuggestions.length" class="btn btn-sm primary" :disabled="applyBusy" @click="askApplyDeletes" aria-label="应用删除建议">
+              <Icon name="trash" :size="14" />{{ applyBusy ? '清理中…' : `应用删除建议（${deleteSuggestions.length} 条）` }}
+            </button>
+            <button v-if="lastApply" class="btn btn-sm" :disabled="rollbackBusy" @click="rollbackLastApply" aria-label="回滚本次清理">
+              <Icon name="clock" :size="14" />{{ rollbackBusy ? '回滚中…' : '回滚本次清理' }}
+            </button>
+          </div>
+          <div v-if="lastApply" class="fa-note">已清理 {{ lastApply.removedCount }} 条自定义规则（快照 {{ String(lastApply.snapshotId || '').slice(0, 12) }}）；仅删除「自定义规则」里的匹配项，内置/场景/规则集不受影响</div>
+        </div>
+      </div>
+
+      <div v-if="orderSuggestions.length" class="section">
+        <div class="section-header">顺序可疑（{{ orderSuggestions.length }}）</div>
+        <div class="group">
+          <div v-for="s in orderSuggestions" :key="'fo' + s.index" class="audit-row">
+            <div class="audit-row-head">
+              <span class="audit-action order" data-no-i18n>{{ actionText(s.action) }}</span>
+              <span class="audit-type" data-no-i18n>#{{ s.index }} {{ s.type }}</span>
+              <span class="audit-payload" data-no-i18n>{{ s.payload }}</span>
+              <span class="audit-proxy" data-no-i18n>{{ s.proxy }}</span>
+            </div>
+            <div class="audit-meta">
+              <span class="audit-label">依据</span>
+              <span data-no-i18n>{{ flowSugMeta(s) }}</span>
+            </div>
+            <div class="audit-meta">
+              <span class="audit-label">原因</span>
+              <span data-no-i18n>{{ s.reason }}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div v-if="mergeSuggestions.length" class="section">
+        <div class="section-header">可合并（{{ mergeSuggestions.length }}）</div>
+        <div class="group">
+          <div v-for="s in mergeSuggestions" :key="'fm' + s.index" class="audit-row">
+            <div class="audit-row-head">
+              <span class="audit-action merge" data-no-i18n>{{ actionText(s.action) }}</span>
+              <span class="audit-type" data-no-i18n>#{{ s.index }} {{ s.type }}</span>
+              <span class="audit-payload" data-no-i18n>{{ s.payload }}</span>
+              <span class="audit-proxy" data-no-i18n>{{ s.proxy }}</span>
+            </div>
+            <div class="audit-meta">
+              <span class="audit-label">依据</span>
+              <span data-no-i18n>{{ flowSugMeta(s) }}</span>
+            </div>
+            <div class="audit-meta">
+              <span class="audit-label">原因</span>
+              <span data-no-i18n>{{ s.reason }}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div v-if="deleteSuggestions.length" class="section">
+        <div class="section-header">可删 · 0 命中（{{ deleteSuggestions.length }}）</div>
+        <div class="group">
+          <div v-for="s in deleteSuggestions" :key="'fd' + s.index" class="audit-row">
+            <div class="audit-row-head">
+              <span class="audit-action delete" data-no-i18n>{{ actionText(s.action) }}</span>
+              <span class="audit-type" data-no-i18n>#{{ s.index }} {{ s.type }}</span>
+              <span class="audit-payload" data-no-i18n>{{ s.payload }}</span>
+              <span class="audit-proxy" data-no-i18n>{{ s.proxy }}</span>
+            </div>
+            <div class="audit-meta">
+              <span class="audit-label">依据</span>
+              <span data-no-i18n>{{ flowSugMeta(s) }}</span>
+            </div>
+            <div class="audit-meta">
+              <span class="audit-label">原因</span>
+              <span data-no-i18n>{{ s.reason }}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <div class="section">
         <div class="section-header">未命中规则</div>
         <div class="group">
@@ -338,6 +507,22 @@ onMounted(() => { loaded.audit = true; void loadAudit() })
             <div v-if="reasonOf(g)" class="audit-meta">
               <span class="audit-label">原因</span>
               <span data-no-i18n>{{ reasonOf(g) }}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="section-header">写操作审计</div>
+        <div class="group">
+          <div v-if="!auditTrail.length" class="empty">暂无写操作记录</div>
+          <div v-for="e in auditTrail" :key="'al' + e.id" class="audit-row">
+            <div class="audit-row-head">
+              <span class="tl-time" data-no-i18n>{{ fmtTime(e.ts) }}</span>
+              <span class="audit-payload" data-no-i18n>{{ auditActionText(e.action) }}</span>
+            </div>
+            <div v-if="e.detail" class="audit-meta">
+              <span data-no-i18n>{{ e.detail }}</span>
             </div>
           </div>
         </div>
@@ -461,6 +646,9 @@ onMounted(() => { loaded.audit = true; void loadAudit() })
   <ConfirmSheet :open="!!deleteTarget" title="删除快照"
     :message="'将删除快照「' + snapName(deleteTarget) + '」，此操作不可撤销。'"
     confirm-text="删除" @cancel="deleteTarget = null" @confirm="confirmDelete" />
+  <ConfirmSheet :open="!!applyTarget" title="应用删除建议"
+    :message="'将从「自定义规则」中删除 ' + (applyTarget ? applyTarget.indexes.length : 0) + ' 条 0 命中规则；删除前会自动创建配置快照，可一键回滚。'"
+    confirm-text="清理" @cancel="applyTarget = null" @confirm="confirmApplyCleanup" />
 </template>
 
 <style scoped>
@@ -545,4 +733,12 @@ onMounted(() => { loaded.audit = true; void loadAudit() })
 .diff-line.add .diff-text { color: var(--green); }
 .diff-line.del .diff-text { color: var(--red); }
 .diff-line.same .diff-text { color: var(--secondary); }
+
+.fa-card { padding: 12px 14px; }
+.fa-sum { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12px; color: var(--secondary); }
+.fa-sum b { color: var(--primary, inherit); font-variant-numeric: tabular-nums; }
+.fa-note { font-size: 11.5px; color: var(--tertiary); margin-top: 8px; line-height: 1.5; }
+.fa-actions { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.fa-actions .btn { display: inline-flex; align-items: center; gap: 4px; }
+.audit-action.order { color: var(--orange, #ff9500); }
 </style>

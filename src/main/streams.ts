@@ -6,8 +6,26 @@ import { getControllerPort, getControllerSecret } from './core'
 import { controllerAuthHeaders } from './controller-auth'
 import { updateTrayTraffic } from './tray'
 import { getTimeline } from './timeline'
+import { FlowTracker, buildFlowRecord, flowRuntime, getFlowLedger } from './flow-ledger'
 
 let streamGen = 0
+// 流量账本：跟踪活跃连接生命周期（上秒在、这秒不在 = 已结束，按最终字节数记账）
+let flowTracker = new FlowTracker()
+/** 关闭/重新开启流量账本时丢弃在表连接，避免把禁用期间的关闭误算到开启之后 */
+export function resetFlowTracking(): void {
+  flowTracker = new FlowTracker()
+}
+function settleFlowConnections(closed: ReturnType<FlowTracker['flush']>): void {
+  if (!closed.length) return
+  try {
+    const ledger = getFlowLedger()
+    for (const c of closed) {
+      try {
+        ledger.record(buildFlowRecord(c.conn, { endAt: c.endAt, firstSeenAt: c.firstSeenAt, subLookup: flowRuntime.subLookup }))
+      } catch (e) { console.error('[flow-ledger] 记录失败:', e) }
+    }
+  } catch (e) { console.error('[flow-ledger] 写入失败:', e) }
+}
 let stopFlag = true
 const sockets = new Map<string, WebSocket>()
 const retryTimers = new Map<string, NodeJS.Timeout>()
@@ -142,6 +160,10 @@ export function startStreams(): void {
       }
       activeConnIds = nextActive
     } catch (e) { console.error('[activity] 采集失败:', e) }
+    // 流量账本：每秒快照对账，连接消失即结算成账本记录
+    try {
+      if (flowRuntime.config.enabled) settleFlowConnections(flowTracker.ingest(list, Date.now()))
+    } catch (e) { console.error('[flow-ledger] 采集失败:', e) }
   }, myGen)
 
   connect('/memory', (d) => {
@@ -172,6 +194,11 @@ export function stopStreams(): void {
   retryTimers.clear()
   for (const ws of sockets.values()) safeCloseSocket(ws)
   sockets.clear()
+  // 流量账本：流停止（内核重启 / 应用退出 / 切换）前把在表连接结算入账，避免丢账
+  try {
+    if (flowRuntime.config.enabled) settleFlowConnections(flowTracker.flush(Date.now()))
+  } catch (e) { console.error('[flow-ledger] 停止结算失败:', e) }
+  flowTracker = new FlowTracker()
   activeConnIds = new Set<string>()
   // 断开内核后速度/连接/内存归零，避免界面停在最后一帧假数据
   trafficState.up = 0

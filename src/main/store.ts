@@ -7,6 +7,7 @@ import { DEFAULT_MUX_SETTINGS, normalizeMuxSettings, normalizeSubHeaders, saniti
 import { DEFAULT_KILL_SWITCH, normalizeKillSwitch, type KillSwitchSettings } from './kill-switch'
 import { DEFAULT_SHORTCUTS, normalizeShortcutSettings, type ShortcutSettings } from './shortcuts'
 import { normalizeTraySpeed } from './tray-format'
+import { normalizeFlowConfig, type FlowConfig } from './flow-ledger'
 import { normalizeKernel, type KernelKind } from './kernel'
 import path from 'node:path'
 import { DEFAULT_DELAY_TEST_URL, DEFAULT_SUB_USER_AGENT, DEFAULT_MIXED_PORT, DEFAULT_CONTROLLER_PORT, DEFAULT_MITM_PORT } from './defaults'
@@ -164,6 +165,8 @@ export interface Settings {
   proxyChains: Record<string, string>
   /** DNS 日志记录开关（手册 §DNS日志） */
   dnsLog: boolean
+  /** 流量账本：记录每条已结束连接的上下行/规则/节点/订阅/进程，默认开启，滚动保留 30 天 */
+  flowLedger?: FlowConfig
   overwriteExisting: boolean
   autoRename: boolean
   delayMethod: 'CONNECT' | 'TCP'
@@ -260,6 +263,7 @@ export const DEFAULTS: Settings = {
   frontProxy: { enable: false, type: 'socks5', server: '', port: 1080, username: '', password: '' },
   proxyChains: {},
   dnsLog: true,
+  flowLedger: { enabled: true, retentionDays: 30 },
   tcpConcurrent: true,
   ipv6: false,
   groups: [],
@@ -350,6 +354,7 @@ export function loadSettings(): Settings {
     merged.subHeaders = subHeaders.ok ? subHeaders.headers : {}
     merged.mux = normalizeMuxSettings((mig.settings as any).mux)
     merged.killSwitch = normalizeKillSwitch((mig.settings as any).killSwitch)
+    merged.flowLedger = normalizeFlowConfig((mig.settings as any).flowLedger !== undefined ? (mig.settings as any).flowLedger : DEFAULTS.flowLedger)
     merged.shortcuts = normalizeShortcutSettings((mig.settings as any).shortcuts).settings
     merged.traySpeed = normalizeTraySpeed((mig.settings as any).traySpeed)
     const rl: any = merged.remoteLink || {}

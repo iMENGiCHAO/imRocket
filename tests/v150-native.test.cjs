@@ -53,7 +53,7 @@ async function main() {
     ok(eng.includes('func acquireInstanceLock()') && eng.includes('notifyExistingInstanceShow'), '原生单实例提前加锁逻辑缺失')
     const appui = read('native/shell/AppUI.swift')
     ok(appui.indexOf('engine.acquireInstanceLock()') < appui.indexOf('showMainWindow()'), 'acquireInstanceLock 必须早于窗口显示')
-    ok(appui.includes('engine.checkForAppUpdate { msg in notice = msg }'), '设置页检查更新未绑定真实结果回调')
+    ok(appui.includes('Button(appUpdateBusy ? "检查中…" : "检查更新") { engine.startAppUpdateCheck() }') && appui.includes('Button("下载并安装 v\\(appUpdateLatest)") { _ = engine.startAppUpdateInstall() }') && appui.includes('engine.appUpdateStatus'), '设置页应用更新须绑定真实检查/下载安装回调与状态')
   })
 
   await test('原生全局快捷键：Carbon RegisterEventHotKey 且设置页可开关', () => {
@@ -154,6 +154,7 @@ async function main() {
         execFileSync(swiftcPath, [
           '-Onone', '-swift-version', '5',
           path.join(ROOT, 'native/shell/Support.swift'),
+          path.join(ROOT, 'native/shell/AppUpdater.swift'),
           path.join(ROOT, 'native/shell/ControlServer.swift'),
           path.join(ROOT, 'native/shell/HotkeyManager.swift'),
           path.join(ROOT, 'native/shell/RemoteLink.swift'),
@@ -174,6 +175,13 @@ async function main() {
   const engSwiftSrc = fs.readFileSync(path.join(ROOT, 'native/shell/Engine.swift'), 'utf8')
   const supSwiftSrc = fs.readFileSync(path.join(ROOT, 'native/shell/Support.swift'), 'utf8')
   ok(engSwiftSrc.includes('private let healthQueue') && engSwiftSrc.includes('maxQueueWait') && engSwiftSrc.includes('stopDeadline'), 'Engine 测速独立队列 + 过期请求丢弃 + 测速截止时间存在')
+  const appUpdSrc = fs.readFileSync(path.join(ROOT, 'native/shell/AppUpdater.swift'), 'utf8')
+  const uiSwiftSrc = fs.readFileSync(path.join(ROOT, 'native/shell/AppUI.swift'), 'utf8')
+  ok(appUpdSrc.includes('api.github.com/repos/iMENGiCHAO/imRocket/releases/latest') && appUpdSrc.includes('sha256:') && appUpdSrc.includes('codesign'), 'AppUpdater 直连项目 GitHub Releases 并要求 SHA-256 摘要与 codesign 校验')
+  ok(appUpdSrc.includes('hdiutil') && appUpdSrc.includes('backupPath') && appUpdSrc.includes('目标目录可写性预检'), 'AppUpdater 安装前可写预检 + 旧版本备份 + hdiutil 挂载')
+  ok(engSwiftSrc.includes('case "app-update":') && engSwiftSrc.includes('func startAppUpdateCheck()') && engSwiftSrc.includes('func startAppUpdateInstall()') && engSwiftSrc.includes('relaunchAfterAppUpdate'), 'Engine 接入应用自更新（路由 app-update + 检查/安装/重启）')
+  ok(engSwiftSrc.includes('head == "app-update-status"') && !engSwiftSrc.includes('已打开下载页'), 'Engine 提供 app-update-status 且不再跳转下载页')
+  ok(uiSwiftSrc.includes('group("应用更新")') && uiSwiftSrc.includes('下载并安装 v') && uiSwiftSrc.includes('engine.startAppUpdateCheck()'), '设置页提供应用更新：检查 / 下载并安装 / 进度')
   ok(supSwiftSrc.includes('session.invalidateAndCancel()'), 'ControllerHTTP 超时立即 invalidateAndCancel 会话')
   ok(supSwiftSrc.includes('cfg.connectionProxyDictionary = [:]'), 'ControllerHTTP 回环直连显式清空代理字典（不继承系统代理）')
   const rlSwiftSrc = fs.readFileSync(path.join(ROOT, 'native/shell/RemoteLink.swift'), 'utf8')

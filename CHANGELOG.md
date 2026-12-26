@@ -10,6 +10,43 @@
 - 去掉死掉的 `ScrollOffsetKey` PreferenceKey；`handleScroll` 改为正 offset 语义（向下滚动 offset 增大）。
 - 新增 `docs/SHADOWROCKET-MANUAL-GAP-139.md`：对照 lowertop.github.io/Shadowrocket 手册 91 节的差距清单（已有 / 值得补 / 不学）。
 
+### 增补（2026-12-26）：流量账本 · 规则体检 2.0 · 写操作审计 · MCP 新工具
+
+#### Added
+
+- **流量账本 Flow Ledger**：内核 `/connections` 每秒对账，连接结束时按最终上下行落一条记录到 `flow-ledger/YYYY-MM-DD.jsonl`（按天分片、`id` 幂等、滚动保留 30 天可配 7/30/90、重启不丢）；记录 `id, host, ip, port, network, startAt, endAt, durationMs, up, down, rule, rulePayload, chains[], subId, nodeName, process, outbound`。数据页新增「流量账本」：汇总卡片 + 按域名 / 规则 / 订阅 / 节点 / 进程五维聚合与占比柱形图、点选下钻、时间范围（今天 / 7 天 / 30 天 / 全部）、搜索筛选、CSV（UTF-8 BOM，Excel 直接打开）/ JSON 导出、清空（二次确认）、启用开关。
+- **规则体检 2.0（流量归因）**：`rule-audit` 接入账本，每条规则给出账本命中次数 / 流量 / 最近命中时间，叠加内核 `/rules` 的 `hitCount / missCount`；输出三类建议：`0 命中可删`、`顺序可疑`（前面不同策略的规则先截走流量）、`可合并`（相邻同策略 DOMAIN-SUFFIX 均 0 命中）。GEO / GEOSITE / RULE-SET / 逻辑规则 / MATCH 受保护不出删除建议。体检页「应用删除建议」只删自定义规则里精确匹配的条目，删前自动打配置快照并热载，结果卡片可一键回滚。
+- **写操作审计日志**：`audit-log.jsonl`（0600）记录 `rule-audit-apply`、`snapshot-rollback` 等写操作（动作、时间、快照 id、被删条目）；体检页底部「写操作审计」展示最近 8 条。
+- **本地 MCP Server 新增 3 个只读工具**（共 15 工具）：`imrocket_flow_query`（按时间段 / 域名 / 规则 / 节点 / 进程查询与聚合）、`imrocket_rule_attribution`（规则命中与三类建议）、`imrocket_audit_log`（写操作审计）；直接读本机账本 / 审计文件并只读请求控制器 `/rules`，不依赖 Electron 常驻。
+- 新增测试：`tests/flow-ledger.test.cjs`（24 断言，已纳入 `tests/run-all.sh`）、`tests/e2e-flow-ledger.cjs`（隔离真机 E2E，58 断言）。
+
+#### Changed
+
+- 版本号保持 **2.0.1**（单一基线，不另起新版本号）；README 改为自有特色介绍（功能一览），移除与第三方客户端的对照 / 超越类表述；`docs/USER-GUIDE.md` 新增 §24「流量账本与规则体检 2.0」与 §11 流量账本入口。
+- MCP 工具清单 12 → 15，`tests/v110-mcp.test.cjs` 等断言同步。
+
+#### Verified
+
+- `tests/flow-ledger.test.cjs` 24/0；`source-invariants` 77/0；`i18n-full` 7/0。
+- 隔离真机 E2E `tests/e2e-flow-ledger.cjs`（独立 userData + 动态端口，不碰线上代理）`PASS=58 FAIL=0`：真实经代理收发 262144 字节后，账本对账 `up 32934/32934 · down 262323/262323 · maxDiff=0.000%`；规则体检给出 delete（zero-a.example）/ merge（zero-b.example）/ order（DOMAIN flowtest.example）三类建议；应用删除仅移除选中的 zero-a，快照 `20261226-151429-4log`，回滚后自定义规则恢复 4 条；审计落盘 `rule-audit-apply` 与 `snapshot-rollback`；CSV 带 BOM、JSON 导出 `{exportedAt,count,records}`；MCP initialize 2.0.1、tools/list 15 个、三工具均返回真实数据；重启后账本仍在、`flowClear` 归零。
+- 全量门禁 `bash tests/run-all.sh`：107 套件 106 通过，`ASSERT_TOTAL=1868`；唯一失败为 `r2-stress-leak` 的「压测后原生进程 RSS 增长有界（0.0 -> 0.0 MB）」——本机沙箱 `ps -o rss=` 对所有进程恒返回 0（环境限制），同套件 1500 次 `/status` 并发压测与 fd 断言均通过，与本轮改动无关。
+
+### 增补（2026-12-26 晚）：原生壳应用内自更新 · 进程归因 · 多内核评估 · 长稳核查
+
+#### Added
+
+- **原生菜单栏壳应用内自更新**（`native/shell/AppUpdater.swift` + `Engine.swift` + `AppUI.swift`）：设置 →「应用更新」→ 检查更新，直连项目 GitHub Releases 最新版本；发现新版本后点「下载并安装 vX」即可在应用内完成下载（进度条）、SHA-256 摘要校验、`hdiutil` 挂载、`codesign --verify --deep --strict` 与包 ID（`com.imengichao.imrocket`）/版本号核对、旧版本备份到 `userData/rollback/previous.app`、原子替换 `/Applications/iMrocket.app`、退出后自动重启。替换前先做目标目录可写性预检；任何一步失败都不动当前版本并回滚。旧逻辑“发现新版本就打开 GitHub 下载页”已移除。控制器新增 `GET /app-update-status` 与 `POST /app-update`（`check` / `install`）。
+- **流量账本「进程归因」区块**（`FlowLedgerView.vue`）：按进程下钻时实时汇总该进程的流量与连接数、主要规则、主要节点与归因链（进程 → 连接 → 规则 → 节点）。
+- **`docs/MULTI-KERNEL-FEASIBILITY.md`**：多内核并行可行性评估（现状、方案 A 前端路由 + 双后端 / 方案 B 双入口 / 方案 C sing-box 前端、14–22 人日估算、结论：短期不做并行，先做协议能力检测与一键切换）。
+- **`docs/SOAK-72H-STATUS.md`**：72h 长稳 / 混沌矩阵实测状态与补齐路径（诚实标注真实 72h 样本尚未积累）。
+
+#### Verified
+
+- Swift 原生单测单独运行：**pass=72 fail=0**（含 AppUpdater 15 项离线单测：版本比较、按架构挑 DMG、sha256 摘要解析、文件摘要校验、挂载点解析、findApp、shellQuote、缺少 DMG 不改目标目录）。
+- `tests/v150-native.test.cjs` 静态约束 53 项全过（含新增 5 条应用自更新约束与更新后的“设置页绑定真实回调”断言）；同套件内 Swift 子进程在本机外置卷上调度挂起被中止，单独运行同一测试二进制 72/0。
+- `node tests/v042-chaos.test.cjs` PASS=10；`node tests/v095-soak-report.test.cjs` PASS=8；`node tests/flow-ledger.test.cjs` PASS=24；`node tests/i18n-full.test.cjs` PASS=7。
+- GitHub 实际 latest release 核对：`iMENGiCHAO/imRocket` 最新 tag `v2.0.1`，资产 `iMrocket-2.0.1-universal.dmg`（346343583 B，digest `sha256:5c24b78e34ddf36a003b759118027b98cf5d3a609f9b46276c10b4c3da3ba1a8`）。
+
 ## [2.0.0] - 2026-12-25（新基线 · 原生连接页 + ⌘K 命令面板 + 紧凑底栏重做）
 
 > **取代全部旧版本**：v2.0.0 为唯一起点基线。

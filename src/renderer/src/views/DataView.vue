@@ -293,6 +293,12 @@ async function deleteAll() {
           <div class="row-sub">按应用查看实时上/下行速率（nettop）</div></div>
         <span class="chev"><Icon name="chevron-right" :size="18" /></span>
       </div>
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="go('flow')" aria-label="流量账本">
+        <div class="icon blue"><Icon name="clock" :size="18" /></div>
+        <div class="row-main"><div class="row-title">流量账本</div>
+          <div class="row-sub">按域名 / 规则 / 订阅 / 节点 / 进程看历史流量占比，可导出 CSV</div></div>
+        <span class="chev"><Icon name="chevron-right" :size="18" /></span>
+      </div>
       <div role="button" tabindex="0" v-kb class="row clickable" @click="go('insights')" aria-label="网络洞察">
         <div class="icon blue"><Icon name="chart" :size="18" /></div>
         <div class="row-main"><div class="row-title">网络洞察</div>

@@ -8,10 +8,10 @@ OUT_DIR="$ROOT/build/native-shell"
 mkdir -p "$OUT_DIR"
 WORK="$(mktemp -d /tmp/imrocket-native-build.XXXXXX)"
 trap 'rm -rf "$WORK"' EXIT
-for f in Support.swift ControlServer.swift Engine.swift AppUI.swift HotkeyManager.swift RemoteLink.swift main.swift; do
+for f in Support.swift AppUpdater.swift ControlServer.swift Engine.swift AppUI.swift HotkeyManager.swift RemoteLink.swift main.swift; do
   cp "$SRC_DIR/$f" "$WORK/$f"
 done
-FILES=("$WORK/Support.swift" "$WORK/ControlServer.swift" "$WORK/Engine.swift" "$WORK/AppUI.swift" "$WORK/HotkeyManager.swift" "$WORK/RemoteLink.swift" "$WORK/main.swift")
+FILES=("$WORK/Support.swift" "$WORK/AppUpdater.swift" "$WORK/ControlServer.swift" "$WORK/Engine.swift" "$WORK/AppUI.swift" "$WORK/HotkeyManager.swift" "$WORK/RemoteLink.swift" "$WORK/main.swift")
 for ARCH in x86_64 arm64; do
   swiftc -O -num-threads 2 -swift-version 5 -Xlinker -dead_strip -target "${ARCH}-apple-macos13.0" "${FILES[@]}" -o "$WORK/iMrocketNative-$ARCH"
 done

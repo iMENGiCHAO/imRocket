@@ -15,6 +15,16 @@ export interface AuditRuleInput {
   payload: string
   proxy: string
   size?: number
+  /** 内核 /rules 的 extra 字段（hitCount / hitAt / missCount）：规则归因用 */
+  extra?: {
+    hitCount?: number
+    hitAt?: string
+    missCount?: number
+    disabled?: boolean
+  }
+  /** 扁平化兼容：直接传 hitCount / missCount */
+  hitCount?: number
+  missCount?: number
 }
 
 export interface AuditConnectionInput {
@@ -61,11 +71,16 @@ export interface ConflictEntry {
 
 export interface AuditSuggestion {
   index: number
-  action: 'delete' | 'merge' | 'observe'
+  action: 'delete' | 'merge' | 'observe' | 'order'
   type: string
   payload: string
   proxy: string
   reason: string
+  /** 流量归因附加字段（旧调用方可不关心） */
+  hits?: number
+  bytes?: number
+  kernelHits?: number | null
+  confidence?: AuditConfidence
 }
 
 export interface RuleCoverage {
@@ -101,9 +116,40 @@ const RULE_SET_TYPES = new Set(['RULE-SET', 'RULE-SET-PROVIDER'])
 const LOGICAL_TYPES = new Set(['AND', 'OR', 'NOT', 'IN-TYPE'])
 const FINAL_TYPES = new Set(['MATCH', 'FINAL'])
 
+/**
+ * mihomo 内核 /rules 返回的是驼峰类型名（DomainSuffix / GeoSite / IPCIDR / DstPort…），
+ * 而规则文件里写的是大写连字符（DOMAIN-SUFFIX / GEOSITE / IP-CIDR / DST-PORT）。
+ * 统一归一成大写连字符，避免类型判类/匹配漏判。
+ */
+const TYPE_ALIASES: Record<string, string> = {
+  DOMAINSUFFIX: 'DOMAIN-SUFFIX',
+  DOMAINKEYWORD: 'DOMAIN-KEYWORD',
+  DOMAINWILDCARD: 'DOMAIN-WILDCARD',
+  DOMAINREGEX: 'DOMAIN-REGEX',
+  IPCIDR: 'IP-CIDR',
+  IPCIDR6: 'IP-CIDR6',
+  IPASN: 'IP-ASN',
+  SRCIPCIDR: 'SRC-IP-CIDR',
+  DSTPORT: 'DST-PORT',
+  SRCPORT: 'SRC-PORT',
+  PROCESSNAME: 'PROCESS-NAME',
+  PROCESSPATH: 'PROCESS-PATH',
+  RULESET: 'RULE-SET',
+  RULESETPROVIDER: 'RULE-SET',
+  INTYPE: 'IN-TYPE',
+  SUBRULE: 'SUB-RULE',
+  SRCGEOIP: 'SRC-GEOIP'
+}
+
+/** 规则类型归一化：驼峰/下划线/短横线统一样式 */
+export function normalizeRuleType(type: string): string {
+  const raw = String(type || '').trim().toUpperCase().replace(/[_\s]+/g, '-')
+  return TYPE_ALIASES[raw] || raw
+}
+
 /** 规则类型归一化：归入 domain/ip/port/process/geo/rule-set/logical/final/other */
 export function classifyRuleType(type: string): RuleClass {
-  const t = String(type || '').trim().toUpperCase()
+  const t = normalizeRuleType(type)
   if (FINAL_TYPES.has(t)) return 'final'
   if (DOMAIN_TYPES.has(t)) return 'domain'
   if (IP_TYPES.has(t)) return 'ip'
@@ -116,7 +162,7 @@ export function classifyRuleType(type: string): RuleClass {
 }
 
 function normType(type: string): string {
-  return String(type || '').trim().toUpperCase()
+  return normalizeRuleType(type)
 }
 
 function normPayload(payload: string): string {
@@ -529,4 +575,306 @@ export function summarizeRuleAudit(result: RuleAuditResult): string {
 /** 精简/降级建议（保守）：只给严格重复删除与未命中低风险规则的观察项，不动兜底/规则集/地理/逻辑规则 */
 export function suggestPruning(result: RuleAuditResult): AuditSuggestion[] {
   return result.suggestions.filter((s) => s.action === 'delete' || s.action === 'observe')
+}
+
+// ============================================================================
+// 规则体检 2.0：基于「流量账本」（已结束连接）的规则归因与清理建议
+// ============================================================================
+
+export interface FlowAttributionRecord {
+  rule?: string
+  rulePayload?: string
+  host?: string
+  port?: number
+  up?: number
+  down?: number
+  startAt?: number
+  endAt?: number
+}
+
+export interface RuleAttributionEntry {
+  index: number
+  type: string
+  payload: string
+  proxy: string
+  hits: number
+  up: number
+  down: number
+  bytes: number
+  share: number
+  lastHitAt: number
+  kernelHits: number | null
+  kernelMissCount: number | null
+  protected: boolean
+}
+
+export interface FlowAttributionSummary {
+  records: number
+  matched: number
+  unmatched: number
+  bytes: number
+  firstAt: number
+  lastAt: number
+}
+
+export interface FlowAttributionResult {
+  entries: RuleAttributionEntry[]
+  flowSuggestions: AuditSuggestion[]
+  summary: FlowAttributionSummary
+}
+
+function numOrNull(v: unknown): number | null {
+  const n = Number(v)
+  return v !== undefined && v !== null && Number.isFinite(n) ? n : null
+}
+
+function kernelHitsOf(rule: AuditRuleInput): number | null {
+  return numOrNull(rule.extra?.hitCount !== undefined ? rule.extra.hitCount : rule.hitCount)
+}
+
+function kernelMissOf(rule: AuditRuleInput): number | null {
+  return numOrNull(rule.extra?.missCount !== undefined ? rule.extra.missCount : rule.missCount)
+}
+
+function round1(n: number): number {
+  return Math.round(n * 10) / 10
+}
+
+/** 用账本里的 (rule, rulePayload) 定位规则下标；内核给的 rule 是权威来源，找不到就记未归因 */
+function locateFlowIndex(rules: AuditRuleInput[], f: FlowAttributionRecord): number | null {
+  const rt = normType(f.rule || '')
+  const rp = normPayload(f.rulePayload || '')
+  if (rt) {
+    const isFinal = FINAL_TYPES.has(rt)
+    const idx = rules.findIndex((r) => normType(r.type) === rt && (isFinal || normPayload(r.payload) === rp))
+    if (idx >= 0) return idx
+    return null
+  }
+  // 旧记录没有 rule 字段时才做保守匹配
+  return locateRuleIndex(rules, { host: f.host, destinationPort: f.port })
+}
+
+/**
+ * 规则流量归因：每条规则在账本窗口内命中多少条连接、上下行流量、最近命中时间；
+ * 并给出基于真实流量的建议：
+ *  - delete：账本 0 命中 且 内核 hitCount=0（非受保护规则）
+ *  - order ：0 命中，但前序更宽规则已接管了本应命中它的流量（顺序放错）
+ *  - merge ：相邻同策略 DOMAIN-SUFFIX 且都 0 命中
+ * 无账本样本时保守：只出 entries，不出任何清理建议。
+ */
+export function attributeRules(
+  rules: AuditRuleInput[] | { rules?: AuditRuleInput[] } | undefined | null,
+  flows?: FlowAttributionRecord[] | null
+): FlowAttributionResult {
+  const ruleList = normalizeRules(rules)
+  const flowList = Array.isArray(flows) ? flows.filter((f) => !!f && typeof f === 'object') : []
+
+  const entries: RuleAttributionEntry[] = ruleList.map((rule, index) => ({
+    index,
+    type: normType(rule.type),
+    payload: String(rule.payload ?? ''),
+    proxy: String(rule.proxy ?? ''),
+    hits: 0,
+    up: 0,
+    down: 0,
+    bytes: 0,
+    share: 0,
+    lastHitAt: 0,
+    kernelHits: kernelHitsOf(rule),
+    kernelMissCount: kernelMissOf(rule),
+    protected: isProtected(rule)
+  }))
+
+  let matched = 0
+  let totalBytes = 0
+  let firstAt = 0
+  let lastAt = 0
+  const hitsByRule: Array<Array<{ host: string; port: number }>> = ruleList.map(() => [])
+
+  for (const f of flowList) {
+    const up = numOrNull(f.up) ?? 0
+    const down = numOrNull(f.down) ?? 0
+    const bytes = Math.max(0, up) + Math.max(0, down)
+    totalBytes += bytes
+    const startAt = numOrNull(f.startAt) ?? 0
+    const endAt = numOrNull(f.endAt) ?? 0
+    if (startAt && (!firstAt || startAt < firstAt)) firstAt = startAt
+    if (endAt > lastAt) lastAt = endAt
+    const idx = locateFlowIndex(ruleList, f)
+    if (idx === null) continue
+    matched++
+    const e = entries[idx]
+    e.hits += 1
+    e.up += Math.max(0, up)
+    e.down += Math.max(0, down)
+    e.bytes += bytes
+    if (endAt > e.lastHitAt) e.lastHitAt = endAt
+    hitsByRule[idx].push({ host: String(f.host || ''), port: numOrNull(f.port) ?? 0 })
+  }
+
+  for (const e of entries) e.share = totalBytes > 0 ? round1((e.bytes / totalBytes) * 100) : 0
+
+  const flowSuggestions: AuditSuggestion[] = []
+  const summary: FlowAttributionSummary = {
+    records: flowList.length,
+    matched,
+    unmatched: flowList.length - matched,
+    bytes: totalBytes,
+    firstAt,
+    lastAt
+  }
+
+  if (flowList.length > 0) {
+    const zeroOf = (e: RuleAttributionEntry): boolean => e.hits === 0 && (e.kernelHits === null || e.kernelHits === 0)
+
+    // 1) 顺序可疑：0 命中，但前序不同策略的规则接管了本应命中它的流量
+    const orderSuspect = new Map<number, { earlier: number; hosts: string[] }>()
+    for (let j = 0; j < ruleList.length; j++) {
+      const ej = entries[j]
+      if (ej.protected || !zeroOf(ej)) continue
+      for (let i = 0; i < j; i++) {
+        const ei = entries[i]
+        if (ei.hits === 0) continue
+        if (String(ruleList[i].proxy || '').trim() === String(ruleList[j].proxy || '').trim()) continue
+        const taken: string[] = []
+        for (const h of hitsByRule[i]) {
+          const m = ruleMatchesConnection(ruleList[j], { host: h.host, destinationPort: h.port })
+          if (m === true) {
+            const label = h.host || ('端口 ' + h.port)
+            if (!taken.includes(label)) taken.push(label)
+          }
+        }
+        if (taken.length) {
+          orderSuspect.set(j, { earlier: i, hosts: taken })
+          break
+        }
+      }
+    }
+    for (const [j, info] of orderSuspect) {
+      const e = entries[j]
+      const earlier = entries[info.earlier]
+      const sample = info.hosts.slice(0, 3).join('、') + (info.hosts.length > 3 ? ' 等' : '')
+      flowSuggestions.push({
+        index: j,
+        action: 'order',
+        type: e.type,
+        payload: e.payload,
+        proxy: e.proxy,
+        hits: 0,
+        bytes: 0,
+        kernelHits: e.kernelHits,
+        confidence: 'high',
+        reason: `顺序可疑：前序第 ${earlier.index} 条（${earlier.type} ${earlier.payload} → ${earlier.proxy}）已接管了本应命中本规则的流量（${sample}），策略为 ${e.proxy}；建议把本规则前移到第 ${earlier.index} 条之前，或确认后删除`
+      })
+    }
+
+    // 2) 可合并：相邻同策略 DOMAIN-SUFFIX 且都 0 命中（后一条给合并建议）
+    const mergeTargets = new Set<number>()
+    for (let i = 0; i < ruleList.length - 1; i++) {
+      const a = ruleList[i]
+      const b = ruleList[i + 1]
+      if (normType(a.type) !== 'DOMAIN-SUFFIX' || normType(b.type) !== 'DOMAIN-SUFFIX') continue
+      if (String(a.proxy || '').trim() !== String(b.proxy || '').trim()) continue
+      if (!zeroOf(entries[i]) || !zeroOf(entries[i + 1])) continue
+      mergeTargets.add(i + 1)
+      const e = entries[i + 1]
+      flowSuggestions.push({
+        index: i + 1,
+        action: 'merge',
+        type: e.type,
+        payload: e.payload,
+        proxy: e.proxy,
+        hits: 0,
+        bytes: 0,
+        kernelHits: e.kernelHits,
+        confidence: 'medium',
+        reason: `与相邻规则（${entries[i].type} ${entries[i].payload}）同策略且账本窗口均 0 命中，可合并到同一后缀列表后清理`
+      })
+    }
+
+    // 3) 0 命中可删：非受保护、非顺序可疑、非合并目标
+    for (const e of entries) {
+      if (e.protected) continue
+      if (!zeroOf(e)) continue
+      if (orderSuspect.has(e.index) || mergeTargets.has(e.index)) continue
+      const parts = ['账本窗口 0 命中']
+      if (e.kernelHits !== null) parts.push(`内核 hitCount=${e.kernelHits}`)
+      if (e.kernelMissCount !== null) parts.push(`missCount=${e.kernelMissCount}`)
+      parts.push(`样本 ${flowList.length} 条`)
+      flowSuggestions.push({
+        index: e.index,
+        action: 'delete',
+        type: e.type,
+        payload: e.payload,
+        proxy: e.proxy,
+        hits: 0,
+        bytes: 0,
+        kernelHits: e.kernelHits,
+        confidence: e.kernelHits === 0 && (e.kernelMissCount === null || e.kernelMissCount > 0) ? 'high' : 'medium',
+        reason: parts.join('；') + '；建议清理（可在自定义规则中删除，并支持快照一键回滚）'
+      })
+    }
+  }
+
+  return { entries, flowSuggestions, summary }
+}
+
+// ---------------- 规则行解析与「一键清理」应用（纯函数） ----------------
+
+export interface ParsedRuleLine {
+  type: string
+  payload: string
+  proxy: string
+}
+
+const BUILTIN_POLICIES = new Set(['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'COMPATIBLE'])
+
+function normProxy(p: string): string {
+  const s = String(p || '').trim()
+  const up = s.toUpperCase()
+  if (BUILTIN_POLICIES.has(up) && s === up) return up
+  if (BUILTIN_POLICIES.has(up)) return up
+  return s
+}
+
+/** 解析规则行：TYPE,PAYLOAD,PROXY[,options]；MATCH/FINAL 支持两段写法 */
+export function parseRuleLine(line: string): ParsedRuleLine | null {
+  const raw = String(line || '').trim()
+  if (!raw || raw.startsWith('#')) return null
+  const parts = raw.split(',').map((s) => s.trim())
+  if (parts.length < 2) return null
+  const type = normalizeRuleType(parts[0])
+  if (FINAL_TYPES.has(type)) {
+    if (parts.length >= 3) return { type, payload: parts[1], proxy: parts[2] }
+    return { type, payload: '', proxy: parts[1] }
+  }
+  if (parts.length < 3) return null
+  return { type, payload: parts[1], proxy: parts[2] }
+}
+
+export function ruleLineKey(x: { type: string; payload?: string; proxy?: string }): string {
+  return `${normalizeRuleType(x.type)}::${normPayload(x.payload || '')}::${normProxy(x.proxy || '')}`
+}
+
+/**
+ * 把规则体检的清理目标应用到用户自定义规则（customRules）：
+ * 只删除能解析且与目标（类型/条件/策略）一致的规则行；MATCH/FINAL 等兜底规则永不删除；
+ * 其它来源（内置/场景/规则集）不在 customRules 里，自然不受影响。
+ */
+export function applyRuleAuditActions(
+  customRules: string[],
+  targets: Array<{ type: string; payload?: string; proxy?: string }>
+): { rules: string[]; removed: string[] } {
+  const targetKeys = new Set((Array.isArray(targets) ? targets : []).map((t) => ruleLineKey(t)))
+  const rules: string[] = []
+  const removed: string[] = []
+  for (const raw of Array.isArray(customRules) ? customRules : []) {
+    const line = String(raw ?? '')
+    const parsed = parseRuleLine(line)
+    if (!parsed) { rules.push(line); continue }
+    if (FINAL_TYPES.has(parsed.type)) { rules.push(line); continue }
+    if (targetKeys.has(ruleLineKey(parsed))) { removed.push(line); continue }
+    rules.push(line)
+  }
+  return { rules, removed }
 }

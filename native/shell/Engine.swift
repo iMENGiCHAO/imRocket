@@ -80,6 +80,12 @@ final class NativeEngine: NSObject, ObservableObject {
     @Published var kernelUpdateStatus: [String: Any] = ["phase": "idle", "percent": 0]
     private var kernelUpdateBusy = false
     private var kernelUpdateTask: Process?
+    /// 应用自更新状态机（检查 GitHub Release → 下载 → SHA-256 → 安装 → 重启）：
+    /// phase=idle/checking/available/uptodate/downloading/verifying/installing/relaunching/error
+    @Published var appUpdateStatus: [String: Any] = ["phase": "idle", "percent": 0]
+    private var appUpdateBusy = false
+    private var pendingAppRelease: AppReleaseInfo?
+    private var relaunchTask: Process?
     var onShowMainWindow: (() -> Void)?
 
     // 快照字段（lock 保护，供 /status 即时读取，绝不阻塞在慢操作后面）
@@ -1996,6 +2002,9 @@ final class NativeEngine: NSObject, ObservableObject {
             if head == "kernel-update-status" {
                 return (200, ["ok": true, "status": kernelUpdateStatusSnapshot()])
             }
+            if head == "app-update-status" {
+                return (200, ["ok": true, "status": appUpdateStatusSnapshot()])
+            }
             if head == "guard" {
                 return (200, guardDict())
             }
@@ -2161,6 +2170,18 @@ final class NativeEngine: NSObject, ObservableObject {
             case "kernel-update":
                 let r = startKernelUpdate()
                 return (r.0 ? 200 : 500, ["ok": r.0, "message": r.1])
+            case "app-update":
+                let action = (params["action"] ?? (segs.count > 1 ? segs[1] : "status")).lowercased()
+                switch action {
+                case "check":
+                    startAppUpdateCheck()
+                    return (200, ["ok": true, "status": appUpdateStatusSnapshot()])
+                case "install":
+                    let r = startAppUpdateInstall()
+                    return (r.0 ? 200 : 409, ["ok": r.0, "message": r.1, "status": appUpdateStatusSnapshot()])
+                default:
+                    return (200, ["ok": true, "status": appUpdateStatusSnapshot()])
+                }
             case "kernel":
                 let rawK = (params["value"] ?? params["kernel"] ?? (segs.count > 1 ? segs[1] : "mihomo")).lowercased()
                 let kr = setKernelOnQueue(rawK.contains("sing") ? "sing-box" : "mihomo")
@@ -2795,46 +2816,156 @@ final class NativeEngine: NSObject, ObservableObject {
         return (true, "已开始后台下载并安装内核更新")
     }
 
-    func checkForAppUpdate(completion: @escaping (String) -> Void) {
-        guard let url = URL(string: "https://api.github.com/repos/iMENGiCHAO/imRocket/releases/latest") else {
-            DispatchQueue.main.async { completion("更新地址无效") }
-            return
+    // MARK: - 应用内自更新（原生壳）：检查 GitHub Release → 下载 DMG → SHA-256 校验 → 安装 → 重启
+
+    private func publishAppUpdate(_ patch: [String: Any]) {
+        DispatchQueue.main.async {
+            var s = self.appUpdateStatus
+            for (k, v) in patch { s[k] = v }
+            s["updatedAt"] = Date().timeIntervalSince1970
+            self.appUpdateStatus = s
         }
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 15
-        var req = URLRequest(url: url)
-        req.setValue("iMrocket", forHTTPHeaderField: "User-Agent")
-        URLSession(configuration: cfg).dataTask(with: req) { data, _, err in
-            var msg = "检查更新失败，请检查网络或稍后重试"
-            var openURL: String? = nil
-            if err == nil, let data = data, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let tag = obj["tag_name"] as? String, !tag.isEmpty {
-                let cur = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.5.0"
-                let cleanTag = tag.hasPrefix("v") || tag.hasPrefix("V") ? String(tag.dropFirst()) : tag
-                if Self.isNewerVersion(cleanTag, than: cur) {
-                    msg = "发现新版本 \(tag)，已打开下载页"
-                    openURL = (obj["html_url"] as? String) ?? "https://github.com/iMENGiCHAO/imRocket/releases/latest"
-                } else {
-                    msg = "已是最新版本（当前 v\(cur)）"
+    }
+
+    func appUpdateStatusSnapshot() -> [String: Any] {
+        var r = appUpdateStatus
+        if Thread.isMainThread { return appUpdateStatus }
+        DispatchQueue.main.sync { r = self.appUpdateStatus }
+        return r
+    }
+
+    func currentAppVersion() -> String {
+        let v = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.1"
+        return AppUpdater.cleanVersion(v)
+    }
+
+    /// 检查 GitHub Releases 最新版（只查不下，不弹浏览器）
+    func startAppUpdateCheck() {
+        lock.lock()
+        if appUpdateBusy { lock.unlock(); return }
+        appUpdateBusy = true
+        lock.unlock()
+        publishAppUpdate(["phase": "checking", "percent": 0, "message": "正在检查最新版本…"])
+        let cur = currentAppVersion()
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else { return }
+            defer { self.lock.lock(); self.appUpdateBusy = false; self.lock.unlock() }
+            guard let url = URL(string: AppUpdater.feedURL) else {
+                self.publishAppUpdate(["phase": "error", "reason": "更新地址无效"])
+                return
+            }
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.timeoutIntervalForRequest = 15
+            cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+            var req = URLRequest(url: url)
+            req.setValue("iMrocket", forHTTPHeaderField: "User-Agent")
+            req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+            let sem = DispatchSemaphore(value: 0)
+            var respData: Data?
+            var respErr: Error?
+            URLSession(configuration: cfg).dataTask(with: req) { data, _, err in
+                respData = data; respErr = err; sem.signal()
+            }.resume()
+            _ = sem.wait(timeout: .now() + 20)
+            guard let data = respData, respErr == nil,
+                  let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  let info = AppUpdater.parseRelease(obj, arch: AppUpdater.currentArch()) else {
+                self.lock.lock(); self.pendingAppRelease = nil; self.lock.unlock()
+                self.publishAppUpdate(["phase": "error", "reason": "检查更新失败，请检查网络后重试（或最新 Release 缺少带 SHA-256 摘要的 DMG 资产）"])
+                return
+            }
+            if AppUpdater.isNewerVersion(info.version, than: cur) {
+                self.lock.lock(); self.pendingAppRelease = info; self.lock.unlock()
+                self.publishAppUpdate(["phase": "available", "latest": info.version, "tag": info.tag, "size": info.size, "notes": info.notes, "current": cur, "percent": 0, "message": "发现新版本 v\(info.version)"])
+            } else {
+                self.lock.lock(); self.pendingAppRelease = nil; self.lock.unlock()
+                self.publishAppUpdate(["phase": "uptodate", "current": cur, "latest": info.version, "percent": 0, "message": "已是最新版本 v\(cur)"])
+            }
+        }
+    }
+
+    /// 下载并可一键安装已发现的新版本；安装成功后自动退出并用新版本重启
+    func startAppUpdateInstall() -> (Bool, String) {
+        lock.lock()
+        if appUpdateBusy { lock.unlock(); return (false, "应用更新正在进行中") }
+        guard let info = pendingAppRelease else { lock.unlock(); return (false, "请先检查更新") }
+        let ph = String(describing: appUpdateStatus["phase"] ?? "idle")
+        guard ph == "available" else { lock.unlock(); return (false, "当前没有可安装的新版本") }
+        appUpdateBusy = true
+        lock.unlock()
+        let cur = currentAppVersion()
+        publishAppUpdate(["phase": "downloading", "percent": 0, "latest": info.version, "message": "正在下载 v\(info.version)…"])
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else { return }
+            var handedOff = false
+            defer {
+                if !handedOff { self.lock.lock(); self.appUpdateBusy = false; self.lock.unlock() }
+            }
+            guard let dlURL = URL(string: info.dmgURL) else {
+                self.publishAppUpdate(["phase": "error", "reason": "下载地址无效"])
+                return
+            }
+            let tmpDir = NSTemporaryDirectory() + "imrocket-app-update-" + String(UUID().uuidString.prefix(8))
+            let dmgPath = tmpDir + "/" + info.dmgName
+            let downloader = AppUpdateDownloader(dest: URL(fileURLWithPath: dmgPath)) { pct, _ in
+                self.publishAppUpdate(["phase": "downloading", "percent": min(100, max(0, pct)), "latest": info.version])
+            }
+            switch downloader.run(url: dlURL) {
+            case .failure(let err):
+                try? FileManager.default.removeItem(atPath: tmpDir)
+                self.publishAppUpdate(["phase": "error", "reason": "下载失败：" + err.localizedDescription])
+                return
+            case .success(let path):
+                self.publishAppUpdate(["phase": "verifying", "percent": 100, "latest": info.version, "message": "正在校验安装包完整性…"])
+                guard AppUpdater.verifySHA256(file: path.path, expected: info.sha256) else {
+                    try? FileManager.default.removeItem(atPath: tmpDir)
+                    self.publishAppUpdate(["phase": "error", "reason": "安装包 SHA-256 校验失败，已中止安装"])
+                    return
                 }
+                self.publishAppUpdate(["phase": "installing", "percent": 100, "latest": info.version, "message": "正在安装 v\(info.version)…"])
+                let backupDir = self.userData + "/rollback"
+                let r = AppUpdater.install(
+                    dmgPath: path.path,
+                    targetDir: AppUpdater.defaultTargetDir,
+                    productName: AppUpdater.productName,
+                    backupPath: backupDir + "/previous.app",
+                    backupMetaPath: backupDir + "/meta.json",
+                    currentVersion: cur,
+                    expectedVersion: info.version
+                )
+                try? FileManager.default.removeItem(atPath: tmpDir)
+                if !r.ok {
+                    self.publishAppUpdate(["phase": "error", "reason": r.reason])
+                    return
+                }
+                handedOff = true
+                self.lock.lock(); self.appUpdateBusy = false; self.pendingAppRelease = nil; self.lock.unlock()
+                self.publishAppUpdate(["phase": "relaunching", "percent": 100, "latest": info.version, "message": "已安装 v\(info.version)，正在重启应用…"])
+                self.relaunchAfterAppUpdate(targetPath: r.targetPath)
             }
-            DispatchQueue.main.async {
-                completion(msg)
-                if let u = openURL { _ = Shell.run("/usr/bin/open", [u], timeout: 8) }
-            }
-        }.resume()
+        }
+        return (true, "已开始后台下载并安装应用更新")
+    }
+
+    /// 安装完成：等旧进程退出清理（还原代理/停旧核）后由独立 shell 重新拉起 /Applications 里的新版本
+    private func relaunchAfterAppUpdate(targetPath: String) {
+        let target = targetPath.isEmpty ? (AppUpdater.defaultTargetDir + "/" + AppUpdater.productName) : targetPath
+        DispatchQueue.main.async {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/bin/sh")
+            p.arguments = ["-c", "sleep 2; /usr/bin/open -n " + AppUpdater.shellQuote(target)]
+            p.standardInput = FileHandle.nullDevice
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
+            do { try p.run() } catch { AppLog.log("app-update: relaunch spawn failed: \(error.localizedDescription)") }
+            self.relaunchTask = p
+            AppLog.log("app-update: installed, relaunching \(target)")
+            NSApp.terminate(nil)
+        }
     }
 
     static func isNewerVersion(_ latest: String, than current: String) -> Bool {
-        let a = latest.split(separator: ".").map { Int($0.prefix(while: { $0.isNumber })) ?? 0 }
-        let b = current.split(separator: ".").map { Int($0.prefix(while: { $0.isNumber })) ?? 0 }
-        let n = max(a.count, b.count)
-        for i in 0..<n {
-            let x = i < a.count ? a[i] : 0
-            let y = i < b.count ? b[i] : 0
-            if x != y { return x > y }
-        }
-        return false
+        return AppUpdater.isNewerVersion(latest, than: current)
     }
 }
 
