@@ -1,0 +1,2790 @@
+import SwiftUI
+import AppKit
+import Combine
+
+// MARK: - Tab 与导航
+
+enum AppTab: Int, CaseIterable, Identifiable {
+    case home = 0, nodes, conns, subs, settings
+    var id: Int { rawValue }
+    var title: String {
+        switch self {
+        case .home: return "首页"
+        case .nodes: return "节点"
+        case .conns: return "连接"
+        case .subs: return "订阅"
+        case .settings: return "设置"
+        }
+    }
+    var icon: String {
+        switch self {
+        case .home: return "house"
+        case .nodes: return "server.rack"
+        case .conns: return "link"
+        case .subs: return "arrow.triangle.2.circlepath"
+        case .settings: return "gearshape"
+        }
+    }
+    var selectedIcon: String {
+        switch self {
+        case .home: return "house.fill"
+        case .nodes: return "server.rack"
+        case .conns: return "link"
+        case .subs: return "arrow.triangle.2.circlepath"
+        case .settings: return "gearshape.fill"
+        }
+    }
+}
+
+// MARK: - X / Instagram 设计 Token（单一色彩与材质来源）
+
+enum XTheme {
+    static let blue = Color(red: 0.114, green: 0.608, blue: 0.941)
+    static let blueSoft = Color(red: 0.114, green: 0.608, blue: 0.941).opacity(0.12)
+    static var pageBg: Color { Color(NSColor.windowBackgroundColor) }
+    static var cardBg: Color { Color(NSColor.controlBackgroundColor) }
+    static var fillSubtle: Color { Color.primary.opacity(0.05) }
+    static var hairline: Color { Color(NSColor.separatorColor).opacity(0.38) }
+
+    static func delayColor(_ d: Int?) -> Color {
+        guard let d = d, d > 0 else { return Color.secondary }
+        if d < 180 { return Color(red: 0.13, green: 0.68, blue: 0.36) }
+        if d < 450 { return Color(red: 0.92, green: 0.58, blue: 0.10) }
+        return Color(red: 0.90, green: 0.30, blue: 0.28)
+    }
+
+    static func flagEmoji(for name: String) -> String? {
+        let pairs: [(String, String)] = [
+            ("香港", "🇭🇰"), ("HK", "🇭🇰"), ("Hong Kong", "🇭🇰"),
+            ("台湾", "🇹🇼"), ("TW", "🇹🇼"), ("Taiwan", "🇹🇼"),
+            ("日本", "🇯🇵"), ("JP", "🇯🇵"), ("Japan", "🇯🇵"), ("东京", "🇯🇵"), ("大阪", "🇯🇵"),
+            ("新加坡", "🇸🇬"), ("SG", "🇸🇬"), ("Singapore", "🇸🇬"),
+            ("美国", "🇺🇸"), ("US", "🇺🇸"), ("United States", "🇺🇸"), ("洛杉矶", "🇺🇸"), ("圣何塞", "🇺🇸"), ("纽约", "🇺🇸"),
+            ("韩国", "🇰🇷"), ("KR", "🇰🇷"), ("Korea", "🇰🇷"), ("首尔", "🇰🇷"),
+            ("英国", "🇬🇧"), ("UK", "🇬🇧"), ("London", "🇬🇧"), ("伦敦", "🇬🇧"),
+            ("德国", "🇩🇪"), ("DE", "🇩🇪"), ("Germany", "🇩🇪"), ("法兰克福", "🇩🇪"),
+            ("法国", "🇫🇷"), ("FR", "🇫🇷"), ("Paris", "🇫🇷"),
+            ("加拿大", "🇨🇦"), ("CA", "🇨🇦"), ("Australia", "🇦🇺"), ("澳洲", "🇦🇺"), ("澳大利亚", "🇦🇺"),
+            ("印度", "🇮🇳"), ("IN", "🇮🇳"), ("土耳其", "🇹🇷"), ("TR", "🇹🇷"),
+            ("马来西亚", "🇲🇾"), ("MY", "🇲🇾"), ("泰国", "🇹🇭"), ("TH", "🇹🇭"),
+            ("越南", "🇻🇳"), ("菲律宾", "🇵🇭"), ("印尼", "🇮🇩"),
+            ("荷兰", "🇳🇱"), ("俄罗斯", "🇷🇺"), ("RU", "🇷🇺"),
+            ("阿根廷", "🇦🇷"), ("巴西", "🇧🇷"), ("迪拜", "🇦🇪"), ("阿联酋", "🇦🇪")
+        ]
+        for (k, f) in pairs where name.localizedCaseInsensitiveContains(k) {
+            // macOS/iOS 在中国大陆及部分地区设置下会屏蔽 U+1F1F9 U+1F1FC（台湾旗）显示为豆腐块，统一返回 TW 徽章标记
+            return f == "🇹🇼" ? "TW" : f
+        }
+        return nil
+    }
+}
+
+func formatSpeed(_ bytesPerSec: Int) -> String {
+    let d = Double(max(0, bytesPerSec))
+    if d < 1024 { return "\(Int(d)) B/s" }
+    if d < 1024 * 1024 { return String(format: "%.1f KB/s", d / 1024.0) }
+    return String(format: "%.2f MB/s", d / 1024.0 / 1024.0)
+}
+
+func formatBytesCompact(_ bytes: Double) -> String {
+    let b = max(0, bytes)
+    if b < 1024 { return "\(Int(b)) B" }
+    if b < 1024 * 1024 { return String(format: "%.1f KB", b / 1024.0) }
+    if b < 1024 * 1024 * 1024 { return String(format: "%.2f MB", b / 1024.0 / 1024.0) }
+    return String(format: "%.2f GB", b / 1024.0 / 1024.0 / 1024.0)
+}
+
+func planeTint(connected: Bool, fallback: Color = Color.accentColor) -> Color {
+    connected ? Color.red : fallback
+}
+
+func friendlyAction(_ code: String) -> String {
+    switch code {
+    case "idle", "": return "持续监测内核与系统代理状态"
+    case "connected": return "已建立连接并接管流量"
+    case "disconnected": return "已断开并还原网络"
+    case "restart-core": return "检测到内核异常，已自动重启恢复"
+    case "reapply-proxy": return "检测到系统代理漂移，已自动恢复"
+    case "switch-node": return "当前节点失效，已自动切换可用节点"
+    case "auto-update-subs": return "已自动更新到期订阅"
+    case "autoheal": return "刚刚完成了一次全面体检"
+    default: return code
+    }
+}
+
+func applyAppTheme(_ theme: String) {
+    switch theme {
+    case "light": NSApp.appearance = NSAppearance(named: .aqua)
+    case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
+    default: NSApp.appearance = nil
+    }
+}
+
+func copyToPasteboard(_ text: String) {
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(text, forType: .string)
+}
+
+struct CardSurface: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .background(Color(NSColor.controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Color(NSColor.separatorColor).opacity(0.35), lineWidth: 0.5)
+            )
+    }
+}
+
+struct PressScaleButtonStyle: ButtonStyle {
+    var pressedScale: CGFloat = 0.94
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? pressedScale : 1)
+            .animation(.spring(response: 0.24, dampingFraction: 0.72), value: configuration.isPressed)
+    }
+}
+
+struct XPrimaryButtonStyle: ButtonStyle {
+    var tint: Color = XTheme.blue
+    var height: CGFloat = 36
+    @Environment(\.isEnabled) private var enabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(Color.white)
+            .padding(.horizontal, 16)
+            .frame(minHeight: height)
+            .background(tint.opacity(enabled ? (configuration.isPressed ? 0.82 : 1) : 0.4), in: Capsule())
+            .scaleEffect(configuration.isPressed ? 0.95 : 1)
+            .animation(.spring(response: 0.26, dampingFraction: 0.72), value: configuration.isPressed)
+    }
+}
+
+struct XSecondaryButtonStyle: ButtonStyle {
+    var height: CGFloat = 34
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 12.5, weight: .medium))
+            .foregroundStyle(configuration.isPressed ? Color.primary.opacity(0.7) : Color.primary)
+            .padding(.horizontal, 12)
+            .frame(minHeight: height)
+            .background(Color.primary.opacity(configuration.isPressed ? 0.1 : 0.06), in: Capsule())
+            .scaleEffect(configuration.isPressed ? 0.96 : 1)
+            .animation(.spring(response: 0.24, dampingFraction: 0.75), value: configuration.isPressed)
+    }
+}
+
+extension View {
+    func cardSurface() -> some View { modifier(CardSurface()) }
+    func trackScrollOffset() -> some View {
+        background(
+            ScrollOffsetSpy { offset in
+                NotificationCenter.default.post(name: .imrocketScrollOffset, object: nil, userInfo: ["offset": offset])
+            }
+            .frame(width: 0, height: 0)
+        )
+    }
+}
+
+extension Notification.Name {
+    static let imrocketScrollOffset = Notification.Name("imrocket.scrollOffset")
+}
+
+/// macOS 的 SwiftUI ScrollView 在程序/手势滚动后不会刷新 `onPreferenceChange`（已实测：滚动后偏好值恒为初始值）。
+/// 用 AppKit 的 `boundsDidChange`（clip view 的 bounds 变化）精确拿到滚动偏移，再通知 SwiftUI 层驱动底栏收缩/展开。
+struct ScrollOffsetSpy: NSViewRepresentable {
+    var onOffset: (CGFloat) -> Void
+    func makeNSView(context: Context) -> ScrollOffsetSpyView {
+        let v = ScrollOffsetSpyView()
+        v.onOffset = onOffset
+        return v
+    }
+    func updateNSView(_ v: ScrollOffsetSpyView, context: Context) {
+        v.onOffset = onOffset
+    }
+}
+
+final class ScrollOffsetSpyView: NSView {
+    var onOffset: ((CGFloat) -> Void)?
+    private var obs: NSObjectProtocol?
+    private weak var watchedClip: NSView?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let o = obs { NotificationCenter.default.removeObserver(o); obs = nil }
+        guard window != nil, let sv = enclosingScrollView else { return }
+        let clip = sv.contentView
+        watchedClip = clip
+        clip.postsBoundsChangedNotifications = true
+        obs = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: clip, queue: .main) { [weak self] _ in
+            guard let self = self, let c = self.watchedClip else { return }
+            self.onOffset?(c.bounds.origin.y)
+        }
+        onOffset?(clip.bounds.origin.y)
+    }
+
+    deinit {
+        if let o = obs { NotificationCenter.default.removeObserver(o) }
+    }
+}
+
+// MARK: - X / Instagram 通用微交互组件
+
+struct XToastBanner: View {
+    let text: String
+    var isError: Bool = false
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: isError ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
+                .foregroundStyle(isError ? Color.orange : XTheme.blue)
+                .font(.system(size: 14, weight: .semibold))
+            Text(text).font(.system(size: 13, weight: .medium)).lineLimit(2)
+        }
+        .padding(.horizontal, 16).padding(.vertical, 11)
+        .background(.regularMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+        .shadow(color: Color.black.opacity(0.12), radius: 16, y: 6)
+    }
+}
+
+extension View {
+    func xToast(_ message: Binding<String>, isError: Binding<Bool>? = nil) -> some View {
+        modifier(XToastModifier(message: message, isError: isError))
+    }
+}
+
+private struct XToastModifier: ViewModifier {
+    @Binding var message: String
+    var isError: Binding<Bool>?
+    @State private var visible = false
+    @State private var clearWork: DispatchWorkItem?
+
+    func body(content: Content) -> some View {
+        ZStack(alignment: .top) {
+            content
+            if visible && !message.isEmpty {
+                XToastBanner(text: message, isError: isError?.wrappedValue ?? message.contains("失败"))
+                    .padding(.top, 10).padding(.horizontal, 16)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .onTapGesture { hide() }
+                    .zIndex(999)
+            }
+        }
+        .onChange(of: message) { newVal in
+            clearWork?.cancel()
+            if newVal.isEmpty {
+                withAnimation(.easeOut(duration: 0.18)) { visible = false }
+            } else {
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) { visible = true }
+                let w = DispatchWorkItem {
+                    withAnimation(.easeOut(duration: 0.2)) { visible = false }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                        if message == newVal { message = "" }
+                    }
+                }
+                clearWork = w
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.2, execute: w)
+            }
+        }
+    }
+
+    private func hide() {
+        clearWork?.cancel()
+        withAnimation(.easeOut(duration: 0.18)) { visible = false }
+    }
+}
+
+struct ShimmerSkeletonRow: View {
+    @State private var phase: CGFloat = -1
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var body: some View {
+        HStack(spacing: 12) {
+            RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.06)).frame(width: 38, height: 38)
+            VStack(alignment: .leading, spacing: 7) {
+                GeometryReader { g in
+                    RoundedRectangle(cornerRadius: 4).fill(Color.primary.opacity(0.07)).frame(width: min(max(g.size.width * 0.42, 90), 240), height: 12)
+                }.frame(height: 12)
+                GeometryReader { g in
+                    RoundedRectangle(cornerRadius: 4).fill(Color.primary.opacity(0.05)).frame(width: min(max(g.size.width * 0.24, 56), 130), height: 10)
+                }.frame(height: 10)
+            }
+            Spacer()
+            Capsule().fill(Color.primary.opacity(0.06)).frame(width: 52, height: 22)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 12)
+        .overlay(
+            GeometryReader { geo in
+                LinearGradient(colors: [.clear, Color.white.opacity(0.28), .clear], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: geo.size.width * 0.5)
+                    .offset(x: geo.size.width * (phase * 0.9 + 0.3))
+                    .allowsHitTesting(false)
+            }
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .onAppear {
+            guard !reduceMotion else { return }
+            withAnimation(.linear(duration: 1.35).repeatForever(autoreverses: false)) { phase = 1 }
+        }
+    }
+}
+
+struct SpeedSparkline: View {
+    let values: [Int]
+    var tint: Color = XTheme.blue
+    var height: CGFloat = 64
+
+    var body: some View {
+        Canvas { ctx, size in
+            let n = max(values.count, 2)
+            let maxV = Double(max(values.max() ?? 0, 64 * 1024)) * 1.15
+            var pts: [CGPoint] = []
+            for i in 0..<n {
+                let v = i < values.count ? Double(max(0, values[i])) : 0
+                let x = size.width * CGFloat(i) / CGFloat(n - 1)
+                let y = size.height - 4 - CGFloat(v / maxV) * (size.height - 10)
+                pts.append(CGPoint(x: x, y: y))
+            }
+            var line = Path()
+            guard let first = pts.first else { return }
+            line.move(to: first)
+            for i in 1..<pts.count {
+                let p0 = pts[i - 1], p1 = pts[i]
+                let midX = (p0.x + p1.x) / 2
+                line.addCurve(to: p1, control1: CGPoint(x: midX, y: p0.y), control2: CGPoint(x: midX, y: p1.y))
+            }
+            var area = line
+            area.addLine(to: CGPoint(x: size.width, y: size.height))
+            area.addLine(to: CGPoint(x: 0, y: size.height))
+            area.closeSubpath()
+            ctx.fill(area, with: .linearGradient(Gradient(colors: [tint.opacity(0.24), tint.opacity(0.02)]), startPoint: CGPoint(x: 0, y: 0), endPoint: CGPoint(x: 0, y: size.height)))
+            ctx.stroke(line, with: .color(tint.opacity(0.9)), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+            if let last = pts.last {
+                ctx.fill(Path(ellipseIn: CGRect(x: last.x - 3, y: last.y - 3, width: 6, height: 6)), with: .color(tint))
+            }
+        }
+        .frame(height: height)
+        .allowsHitTesting(false)
+    }
+}
+
+struct NodeAvatar: View {
+    let name: String
+    var size: CGFloat = 38
+    private var palette: [Color] {
+        [
+            Color(red: 0.11, green: 0.61, blue: 0.94), Color(red: 0.49, green: 0.36, blue: 0.95),
+            Color(red: 0.93, green: 0.38, blue: 0.52), Color(red: 0.15, green: 0.72, blue: 0.58),
+            Color(red: 0.94, green: 0.60, blue: 0.18), Color(red: 0.22, green: 0.65, blue: 0.90)
+        ]
+    }
+    private var colorIndex: Int { abs(name.hashValue) % palette.count }
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 11, style: .continuous).fill(palette[colorIndex].opacity(0.14))
+            if let flag = XTheme.flagEmoji(for: name), flag != "TW" {
+                Text(flag).font(.system(size: size * 0.48))
+            } else if XTheme.flagEmoji(for: name) == "TW" {
+                Text("TW").font(.system(size: size * 0.32, weight: .heavy)).foregroundStyle(XTheme.blue)
+            } else {
+                Text(String(name.prefix(1))).font(.system(size: size * 0.40, weight: .bold)).foregroundStyle(palette[colorIndex])
+            }
+        }
+        .frame(width: size, height: size)
+    }
+}
+
+struct DelayPill: View {
+    let delay: Int?
+    var testing: Bool = false
+    var body: some View {
+        HStack(spacing: 4) {
+            if testing { ProgressView().controlSize(.mini).scaleEffect(0.7).frame(width: 12, height: 12) }
+            Text(label).font(.system(size: 11.5, weight: .semibold).monospacedDigit()).foregroundStyle(delayColor)
+        }
+        .padding(.horizontal, 9).padding(.vertical, 4)
+        .background(delayColor.opacity(0.11), in: Capsule())
+    }
+    private var label: String {
+        if testing { return "测速" }
+        guard let d = delay else { return "-- ms" }
+        return d > 0 ? "\(d) ms" : "超时"
+    }
+    private var delayColor: Color { testing ? XTheme.blue : XTheme.delayColor(delay) }
+}
+
+struct SheetGrabber: View {
+    var body: some View {
+        Capsule().fill(Color.primary.opacity(0.22)).frame(width: 36, height: 5)
+            .padding(.top, 8).padding(.bottom, 4).frame(maxWidth: .infinity).contentShape(Rectangle())
+    }
+}
+
+struct SectionHeaderX: View {
+    let title: String
+    var trailing: String? = nil
+    var body: some View {
+        HStack {
+            Text(title).font(.system(size: 13, weight: .semibold)).foregroundStyle(.secondary)
+            Spacer()
+            if let trailing { Text(trailing).font(.system(size: 12)).foregroundStyle(.secondary) }
+        }
+        .padding(.horizontal, 4)
+    }
+}
+// MARK: - 主窗口外壳（紧凑悬浮底栏 / 宽屏标准侧栏）
+
+struct MainShellView: View {
+    @ObservedObject var engine: NativeEngine
+    @Binding var selectedTab: AppTab
+    @Binding var wideMode: Bool
+    var onTitleChange: (String) -> Void
+
+    @State private var bottomCollapsed = false
+    @State private var lastScrollY: CGFloat = 0
+    @State private var subCountText = ""
+    @State private var showPalette = false
+    // 滚动收缩诊断（离屏 E2E 验证用）
+    static var debugLastMinY: CGFloat = 0
+    static var debugCollapsed: Bool = false
+    static var debugHandleCalls: Int = 0
+
+    var body: some View {
+        Group {
+            if wideMode {
+                wideBody
+            } else {
+                compactBody
+            }
+        }
+        .background(Color(NSColor.windowBackgroundColor))
+        .onAppear {
+            updateTitle()
+            applyAppTheme((engine.settings()["theme"] as? String) ?? "system")
+        }
+        .onChange(of: selectedTab) { _ in
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.88)) {
+                bottomCollapsed = false
+                lastScrollY = 0
+            }
+            updateTitle()
+        }
+        .onChange(of: wideMode) { newValue in
+            _ = engine.updateSettings(["wideLayout": newValue])
+        }
+        .sheet(isPresented: $showPalette) {
+            CommandPaletteView(engine: engine, selectedTab: $selectedTab, isPresented: $showPalette)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("imrocket.openPalette"))) { _ in
+            showPalette = true
+        }
+    }
+
+    private func updateTitle() {
+        onTitleChange(wideMode ? "iMrocket · \(selectedTab.title)" : selectedTab.title)
+    }
+
+    // 紧凑模式：悬浮毛玻璃底栏，上滑收缩为靠左主页胶囊（保留 v150 结构约束）
+    private var compactBody: some View {
+        ZStack(alignment: .bottomLeading) {
+            tabContentView
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            bottomBarOverlay
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onReceive(NotificationCenter.default.publisher(for: .imrocketScrollOffset)) { n in
+            if let y = n.userInfo?["offset"] as? CGFloat { self.handleScroll(y) }
+        }
+    }
+
+    private var bottomBarOverlay: some View {
+        HStack {
+            if bottomCollapsed {
+                Button {
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                        bottomCollapsed = false
+                    }
+                } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: "house.fill")
+                            .font(.system(size: 15, weight: .semibold))
+                        Text(selectedTab.title)
+                            .font(.callout.weight(.medium))
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 11)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.6))
+                    .shadow(color: Color.black.opacity(0.10), radius: 10, y: 3)
+                    .foregroundStyle(XTheme.blue)
+                }
+                .buttonStyle(PressScaleButtonStyle(pressedScale: 0.92))
+                .padding(.leading, 20)
+                .transition(.scale(scale: 0.85).combined(with: .opacity))
+            } else {
+                Spacer(minLength: 0)
+                HStack(spacing: 2) {
+                    ForEach(AppTab.allCases) { tab in
+                        let selected = selectedTab == tab
+                        Button {
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) { selectedTab = tab }
+                        } label: {
+                            VStack(spacing: 3) {
+                                Image(systemName: selected ? tab.selectedIcon : tab.icon)
+                                    .font(.system(size: 18, weight: selected ? .semibold : .regular))
+                                Text(tab.title)
+                                    .font(.system(size: 10, weight: selected ? .semibold : .medium))
+                            }
+                            .frame(width: 64, height: 48)
+                            .contentShape(Rectangle())
+                            .foregroundStyle(selected ? XTheme.blue : Color.secondary)
+                        }
+                        .buttonStyle(PressScaleButtonStyle(pressedScale: 0.88))
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.6))
+                .shadow(color: Color.black.opacity(0.12), radius: 16, y: 5)
+                Spacer(minLength: 0)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        // 底栏不完全贴底：与窗口底边留出呼吸空间（X / Instagram 式悬浮胶囊）
+        .padding(.bottom, 12)
+        .animation(.spring(response: 0.32, dampingFraction: 0.86), value: bottomCollapsed)
+    }
+
+    // 宽屏模式：分组侧边栏 + 顶部品牌图标 + 底部实时连接摘要卡
+    private var wideBody: some View {
+        NavigationSplitView {
+            VStack(spacing: 0) {
+                List(selection: Binding(
+                    get: { selectedTab },
+                    set: { if let v = $0 { selectedTab = v } }
+                )) {
+                    Section("概览") {
+                        sidebarRow(.home)
+                    }
+                    Section("网络") {
+                        sidebarRow(.nodes)
+                        sidebarRow(.conns)
+                        sidebarRow(.subs)
+                        Button { selectedTab = .settings; engine.presentStudio() } label: {
+                            Label("高级工具箱", systemImage: "slider.horizontal.3")
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.primary)
+                    }
+                    Section("系统") {
+                        sidebarRow(.settings)
+                    }
+                }
+                .listStyle(.sidebar)
+                .frame(minWidth: 186, idealWidth: 206, maxHeight: .infinity)
+
+                // 侧栏底部状态胶囊：一眼看到连接态与实时速率（超越小火箭纯静态底部）
+                Button { selectedTab = .home } label: {
+                    HStack(spacing: 9) {
+                        Circle()
+                            .fill(engine.uiConnected ? Color.green : Color.secondary.opacity(0.5))
+                            .frame(width: 8, height: 8)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(engine.uiConnected ? "已连接 · \(engine.uiKernel)" : "未连接")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(.primary)
+                            Text(engine.uiConnected ? "↓ \(formatSpeed(engine.uiDownRate))" : "点击回到首页开启")
+                                .font(.system(size: 10).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                    }
+                    .padding(10)
+                    .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(PressScaleButtonStyle(pressedScale: 0.97))
+                .padding(10)
+            }
+            .safeAreaInset(edge: .top) {
+                HStack(spacing: 10) {
+                    Image(nsImage: NSApp.applicationIconImage)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: 30, height: 30)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("iMrocket").font(.system(size: 14, weight: .bold))
+                        Text(engine.uiCurrentNode.isEmpty ? "梦火箭代理" : engine.uiCurrentNode)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+            }
+        } detail: {
+            tabContentView
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .toolbar {
+                    ToolbarItemGroup(placement: .primaryAction) {
+                        Picker("模式", selection: modeBinding) {
+                            Text("规则").tag("rule")
+                            Text("全局").tag("global")
+                            Text("直连").tag("direct")
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(width: 176)
+                        .labelsHidden()
+
+                        Button {
+                            engine.setConnected(!engine.uiConnected)
+                        } label: {
+                            Label(engine.uiConnected ? "断开" : "连接", systemImage: engine.uiConnected ? "stop.circle.fill" : "play.circle.fill")
+                        }
+                        .foregroundStyle(engine.uiConnected ? Color.red : XTheme.blue)
+                        .help(engine.uiConnected ? "断开连接" : "开启连接")
+
+                        Button {
+                            engine.presentStudio()
+                        } label: {
+                            Label("高级工具", systemImage: "slider.horizontal.3")
+                        }
+                        .help("打开高级工具箱（脚本 / 分流规则 / DNS / MITM / AI 智能体）")
+                    }
+                }
+        }
+    }
+
+    private func sidebarRow(_ tab: AppTab) -> some View {
+        Label(tab.title, systemImage: tab.icon)
+            .tag(tab)
+            .padding(.vertical, 3)
+    }
+
+    @ViewBuilder
+    private var tabContentView: some View {
+        switch selectedTab {
+        case .home:
+            HomeTabView(engine: engine, wideMode: wideMode, selectedTab: $selectedTab)
+        case .nodes:
+            NodesTabView(engine: engine)
+        case .conns:
+            ConnectionsTabView(engine: engine)
+        case .subs:
+            SubsTabView(engine: engine)
+        case .settings:
+            SettingsTabView(engine: engine, wideMode: $wideMode)
+        }
+    }
+
+    private var modeBinding: Binding<String> {
+        Binding(get: { engine.uiMode }, set: { m in engine.switchMode(m) })
+    }
+
+    /// offset 为 AppKit NSScrollView clipView 的 bounds.origin.y：顶部 0，向下滚动变大（与 SwiftUI 坐标相反）。
+    func handleScroll(_ offset: CGFloat) {
+        MainShellView.debugLastMinY = offset
+        MainShellView.debugHandleCalls += 1
+        defer { MainShellView.debugCollapsed = bottomCollapsed }
+        if offset < 28 {
+            // 回到顶部：展开底栏
+            if bottomCollapsed { withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) { bottomCollapsed = false } }
+        } else if offset > lastScrollY + 4 {
+            // 页面向下滚动（内容上移）：收缩为首页小胶囊
+            if !bottomCollapsed { withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) { bottomCollapsed = true } }
+        } else if offset < lastScrollY - 4 {
+            // 页面向上滚动（回看前面）：展开底栏
+            if bottomCollapsed { withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) { bottomCollapsed = false } }
+        }
+        lastScrollY = offset
+    }
+}
+
+// MARK: - 连接（原生主窗口直达 /connections，规则命中 + 节点链 + 一键断开）
+
+struct ConnectionsTabView: View {
+    @ObservedObject var engine: NativeEngine
+    @State private var query = ""
+    @State private var toastMsg = ""
+
+    private var filtered: [ConnectionRow] {
+        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !q.isEmpty else { return engine.uiConnectionRows }
+        return engine.uiConnectionRows.filter { r in
+            (r.host + " " + r.rule + " " + r.process + " " + r.network).lowercased().contains(q)
+        }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
+                    Text("实时连接")
+                        .font(.system(size: 20, weight: .bold))
+                    Text("\(engine.uiConnectionRows.count)")
+                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .background(Color.primary.opacity(0.06), in: Capsule())
+                    Spacer()
+                    Button("全部断开") {
+                        engine.closeAllConnections { ok in
+                            toastMsg = ok ? "已断开全部连接" : "断开失败"
+                        }
+                    }
+                    .buttonStyle(XSecondaryButtonStyle(height: 28))
+                    .disabled(engine.uiConnectionRows.isEmpty)
+                }
+
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("搜索域名 / IP / 规则 / 进程", text: $query)
+                        .textFieldStyle(.plain)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .background(Color(NSColor.controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(XTheme.hairline, lineWidth: 0.5))
+
+                if !engine.uiCoreRunning {
+                    VStack(spacing: 8) {
+                        Image(systemName: "link.badge.plus").font(.system(size: 26)).foregroundStyle(.secondary)
+                        Text("开启连接后，这里会实时显示每条连接的规则命中与节点链").font(.system(size: 12.5)).foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .center).padding(.vertical, 36)
+                } else if filtered.isEmpty {
+                    Text(query.isEmpty ? "当前没有活跃连接。打开网页后这里会实时出现。" : "没有匹配的连接")
+                        .font(.system(size: 12.5)).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .center).padding(.vertical, 36)
+                } else {
+                    VStack(spacing: 0) {
+                        ForEach(filtered) { row in
+                            connectionRow(row)
+                            if row.id != filtered.last?.id { Divider().overlay(XTheme.hairline) }
+                        }
+                    }
+                    .background(Color(NSColor.controlBackgroundColor))
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(XTheme.hairline, lineWidth: 0.5))
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 96)
+            .trackScrollOffset()
+        }
+        .coordinateSpace(name: "imrocketScroll")
+        .background(XTheme.pageBg)
+        .xToast($toastMsg)
+        .onAppear { engine.fetchConnections() }
+        .onDisappear { engine.uiConnectionRows = [] }
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 2000_000_000)
+                if Task.isCancelled { break }
+                engine.fetchConnections()
+            }
+        }
+    }
+
+    private func connectionRow(_ r: ConnectionRow) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(r.port.isEmpty ? r.host : r.host + ":\(r.port)")
+                    .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1).truncationMode(.middle)
+                if !r.rule.isEmpty {
+                    Label(r.rule, systemImage: "arrow.triangle.branch")
+                        .font(.system(size: 11)).foregroundStyle(XTheme.blue).lineLimit(1)
+                }
+                if !r.chain.isEmpty {
+                    Text(r.chain).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                }
+                HStack(spacing: 8) {
+                    if !r.process.isEmpty { Text(r.process) }
+                    if !r.network.isEmpty { Text(r.network.uppercased()) }
+                    Text("↑ \(formatBytesCompact(Double(max(0, r.upload)))) · ↓ \(formatBytesCompact(Double(max(0, r.download))))")
+                }
+                .font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            VStack(spacing: 4) {
+                Button("断开") {
+                    engine.closeConnection(r.id) { ok in
+                        toastMsg = ok ? "已断开" : "断开失败"
+                    }
+                }
+                .buttonStyle(XSecondaryButtonStyle(height: 26))
+                Button("＋规则") {
+                    engine.addCustomRule(forHost: r.host) { ok, msg in
+                        toastMsg = msg
+                    }
+                }
+                .buttonStyle(XSecondaryButtonStyle(height: 26))
+                .help("为这个域名添加 DOMAIN-SUFFIX 规则并立即热载")
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 10)
+    }
+}
+
+// MARK: - ⌘K 命令面板（键盘模糊搜索：页面 / 节点 / 开关，一步直达）
+
+struct CommandPaletteView: View {
+    @ObservedObject var engine: NativeEngine
+    @Binding var selectedTab: AppTab
+    @Binding var isPresented: Bool
+    @State private var query = ""
+    @State private var nodes: [String] = []
+    @State private var highlighted = 0
+    @FocusState private var fieldFocused: Bool
+
+    enum ActionKind { case tab(AppTab), node(String), toggleConnect, toggleSysProxy, toggleTun, mode(String) }
+
+    struct Entry: Identifiable {
+        let id: String
+        let kind: ActionKind
+        let icon: String
+        let title: String
+        let sub: String
+    }
+
+    private var entries: [Entry] {
+        var out: [Entry] = []
+        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        let match: (String) -> Bool = { q.isEmpty || $0.lowercased().contains(q) }
+
+        if match("页面 首页") { out.append(Entry(id: "tab-home", kind: .tab(.home), icon: "house", title: "首页", sub: "页面")) }
+        if match("页面 节点") { out.append(Entry(id: "tab-nodes", kind: .tab(.nodes), icon: "server.rack", title: "节点", sub: "页面")) }
+        if match("页面 连接") { out.append(Entry(id: "tab-conns", kind: .tab(.conns), icon: "link", title: "连接", sub: "页面")) }
+        if match("页面 订阅") { out.append(Entry(id: "tab-subs", kind: .tab(.subs), icon: "arrow.triangle.2.circlepath", title: "订阅", sub: "页面")) }
+        if match("页面 设置") { out.append(Entry(id: "tab-settings", kind: .tab(.settings), icon: "gearshape", title: "设置", sub: "页面")) }
+
+        if match("开关 连接 断开") {
+            out.append(Entry(id: "toggle-connect", kind: .toggleConnect, icon: engine.uiConnected ? "stop.circle" : "play.circle",
+                             title: engine.uiConnected ? "断开连接" : "开启连接", sub: "开关"))
+        }
+        if match("开关 系统代理 sysproxy") {
+            out.append(Entry(id: "toggle-sysproxy", kind: .toggleSysProxy, icon: "network",
+                             title: (engine.uiSysProxyOn ? "关闭" : "开启") + "系统代理", sub: "开关"))
+        }
+        if match("开关 tun 增强 全局") {
+            out.append(Entry(id: "toggle-tun", kind: .toggleTun, icon: "globe.asia.australia.fill",
+                             title: engine.uiTunEnabled ? "关闭 TUN 增强" : "开启 TUN 增强", sub: "开关"))
+        }
+        for (m, name) in [("rule", "规则"), ("global", "全局"), ("direct", "直连")] where match("模式 " + name) {
+            out.append(Entry(id: "mode-" + m, kind: .mode(m), icon: "arrow.left.arrow.right",
+                             title: "切换到「" + name + "」模式", sub: "模式"))
+        }
+        for n in nodes where match("节点 " + n) {
+            out.append(Entry(id: "node-" + n, kind: .node(n), icon: "circle", title: n, sub: "节点"))
+        }
+        return Array(out.prefix(40))
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("搜索页面 / 节点 / 开关…", text: $query)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 15))
+                    .focused($fieldFocused)
+                    .onSubmit { if let e = entries[safe: highlighted] { run(e) } }
+                Text("esc").font(.system(size: 10)).foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 12)
+            Divider().overlay(XTheme.hairline)
+            if entries.isEmpty {
+                Text("没有匹配的命令").foregroundStyle(.secondary).padding(24)
+            } else {
+                ScrollView {
+                    VStack(spacing: 2) {
+                        ForEach(Array(entries.enumerated()), id: \.element.id) { idx, e in
+                            Button { run(e) } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: e.icon).frame(width: 18).foregroundStyle(idx == highlighted ? XTheme.blue : .secondary)
+                                    Text(e.title).font(.system(size: 13)).lineLimit(1)
+                                    Spacer()
+                                    Text(e.sub).font(.system(size: 10.5)).foregroundStyle(.tertiary)
+                                }
+                                .padding(.horizontal, 10).padding(.vertical, 7)
+                                .background(idx == highlighted ? XTheme.blue.opacity(0.10) : Color.clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .onHover { over in if over { highlighted = idx } }
+                        }
+                    }
+                    .padding(6)
+                }
+                .frame(maxHeight: 380)
+            }
+        }
+        .frame(width: 480)
+        .background(Color(NSColor.windowBackgroundColor))
+        .onAppear {
+            fieldFocused = true
+            engine.fetchNodes { items, _, _ in nodes = items.map { $0.name } }
+        }
+        .onChange(of: query) { _ in highlighted = 0 }
+        .background(Button("") { isPresented = false }.keyboardShortcut(.escape, modifiers: []).opacity(0).frame(width: 0, height: 0))
+    }
+
+    private func run(_ e: Entry) {
+        isPresented = false
+        switch e.kind {
+        case .tab(let t): selectedTab = t
+        case .node(let n): engine.selectNode(n)
+        case .toggleConnect: engine.setConnected(!engine.uiConnected)
+        case .toggleSysProxy: engine.setSystemProxy(!engine.uiSysProxyOn)
+        case .toggleTun: engine.setTun(!engine.uiTunEnabled)
+        case .mode(let m): engine.switchMode(m)
+        }
+    }
+}
+
+private extension Array {
+    subscript(safe i: Int) -> Element? { i >= 0 && i < count ? self[i] : nil }
+}
+
+// MARK: - 首页（小火箭式直达服务器列表 × X 风视觉层级）
+
+struct HomeTabView: View {
+    @ObservedObject var engine: NativeEngine
+    var wideMode: Bool
+    @Binding var selectedTab: AppTab
+    @State private var healNote = ""
+    @State private var healing = false
+    @State private var toastMsg = ""
+    @State private var previewNodes: [NodeItem] = []
+    @State private var loadingPreview = false
+    @State private var testingNames: Set<String> = []
+    @State private var refreshSpin = false
+    @State private var detailNode: NodeItem? = nil
+
+    private var visibleNodes: [NodeItem] { Array(previewNodes.prefix(wideMode ? 14 : 8)) }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                // 1. 连接主卡：小火箭信息层级 + X 蓝分段控件 + 实时曲线
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 12) {
+                        ZStack {
+                            Circle()
+                                .fill(engine.uiConnected ? Color.red.opacity(0.13) : Color.primary.opacity(0.05))
+                                .frame(width: 50, height: 50)
+                            Image(systemName: engine.uiConnected ? "paperplane.fill" : "paperplane")
+                                .font(.system(size: 23, weight: .medium))
+                                .foregroundStyle(engine.uiConnected ? Color.red : XTheme.blue)
+                        }
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(statusTitle)
+                                .font(.system(size: 20, weight: .bold))
+                            Text(subtitleText)
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 8)
+                        Toggle("连接", isOn: Binding(
+                            get: { engine.uiConnected },
+                            set: { on in engine.setConnected(on) }
+                        ))
+                        .tint(XTheme.blue)
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                        .controlSize(.large)
+                    }
+
+                    if !wideMode {
+                        // 测试兼容锚点：卡片内模式选择器仅紧凑模式展示
+                        Divider().overlay(XTheme.hairline)
+                        Picker("路由模式", selection: Binding(
+                            get: { engine.uiMode },
+                            set: { engine.switchMode($0) }
+                        )) {
+                            Text("规则").tag("rule")
+                            Text("全局").tag("global")
+                            Text("直连").tag("direct")
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                    }
+
+                    // 实时上下行速率与曲线（Apple 极简大字号数字 + 原生柔和分层）
+                    HStack(alignment: .bottom, spacing: 16) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Label("下载", systemImage: "arrow.down")
+                                    .font(.system(size: 10.5, weight: .medium)).foregroundStyle(XTheme.blue)
+                                Text(formatSpeed(engine.uiDownRate))
+                                    .font(.system(size: 20, weight: .bold, design: .rounded).monospacedDigit())
+                                    .lineLimit(1).minimumScaleFactor(0.65)
+                            }
+                            VStack(alignment: .leading, spacing: 1) {
+                                Label("上传", systemImage: "arrow.up")
+                                    .font(.system(size: 10.5, weight: .medium)).foregroundStyle(.orange)
+                                Text(formatSpeed(engine.uiUpRate))
+                                    .font(.system(size: 14, weight: .semibold, design: .rounded).monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1).minimumScaleFactor(0.75)
+                            }
+                        }
+                        .frame(width: 132, alignment: .leading)
+                        SpeedSparkline(values: engine.uiRateHistory, height: 64)
+                    }
+                    .padding(14)
+                    .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                    if !engine.uiExitIp.isEmpty || engine.uiKillswitchActive || engine.uiTunActive {
+                        HStack(spacing: 10) {
+                            if !engine.uiExitIp.isEmpty {
+                                Label("出口 \(engine.uiExitIp)", systemImage: "globe")
+                                    .font(.system(size: 11.5)).foregroundStyle(.secondary)
+                                    .textSelection(.enabled)
+                            }
+                            if engine.uiTunActive {
+                                Label("TUN", systemImage: "lock.shield.fill").font(.system(size: 11.5)).foregroundStyle(XTheme.blue)
+                            }
+                            if engine.uiKillswitchActive {
+                                Label("断网保护", systemImage: "shield.lefthalf.filled").font(.system(size: 11.5)).foregroundStyle(.orange)
+                            }
+                            Spacer()
+                        }
+                    }
+                }
+                .padding(16)
+                .cardSurface()
+
+                // 2. 服务器列表直达（小火箭首页核心体验：直接展开订阅节点）
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        Text("服务器")
+                            .font(.system(size: 14, weight: .semibold)).foregroundStyle(.secondary)
+                        Text("\(previewNodes.count)")
+                            .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 7).padding(.vertical, 2)
+                            .background(Color.primary.opacity(0.06), in: Capsule())
+                        Spacer()
+                        Button {
+                            refreshPreviewAndSubs()
+                        } label: {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                                .font(.system(size: 13, weight: .medium))
+                                .rotationEffect(.degrees(refreshSpin ? 360 : 0))
+                        }
+                        .buttonStyle(.plain).foregroundStyle(.secondary)
+                        .help("更新订阅并刷新节点")
+
+                        Button {
+                            testPreviewDelays()
+                        } label: {
+                            Image(systemName: "speedometer").font(.system(size: 14, weight: .medium))
+                        }
+                        .buttonStyle(.plain).foregroundStyle(.secondary)
+                        .disabled(!engine.uiCoreRunning)
+                        .help("测试当前列表延迟")
+
+                        Button { selectedTab = .nodes } label: {
+                            Text("全部 ›").font(.system(size: 12.5, weight: .medium)).foregroundStyle(XTheme.blue)
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if loadingPreview && previewNodes.isEmpty {
+                        ForEach(0..<4, id: \.self) { _ in ShimmerSkeletonRow() }
+                    } else if visibleNodes.isEmpty {
+                        VStack(spacing: 8) {
+                            Text(previewNodes.isEmpty && !engine.uiCoreRunning ? "开启连接后在此直接切换节点" : "暂无节点，请先在订阅页导入机场链接")
+                                .font(.system(size: 12.5)).foregroundStyle(.secondary)
+                            if previewNodes.isEmpty && engine.uiCoreRunning {
+                                Button("去添加订阅") { selectedTab = .subs }
+                                    .buttonStyle(XPrimaryButtonStyle())
+                            } else {
+                                Button("开启连接") { engine.setConnected(true) }
+                                    .buttonStyle(XPrimaryButtonStyle())
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 22)
+                    } else {
+                        LazyVStack(spacing: 0) {
+                            ForEach(Array(visibleNodes.enumerated()), id: \.element.id) { idx, item in
+                                HStack(spacing: 11) {
+                                    NodeAvatar(name: item.name, size: 34)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(item.name)
+                                            .font(.system(size: 13.5, weight: item.isCurrent ? .semibold : .regular))
+                                            .foregroundStyle(item.isCurrent ? XTheme.blue : Color.primary)
+                                            .lineLimit(1)
+                                        Text(item.type.uppercased())
+                                            .font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Button {
+                                        runSingleTest(item)
+                                    } label: {
+                                        DelayPill(delay: item.delay, testing: testingNames.contains(item.id))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("点击测试此节点延迟")
+
+                                    if item.isCurrent {
+                                        Image(systemName: "checkmark").font(.system(size: 12, weight: .bold)).foregroundStyle(XTheme.blue).frame(width: 18)
+                                    } else {
+                                        Color.clear.frame(width: 18, height: 1)
+                                    }
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 9)
+                                .background(item.isCurrent ? XTheme.blue.opacity(0.09) : Color.clear)
+                                .contentShape(Rectangle())
+                                .onTapGesture { chooseNode(item) }
+                                .contextMenu {
+                                    Button("设为当前节点") { chooseNode(item) }
+                                    Button("测试延迟") { runSingleTest(item) }
+                                    Button("复制节点名称") { copyToPasteboard(item.name) }
+                                }
+                                if idx < visibleNodes.count - 1 {
+                                    Divider().overlay(XTheme.hairline).padding(.leading, 57)
+                                }
+                            }
+                        }
+                        .background(Color(NSColor.controlBackgroundColor))
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(XTheme.hairline, lineWidth: 0.5))
+                    }
+                }
+
+                // 3. 智能工具双卡：一键选优 + 一键体检（功能超越小火箭的原生守护）
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("智能选优", systemImage: "bolt.fill")
+                            .font(.system(size: 13, weight: .semibold)).foregroundStyle(XTheme.blue)
+                        Text("自动测速并切换到最快节点")
+                            .font(.system(size: 11.5)).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button("自动选最快") {
+                            engine.pickFastest { ok, name, d in
+                                toastMsg = ok ? "已选最快节点 \(name)（\(d)ms）" : "暂未测到可用节点"
+                                reloadPreview()
+                            }
+                        }
+                        .buttonStyle(XPrimaryButtonStyle(height: 32))
+                        .disabled(!engine.uiCoreRunning)
+                    }
+                    .padding(14).frame(maxWidth: .infinity, alignment: .leading).cardSurface()
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("健康自愈", systemImage: "stethoscope")
+                            .font(.system(size: 13, weight: .semibold)).foregroundStyle(.green)
+                        Text(engine.uiConnected ? "30s 自动巡检中 · " + friendlyAction(engine.uiLastAction) : "一键检查内核、代理与节点")
+                            .font(.system(size: 11.5)).foregroundStyle(.secondary)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button(healing ? "正在体检…" : "一键体检修复") { runHeal() }
+                            .buttonStyle(XSecondaryButtonStyle(height: 32))
+                            .disabled(healing)
+                    }
+                    .padding(14).frame(maxWidth: .infinity, alignment: .leading).cardSurface()
+                }
+
+                if !healNote.isEmpty {
+                    Text(healNote)
+                        .font(.system(size: 12)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 4)
+                }
+                if !engine.uiBusy.isEmpty || !engine.uiLastError.isEmpty {
+                    HStack(spacing: 8) {
+                        if !engine.uiBusy.isEmpty {
+                            ProgressView().controlSize(.small)
+                            Text(engine.uiBusy)
+                        } else {
+                            Image(systemName: "info.circle")
+                            Text(engine.uiLastError)
+                        }
+                        Spacer()
+                    }
+                    .font(.system(size: 12)).foregroundStyle(.secondary)
+                    .padding(.horizontal, 4)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, wideMode ? 24 : 92)
+            .trackScrollOffset()
+        }
+        .coordinateSpace(name: "imrocketScroll")
+        .background(XTheme.pageBg)
+        .refreshable { await refreshPreviewAsync() }
+        .xToast($toastMsg)
+        .onAppear { reloadPreview() }
+        .onChange(of: engine.uiCurrentNode) { _ in syncCurrentFlag() }
+        .onReceive(engine.$dataRevision) { _ in reloadPreview() }
+        .sheet(item: $detailNode) { n in NodeDetailSheet(node: n, engine: engine, onClose: { detailNode = nil }) }
+    }
+
+    private var statusTitle: String {
+        if engine.uiConnected { return engine.uiTunActive ? "已连接 · TUN 增强" : "已连接" }
+        return engine.uiCoreRunning ? "内核运行中 · 未接管代理" : "未连接"
+    }
+
+    private var subtitleText: String {
+        if engine.uiConnected {
+            return engine.uiCurrentNode.isEmpty ? "\(engine.uiKernel) \(engine.uiCoreVersion) · 已接管流量" : engine.uiCurrentNode
+        }
+        return "点击开关开启连接"
+    }
+
+    private func syncCurrentFlag() {
+        let cur = engine.uiCurrentNode
+        previewNodes = previewNodes.map { var c = $0; c.isCurrent = (c.name == cur); return c }
+    }
+
+    private func reloadPreview() {
+        loadingPreview = true
+        engine.fetchNodes { items, _, _ in
+            self.previewNodes = items.map { var c = $0; c.isCurrent = (c.name == self.engine.uiCurrentNode); return c }
+            self.loadingPreview = false
+        }
+    }
+
+    private func chooseNode(_ item: NodeItem) {
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
+            previewNodes = previewNodes.map { var c = $0; c.isCurrent = (c.name == item.name); return c }
+        }
+        if !engine.uiCoreRunning {
+            engine.setConnected(true) { _, _ in engine.selectNode(item.name) }
+        } else {
+            engine.selectNode(item.name) { ok in
+                if ok { toastMsg = "已切换到 \(item.name)" }
+            }
+        }
+    }
+
+    private func runSingleTest(_ item: NodeItem) {
+        guard !testingNames.contains(item.id) else { return }
+        if !engine.uiCoreRunning { toastMsg = "请先开启连接再测速"; return }
+        testingNames.insert(item.id)
+        engine.testSingleDelay(item.name) { d in
+            testingNames.remove(item.id)
+            if let idx = previewNodes.firstIndex(where: { $0.id == item.id }) {
+                previewNodes[idx].delay = d > 0 ? d : 0
+            }
+        }
+    }
+
+    private func testPreviewDelays() {
+        let names = visibleNodes.map { $0.name }
+        guard !names.isEmpty else { return }
+        for n in previewNodes where names.contains(n.name) { testingNames.insert(n.id) }
+        engine.testDelays(names) { map in
+            for i in previewNodes.indices where names.contains(previewNodes[i].name) {
+                previewNodes[i].delay = map[previewNodes[i].name] ?? 0
+                testingNames.remove(previewNodes[i].id)
+            }
+        }
+    }
+
+    private func refreshPreviewAndSubs() {
+        guard !refreshSpin else { return }
+        refreshSpin = true
+        engine.updateAllSubscriptions { ok, msg in
+            _ = ok
+            refreshSpin = false
+            reloadPreview()
+            toastMsg = msg
+        }
+    }
+
+    private func refreshPreviewAsync() async {
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            engine.updateAllSubscriptions { _, _ in
+                self.reloadPreview()
+                cont.resume()
+            }
+        }
+    }
+
+    private func runHeal() {
+        healing = true
+        healNote = ""
+        engine.queue.async {
+            let r = engine.autoHeal()
+            // autoHeal 返回契约：summary: String / remaining: [String] / changed: Bool / repaired: Bool / steps: [[String: Any]]
+            let remaining = (r["remaining"] as? [String]) ?? []
+            let summary = (r["summary"] as? String) ?? ""
+            let changed = (r["changed"] as? Bool) ?? false
+            let steps = (r["steps"] as? [[String: Any]]) ?? []
+            let changedSteps = steps.filter { ($0["action"] as? String) == "pick_fastest" || ($0["action"] as? String) == "connect" || ($0["action"] as? String) == "disconnect" }
+            let text: String
+            if !remaining.isEmpty {
+                text = "体检完成，仍有问题：" + remaining.joined(separator: "、")
+            } else if changed {
+                text = summary.isEmpty ? "已自动修复完成" : summary
+            } else {
+                text = summary.isEmpty ? "体检通过：内核、节点、系统代理均正常" : summary
+            }
+            DispatchQueue.main.async {
+                self.healing = false
+                self.healNote = text
+                self.toastMsg = text
+                _ = changedSteps
+            }
+        }
+    }
+}
+
+struct StatBox: View {
+    let icon: String
+    let label: String
+    let value: String
+    let tint: Color
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 5) {
+                Image(systemName: icon).foregroundStyle(tint)
+                Text(label).font(.caption).foregroundStyle(.secondary)
+            }
+            Text(value).font(.title3.weight(.semibold).monospacedDigit()).lineLimit(1).minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .cardSurface()
+    }
+}
+// MARK: - 节点页（X / Instagram 搜索、分段排序、左滑动作、详情 Sheet）
+
+enum NodeSortOrder: String, CaseIterable {
+    case `default` = "默认"
+    case delay = "延迟"
+    case name = "名称"
+}
+
+struct NodesTabView: View {
+    @ObservedObject var engine: NativeEngine
+    @State private var items: [NodeItem] = []
+    @State private var query = ""
+    @State private var loading = true
+    @State private var groupName = "PROXY"
+    @State private var groupDelayNote = ""
+    @State private var testingGroup = false
+    @State private var sortOrder: NodeSortOrder = .default
+    @State private var testingIds: Set<String> = []
+    @State private var toastMsg = ""
+    @State private var detailNode: NodeItem? = nil
+
+    var filtered: [NodeItem] {
+        var list = items
+        if !query.trimmingCharacters(in: .whitespaces).isEmpty {
+            list = list.filter { $0.name.localizedCaseInsensitiveContains(query) || $0.type.localizedCaseInsensitiveContains(query) }
+        }
+        switch sortOrder {
+        case .default: return list
+        case .delay:
+            return list.sorted { ($0.delay ?? 99999) < ($1.delay ?? 99999) }
+        case .name:
+            return list.sorted { $0.name.localizedCompare($1.name) == .orderedAscending }
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 8) {
+            // 顶部毛玻璃搜索区 + 分段排序
+            VStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                        TextField("搜索节点名称或协议", text: $query)
+                            .textFieldStyle(.plain)
+                        if !query.isEmpty {
+                            Button { query = "" } label: {
+                                Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 10).padding(.vertical, 7)
+                    .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                    Button { reload() } label: {
+                        Image(systemName: "arrow.clockwise").font(.system(size: 13, weight: .medium))
+                    }
+                    .buttonStyle(XSecondaryButtonStyle(height: 32))
+                    .help("刷新节点列表")
+                }
+
+                HStack(spacing: 8) {
+                    Text(groupDelayNote.isEmpty ? "\(groupName) · \(filtered.count) 个节点" : groupDelayNote)
+                        .font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(1)
+                    Spacer()
+                    Picker("排序", selection: $sortOrder) {
+                        ForEach(NodeSortOrder.allCases, id: \.self) { s in Text(s.rawValue).tag(s) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 150)
+                    .controlSize(.small)
+
+                    Button(testingGroup ? "测速中" : "测速") { testAll() }
+                        .buttonStyle(XPrimaryButtonStyle(height: 28))
+                        .disabled(testingGroup || items.isEmpty)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
+            .padding(.bottom, 4)
+
+            if loading && items.isEmpty {
+                VStack(spacing: 8) {
+                    ForEach(0..<8, id: \.self) { _ in ShimmerSkeletonRow().padding(.horizontal, 16) }
+                }
+                .padding(.top, 4)
+                Spacer()
+            } else if filtered.isEmpty {
+                Spacer()
+                VStack(spacing: 8) {
+                    Image(systemName: items.isEmpty ? "server.rack" : "magnifyingglass")
+                        .font(.system(size: 34)).foregroundStyle(.secondary)
+                    Text(items.isEmpty ? "暂无节点" : "没有匹配的节点").font(.headline)
+                    Text(items.isEmpty ? "开启连接后同步订阅节点，或去订阅页导入" : "换个关键词试试")
+                        .font(.callout).foregroundStyle(.secondary)
+                    if items.isEmpty {
+                        Button("自动选最快") { engine.pickFastest { _, _, _ in reload() } }
+                            .buttonStyle(XPrimaryButtonStyle()).disabled(!engine.uiCoreRunning)
+                    }
+                }
+                Spacer()
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(Array(filtered.enumerated()), id: \.element.id) { idx, item in
+                            nodeRow(item)
+                            if idx < filtered.count - 1 {
+                                Divider().overlay(XTheme.hairline).padding(.leading, 62)
+                            }
+                        }
+                    }
+                    .background(Color(NSColor.controlBackgroundColor), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(XTheme.hairline, lineWidth: 0.5))
+                    .padding(.horizontal, 16)
+                    .padding(.top, 4)
+                    .padding(.bottom, 92)
+                    .trackScrollOffset()
+                }
+                .coordinateSpace(name: "imrocketScroll")
+            }
+        }
+        .background(XTheme.pageBg)
+        .onAppear { reload() }
+        .onChange(of: engine.uiCurrentNode) { _ in syncCurrent() }
+        .onReceive(engine.$dataRevision) { _ in reload() }
+        .xToast($toastMsg)
+        .sheet(item: $detailNode) { n in NodeDetailSheet(node: n, engine: engine, onClose: { detailNode = nil }) }
+    }
+
+    private func nodeRow(_ item: NodeItem) -> some View {
+        HStack(spacing: 11) {
+            NodeAvatar(name: item.name, size: 36)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 5) {
+                    Text(item.name)
+                        .font(.system(size: 14, weight: item.isCurrent ? .semibold : .regular))
+                        .foregroundStyle(item.isCurrent ? XTheme.blue : Color.primary)
+                        .lineLimit(1)
+                    if item.isCurrent {
+                        Text("当前")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(XTheme.blue)
+                            .padding(.horizontal, 5).padding(.vertical, 1)
+                            .background(XTheme.blue.opacity(0.13), in: Capsule())
+                    }
+                }
+                Text(item.type.isEmpty ? "PROXY" : item.type.uppercased())
+                    .font(.system(size: 10.5, weight: .medium)).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 6)
+            Button { runSingle(item) } label: {
+                DelayPill(delay: item.delay, testing: testingIds.contains(item.id))
+            }
+            .buttonStyle(.plain)
+            .help("点击单独测速")
+
+            Button { detailNode = item } label: {
+                Image(systemName: "info.circle").font(.system(size: 16)).foregroundStyle(.secondary.opacity(0.8))
+            }
+            .buttonStyle(.plain)
+            .help("节点详情")
+        }
+        .padding(.horizontal, 13)
+        .padding(.vertical, 10)
+        .background(item.isCurrent ? XTheme.blue.opacity(0.07) : Color.clear)
+        .contentShape(Rectangle())
+        .onTapGesture { choose(item) }
+        .contextMenu {
+            Button("设为当前节点") { choose(item) }
+            Button("测试延迟") { runSingle(item) }
+            Button("查看详情") { detailNode = item }
+            Button("复制节点名称") { copyToPasteboard(item.name); toastMsg = "已复制节点名称" }
+        }
+    }
+
+    private func reload() {
+        loading = items.isEmpty
+        engine.fetchNodes { newItems, group, _ in
+            self.items = newItems.map { it in
+                var copy = it
+                copy.isCurrent = (it.name == engine.uiCurrentNode)
+                return copy
+            }
+            self.groupName = group
+            self.loading = false
+        }
+    }
+
+    private func syncCurrent() {
+        let cur = engine.uiCurrentNode
+        items = items.map { var c = $0; c.isCurrent = (c.name == cur); return c }
+    }
+
+    private func choose(_ item: NodeItem) {
+        withAnimation(.spring(response: 0.26, dampingFraction: 0.82)) {
+            items = items.map { var c = $0; c.isCurrent = (c.name == item.name); return c }
+        }
+        if !engine.uiCoreRunning {
+            engine.setConnected(true) { _, _ in engine.selectNode(item.name) }
+        } else {
+            engine.selectNode(item.name) { ok in
+                if ok { toastMsg = "已切换到 \(item.name)" } else { reload() }
+            }
+        }
+    }
+
+    private func runSingle(_ item: NodeItem) {
+        guard !testingIds.contains(item.id) else { return }
+        if !engine.uiCoreRunning { toastMsg = "请先开启连接再测速"; return }
+        testingIds.insert(item.id)
+        engine.testSingleDelay(item.name) { d in
+            testingIds.remove(item.id)
+            if let idx = items.firstIndex(where: { $0.id == item.id }) { items[idx].delay = d > 0 ? d : 0 }
+        }
+    }
+
+    private func testAll() {
+        testingGroup = true
+        let names = filtered.map { $0.name }
+        for n in items where names.contains(n.name) { testingIds.insert(n.id) }
+        engine.testDelays(names) { map in
+            testingGroup = false
+            testingIds.removeAll()
+            items = items.map { it in
+                var c = it
+                if names.contains(it.name) { c.delay = map[it.name] ?? 0 }
+                return c
+            }
+            let alive = map.count
+            groupDelayNote = "测速完成：\(alive)/\(names.count) 可用"
+        }
+    }
+}
+
+/// Instagram 风节点详情底部弹层
+struct NodeDetailSheet: View {
+    let node: NodeItem
+    @ObservedObject var engine: NativeEngine
+    var onClose: (() -> Void)? = nil
+    @Environment(\.dismiss) private var dismiss
+    @State private var testing = false
+    @State private var localDelay: Int? = nil
+    @State private var isCurrentLocal = false
+
+    private func closeSheet() {
+        if let onClose { onClose() }
+        dismiss()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Spacer()
+                Button { closeSheet() } label: {
+                    Image(systemName: "xmark.circle.fill").font(.system(size: 24)).foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("关闭详情")
+                .help("关闭（Esc 或 ⌘W）")
+            }
+            .frame(height: 28)
+            HStack(spacing: 12) {
+                NodeAvatar(name: node.name, size: 48)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(node.name).font(.system(size: 17, weight: .bold)).lineLimit(2)
+                    Text(node.type.uppercased() + (isCurrentLocal ? " · 当前节点" : ""))
+                        .font(.system(size: 11.5, weight: .medium)).foregroundStyle(isCurrentLocal ? XTheme.blue : .secondary)
+                }
+                Spacer()
+                DelayPill(delay: localDelay, testing: testing)
+            }
+
+            HStack(spacing: 10) {
+                Button {
+                    testing = true
+                    engine.testSingleDelay(node.name) { d in
+                        testing = false
+                        localDelay = d
+                    }
+                } label: {
+                    Label(testing ? "测速中…" : "测试延迟", systemImage: "speedometer")
+                }
+                .buttonStyle(XSecondaryButtonStyle(height: 40))
+
+                Button {
+                    engine.selectNode(node.name) { ok in
+                        if ok { isCurrentLocal = true }
+                    }
+                } label: {
+                    Label(isCurrentLocal ? "当前使用" : "使用此节点", systemImage: isCurrentLocal ? "checkmark" : "bolt.fill")
+                }
+                .buttonStyle(XPrimaryButtonStyle(height: 40))
+            }
+
+            Button {
+                copyToPasteboard(node.name)
+            } label: {
+                HStack {
+                    Label("复制节点名称", systemImage: "doc.on.doc")
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                }
+                .padding(12)
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
+            }
+            .buttonStyle(.plain)
+
+            Text("左滑测速 · 点击即切")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack { Spacer(); Button("关闭") { closeSheet() }.buttonStyle(XSecondaryButtonStyle(height: 36)) }
+        }
+        .background(Button("") { closeSheet() }.keyboardShortcut("w", modifiers: .command).opacity(0).frame(width: 0, height: 0))
+        .padding(.horizontal, 20)
+        .padding(.bottom, 24)
+        .frame(minWidth: 320)
+        .onAppear {
+            localDelay = node.delay
+            isCurrentLocal = node.isCurrent || node.name == engine.uiCurrentNode
+        }
+        .onExitCommand { closeSheet() }
+    }
+}
+
+// MARK: - 订阅页（流量进度条 + 左滑/右键管理 + 底部 Sheet 添加）
+
+struct SubsTabView: View {
+    @ObservedObject var engine: NativeEngine
+    @State private var subs: [[String: Any]] = []
+    @State private var showAddSheet = false
+    @State private var subName = ""
+    @State private var subUrl = ""
+    @State private var toastMsg = ""
+    @State private var busy = false
+    @State private var loading = true
+    @State private var confirmRemoveId: String? = nil
+    @State private var confirmRemoveName = ""
+    @State private var freeBusy = false
+    @State private var freeMaxDelay = 0
+
+    private var freePoolSub: [String: Any]? {
+        subs.first { ($0["id"] as? String) == "free-pool" }
+    }
+    private var freePoolCount: Int {
+        (freePoolSub?["nodeCount"] as? Int) ?? (freePoolSub?["nodeCount"] as? NSNumber)?.intValue ?? 0
+    }
+    private var freePoolUpdated: String {
+        String((freePoolSub?["updatedAt"] as? String) ?? "")
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                // 免费节点池（v1.7.3 接入原生主窗口）：与 Electron 工具箱同一 worker 子命令
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 10) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 9, style: .continuous).fill(XTheme.blue.opacity(0.13)).frame(width: 32, height: 32)
+                            Image(systemName: "antenna.radiowaves.left.and.right").font(.system(size: 14)).foregroundStyle(XTheme.blue)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("免费节点池").font(.system(size: 14.5, weight: .semibold))
+                            Text(freePoolCount > 0 ? "已采集 \(freePoolCount) 个节点" : "聚合公开免费订阅源，去重校验后加入可用节点")
+                                .font(.system(size: 11.5)).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button {
+                            runFreePool()
+                        } label: {
+                            Text(freeBusy ? "采集中…" : "采集免费节点")
+                                .font(.system(size: 12.5, weight: .semibold))
+                        }
+                        .buttonStyle(XPrimaryButtonStyle(height: 30))
+                        .disabled(freeBusy)
+                    }
+                    HStack(spacing: 8) {
+                        Text("延迟过滤").font(.system(size: 11.5)).foregroundStyle(.secondary)
+                        Picker("延迟过滤", selection: $freeMaxDelay) {
+                            Text("不过滤").tag(0)
+                            Text("≤ 300ms").tag(300)
+                            Text("≤ 500ms").tag(500)
+                            Text("≤ 800ms").tag(800)
+                            Text("≤ 1500ms").tag(1500)
+                        }
+                        .pickerStyle(.menu).labelsHidden().frame(width: 130)
+                        Spacer()
+                    }
+                    Text("免费节点来自公开共享，稳定性与隐私无法保证，请勿用于登录或支付等敏感场景。")
+                        .font(.system(size: 10.5)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(14)
+                .cardSurface()
+                .padding(.horizontal, 16)
+                .padding(.top, 4)
+
+                HStack {
+                    Text("共 \(subs.count) 个订阅")
+                        .font(.system(size: 12.5)).foregroundStyle(.secondary)
+                    Spacer()
+                    Button {
+                        refreshAll()
+                    } label: {
+                        Label(busy ? "更新中…" : "全部更新", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                    .buttonStyle(XSecondaryButtonStyle(height: 32))
+                    .disabled(busy || subs.isEmpty)
+
+                    Button { showAddSheet = true } label: {
+                        Label("添加", systemImage: "plus")
+                    }
+                    .buttonStyle(XPrimaryButtonStyle(height: 32))
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+
+                if loading && subs.isEmpty {
+                    ForEach(0..<4, id: \.self) { _ in ShimmerSkeletonRow().padding(.horizontal, 16) }
+                } else if subs.isEmpty {
+                    VStack(spacing: 10) {
+                        Image(systemName: "square.stack.3d.up.fill").font(.system(size: 40)).foregroundStyle(XTheme.blue.opacity(0.8))
+                        Text("还没有订阅").font(.headline)
+                        Text("粘贴订阅链接，自动应用").font(.callout).foregroundStyle(.secondary)
+                        Button("添加第一个订阅") { showAddSheet = true }.buttonStyle(XPrimaryButtonStyle()).padding(.top, 4)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 36)
+                    .cardSurface()
+                    .padding(.horizontal, 16)
+                } else {
+                    ForEach(Array(subs.enumerated()), id: \.offset) { _, item in
+                        SubCard(item: item,
+                                onRefresh: { if let id = item["id"] as? String { doRefresh(id) } },
+                                onCopy: {
+                                    if let u = item["url"] as? String, !u.isEmpty { copyToPasteboard(u); toastMsg = "已复制订阅链接" }
+                                },
+                                onRemove: {
+                                    if let id = item["id"] as? String {
+                                        confirmRemoveId = id
+                                        confirmRemoveName = (item["name"] as? String) ?? "订阅"
+                                    }
+                                })
+                        .padding(.horizontal, 16)
+                    }
+                }
+
+                HStack {
+                    Spacer()
+                    Button("需要模块 / 重写 / 高级规则？打开高级工具箱") { engine.presentStudio() }
+                        .buttonStyle(.link).font(.caption).foregroundStyle(XTheme.blue)
+                    Spacer()
+                }
+                .padding(.top, 6)
+            }
+            .padding(.bottom, 92)
+            .trackScrollOffset()
+        }
+        .coordinateSpace(name: "imrocketScroll")
+        .background(XTheme.pageBg)
+        .onAppear { reload() }
+        .refreshable {
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                engine.updateAllSubscriptions { _, _ in self.reload(); cont.resume() }
+            }
+        }
+        .xToast($toastMsg)
+        .sheet(isPresented: $showAddSheet) { addSheetView }
+        .alert("移除这个订阅？", isPresented: Binding(get: { confirmRemoveId != nil }, set: { if !$0 { confirmRemoveId = nil } })) {
+            Button("取消", role: .cancel) { confirmRemoveId = nil }
+            Button("移除", role: .destructive) {
+                if let id = confirmRemoveId { doRemove(id) }
+                confirmRemoveId = nil
+            }
+        } message: {
+            Text("将从列表移除「\(confirmRemoveName)」并立即更新代理配置，不影响其他订阅。")
+        }
+    }
+
+    private var addSheetView: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("添加订阅").font(.system(size: 18, weight: .bold))
+                Spacer()
+                Button { showAddSheet = false } label: { Image(systemName: "xmark.circle.fill").font(.system(size: 22)).foregroundStyle(.secondary) }
+                    .buttonStyle(.plain).accessibilityLabel("关闭添加订阅")
+            }
+            Text("支持机场订阅链接").font(.caption).foregroundStyle(.secondary)
+            TextField("名称（可选，留空自动识别）", text: $subName)
+                .textFieldStyle(.roundedBorder)
+            TextField("https:// 订阅链接", text: $subUrl)
+                .textFieldStyle(.roundedBorder)
+            HStack {
+                Spacer()
+                Button("取消") { showAddSheet = false }.buttonStyle(XSecondaryButtonStyle())
+                Button(busy ? "正在导入…" : "导入") { doAdd() }
+                    .buttonStyle(XPrimaryButtonStyle())
+                    .disabled(busy || subUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.bottom, 24)
+        .frame(minWidth: 340)
+        .onExitCommand { showAddSheet = false }
+    }
+
+    private func reload() {
+        engine.queue.async {
+            let r = self.engine.readSubscriptions()
+            DispatchQueue.main.async { self.subs = r.subs; self.loading = false }
+        }
+    }
+
+    private func runFreePool() {
+        guard !freeBusy else { return }
+        freeBusy = true
+        engine.refreshFreePool(maxDelayMs: freeMaxDelay) { ok, msg, count in
+            freeBusy = false
+            toastMsg = ok ? "免费节点池已更新：\(count) 个节点" : "免费节点采集失败：\(msg)"
+            reload()
+        }
+    }
+
+    private func doAdd() {
+        let url = subUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        busy = true
+        engine.addSubscription(url: url, name: subName.trimmingCharacters(in: .whitespacesAndNewlines)) { ok, msg in
+            busy = false
+            toastMsg = ok ? "已导入订阅并完成配置" : "导入失败：\(msg)"
+            if ok {
+                showAddSheet = false
+                subName = ""; subUrl = ""
+            }
+            reload()
+        }
+    }
+
+    private func refreshAll() {
+        busy = true
+        engine.updateAllSubscriptions { ok, msg in
+            busy = false
+            toastMsg = msg
+            reload()
+        }
+    }
+
+    private func doRefresh(_ id: String) {
+        busy = true
+        engine.refreshSubscription(id: id) { ok, msg in
+            busy = false
+            toastMsg = msg
+            reload()
+        }
+    }
+
+    private func doRemove(_ id: String) {
+        busy = true
+        engine.removeSubscription(id: id) { ok, msg in
+            busy = false
+            toastMsg = ok ? "已移除订阅" : msg
+            reload()
+        }
+    }
+}
+
+struct SubCard: View {
+    let item: [String: Any]
+    let onRefresh: () -> Void
+    let onCopy: () -> Void
+    let onRemove: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous).fill(XTheme.blue.opacity(0.13)).frame(width: 32, height: 32)
+                    Image(systemName: "antenna.radiowaves.left.and.right").font(.system(size: 14)).foregroundStyle(XTheme.blue)
+                }
+                Text(item["name"] as? String ?? "订阅").font(.system(size: 14.5, weight: .semibold)).lineLimit(1)
+                Spacer()
+                if let last = item["lastError"] as? String, !last.isEmpty {
+                    Image(systemName: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange).help(last)
+                }
+                Button { onRefresh() } label: { Image(systemName: "arrow.triangle.2.circlepath").font(.system(size: 12)) }
+                    .buttonStyle(.borderless).help("更新此订阅")
+                Menu {
+                    Button("立即更新", action: onRefresh)
+                    Button("复制订阅链接", action: onCopy)
+                    Button("删除订阅", role: .destructive, action: onRemove)
+                } label: {
+                    Image(systemName: "ellipsis").font(.system(size: 13)).foregroundStyle(.secondary)
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+            }
+
+            Text(item["url"] as? String ?? "")
+                .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+
+            let pc = (item["proxyCount"] as? Int) ?? (item["nodeCount"] as? Int) ?? (item["nodeCount"] as? NSNumber)?.intValue ?? 0
+            HStack {
+                Text("节点 \(pc)")
+                    .font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                Spacer()
+                Text(relativeUpdated)
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+
+            if let u = usageInfo, u.total > 0 {
+                VStack(alignment: .leading, spacing: 4) {
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.primary.opacity(0.08))
+                            Capsule().fill(XTheme.blue).frame(width: max(4, geo.size.width * min(1, u.used / max(1, u.total))))
+                        }
+                    }
+                    .frame(height: 5)
+                    HStack {
+                        Text("已用 \(formatBytesCompact(u.used)) / \(formatBytesCompact(u.total))")
+                            .font(.system(size: 10.5)).foregroundStyle(.secondary)
+                        Spacer()
+                        if let exp = u.expire, exp > 0 {
+                            Text(expiryText(exp)).font(.system(size: 10.5)).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .cardSurface()
+        .contextMenu {
+            Button("立即更新", action: onRefresh)
+            Button("复制订阅链接", action: onCopy)
+            Button("删除订阅", role: .destructive, action: onRemove)
+        }
+    }
+
+    private var relativeUpdated: String {
+        if let err = item["lastError"] as? String, !err.isEmpty, item["failCount"] != nil {
+            let ts = parseTimestamp(item["lastCheckedAt"] ?? item["lastAttemptAt"])
+            if ts > 0 { return "上次更新失败" }
+        }
+        let ts: TimeInterval = parseTimestamp(item["updatedAt"])
+        if ts <= 0 {
+            let lts = parseTimestamp(item["lastCheckedAt"])
+            if lts > 0 { return "刚刚检查" }
+            return "尚未更新"
+        }
+        let sec = max(0, Date().timeIntervalSince1970 - (ts > 1_000_000_000_000 ? ts / 1000 : ts))
+        if sec < 60 { return "刚刚更新" }
+        if sec < 3600 { return "\(Int(sec / 60)) 分钟前更新" }
+        if sec < 86400 { return "\(Int(sec / 3600)) 小时前更新" }
+        return "\(Int(sec / 86400)) 天前更新"
+    }
+
+    private func parseTimestamp(_ v: Any?) -> TimeInterval {
+        if let d = v as? Double { return d }
+        if let i = v as? Int { return TimeInterval(i) }
+        if let n = v as? NSNumber { return n.doubleValue }
+        if let str = v as? String, !str.isEmpty {
+            let f1 = ISO8601DateFormatter()
+            f1.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let d = f1.date(from: str) { return d.timeIntervalSince1970 }
+            let f2 = ISO8601DateFormatter()
+            f2.formatOptions = [.withInternetDateTime]
+            if let d = f2.date(from: str) { return d.timeIntervalSince1970 }
+        }
+        return 0
+    }
+
+    private struct Usage { let used: Double; let total: Double; let expire: TimeInterval? }
+
+    private var usageInfo: Usage? {
+        let raw = (item["usage"] as? [String: Any]) ?? [:]
+        let up = toDouble(raw["upload"])
+        let down = toDouble(raw["download"])
+        let total = toDouble(raw["total"])
+        let exp = toDouble(raw["expire"])
+        guard total > 0 else { return nil }
+        return Usage(used: up + down, total: total, expire: exp > 0 ? exp : nil)
+    }
+
+    private func toDouble(_ v: Any?) -> Double {
+        if let d = v as? Double { return d }
+        if let i = v as? Int { return Double(i) }
+        if let n = v as? NSNumber { return n.doubleValue }
+        return 0
+    }
+
+    private func expiryText(_ exp: TimeInterval) -> String {
+        let days = Int((exp - Date().timeIntervalSince1970) / 86400)
+        if days < 0 { return "已到期" }
+        return "\(days) 天后到期"
+    }
+}
+// MARK: - 设置页（X / Instagram 式彩色圆角图标分组列表）
+
+struct SettingsRowIcon: View {
+    let icon: String
+    let color: Color
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 7, style: .continuous).fill(color).frame(width: 26, height: 26)
+            Image(systemName: icon).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
+        }
+    }
+}
+
+struct SettingsTabView: View {
+    @ObservedObject var engine: NativeEngine
+    @Binding var wideMode: Bool
+    @State private var launchAtLogin = false
+    @State private var autoUpdateMin = 0
+    @State private var notice = ""
+    @State private var themeMode = "system"
+
+    private var kernelUpdating: Bool {
+        let ph = String(describing: engine.kernelUpdateStatus["phase"] ?? "idle")
+        return ph == "checking" || ph == "downloading" || ph == "verifying" || ph == "installing" || ph == "restarting"
+    }
+    private var kernelUpdateFailed: Bool { String(describing: engine.kernelUpdateStatus["phase"] ?? "idle") == "error" }
+    private var kernelUpdatePercent: Double {
+        if let n = engine.kernelUpdateStatus["percent"] as? Double { return n }
+        if let n = engine.kernelUpdateStatus["percent"] as? Int { return Double(n) }
+        if let n = engine.kernelUpdateStatus["percent"] as? NSNumber { return n.doubleValue }
+        return 0
+    }
+    private var kernelUpdateText: String {
+        let ph = String(describing: engine.kernelUpdateStatus["phase"] ?? "idle")
+        if ph == "idle" { return "" }
+        if ph == "error" { return (engine.kernelUpdateStatus["reason"] as? String) ?? "内核升级失败" }
+        if ph == "done" { return (engine.kernelUpdateStatus["message"] as? String) ?? "内核已更新" }
+        if ph == "checking" { return "正在检查最新内核版本…" }
+        if ph == "downloading" { return "正在下载内核 \(Int(kernelUpdatePercent))%" }
+        if ph == "verifying" { return "正在校验内核完整性…" }
+        if ph == "installing" { return "正在安装内核…" }
+        if ph == "restarting" { return "正在重启并验证新内核…" }
+        return "正在更新内核…"
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                group("连接与代理") {
+                    row(icon: "network", color: .blue) {
+                        Text("开启系统代理")
+                        Spacer()
+                        Toggle("开启系统代理", isOn: Binding(
+                            get: { engine.uiSysProxyOn },
+                            set: { on in engine.setSystemProxy(on) }
+                        ))
+                        .toggleStyle(.switch).tint(XTheme.blue).labelsHidden()
+                    }
+                    divider
+                    row(icon: "globe.asia.australia.fill", color: .purple) {
+                        Text("TUN 增强模式（全局接管）")
+                        Spacer()
+                        Toggle("TUN 增强模式", isOn: Binding(
+                            get: { engine.uiTunEnabled },
+                            set: { on in engine.setTun(on) }
+                        ))
+                        .toggleStyle(.switch).tint(XTheme.blue).labelsHidden()
+                    }
+                    divider
+                    row(icon: "cpu", color: .indigo) {
+                        Text("内核")
+                        Spacer()
+                        Picker("内核", selection: Binding(
+                            get: { engine.uiKernel },
+                            set: { k in switchKernel(k) }
+                        )) {
+                            Text("mihomo").tag("mihomo")
+                            Text("sing-box").tag("sing-box")
+                        }
+                        .pickerStyle(.segmented).labelsHidden().frame(width: 150)
+                    }
+                }
+
+                group("外观与启动") {
+                    row(icon: "paintbrush.fill", color: .pink) {
+                        Text("外观")
+                        Spacer()
+                        Picker("外观", selection: $themeMode) {
+                            Text("跟随系统").tag("system")
+                            Text("浅色").tag("light")
+                            Text("深色").tag("dark")
+                        }
+                        .pickerStyle(.segmented).labelsHidden().frame(width: 190)
+                        .onChange(of: themeMode) { v in
+                            _ = engine.updateSettings(["theme": v])
+                            applyAppTheme(v)
+                        }
+                    }
+                    divider
+                    row(icon: "sidebar.left", color: .teal) {
+                        Text("宽屏侧边栏布局")
+                        Spacer()
+                        Toggle("宽屏侧边栏布局", isOn: $wideMode)
+                            .toggleStyle(.switch).tint(XTheme.blue).labelsHidden()
+                    }
+                    divider
+                    row(icon: "power", color: .green) {
+                        Text("开机自动启动（后台常驻）")
+                        Spacer()
+                        Toggle("开机自动启动", isOn: Binding(
+                            get: { launchAtLogin },
+                            set: { on in
+                                launchAtLogin = on
+                                engine.setLaunchAtLogin(on)
+                                notice = on ? "已开启开机自动启动" : "已关闭开机自动启动"
+                            }
+                        ))
+                        .toggleStyle(.switch).tint(XTheme.blue).labelsHidden()
+                    }
+                    divider
+                    row(icon: "clock.arrow.circlepath", color: .orange) {
+                        Text("订阅自动更新")
+                        Spacer()
+                        Picker("自动更新间隔", selection: Binding(
+                            get: { autoUpdateMin },
+                            set: { v in autoUpdateMin = v; engine.setAutoUpdateMin(v) }
+                        )) {
+                            Text("关闭").tag(0)
+                            Text("30 分钟").tag(30)
+                            Text("1 小时").tag(60)
+                            Text("6 小时").tag(360)
+                            Text("每天").tag(1440)
+                        }
+                        .frame(width: 110).labelsHidden()
+                    }
+                }
+
+                group("AI 智能体与全局快捷键") {
+                    row(icon: "sparkles", color: XTheme.blue) {
+                        Text("MCP 本地接口")
+                        Spacer()
+                        Text("本地就绪").font(.caption).foregroundStyle(.secondary)
+                        Button("复制配置") { copyMcpConfig() }.buttonStyle(XSecondaryButtonStyle(height: 28))
+                    }
+                    divider
+                    row(icon: "command", color: .gray) {
+                        Text("启用全局快捷键")
+                        Spacer()
+                        Toggle("启用全局快捷键", isOn: Binding(
+                            get: { ((engine.settings()["shortcuts"] as? [String: Any])?["enable"] as? Bool) ?? false },
+                            set: { on in
+                                var sc = (engine.settings()["shortcuts"] as? [String: Any]) ?? [:]
+                                sc["enable"] = on
+                                _ = engine.updateSettings(["shortcuts": sc])
+                                notice = on ? "已启用全局快捷键（⌘⌥R 主窗口 / ⌘⌥C 连接 / ⌘⌥M 模式）" : "已关闭全局快捷键"
+                            }
+                        ))
+                        .toggleStyle(.switch).tint(XTheme.blue).labelsHidden()
+                    }
+                }
+
+                group("内核升级") {
+                    row(icon: "arrow.triangle.2.circlepath", color: .indigo) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("内核版本")
+                            Text("\(engine.uiKernel) \(engine.uiCoreVersion.isEmpty ? "—" : engine.uiCoreVersion)")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button(kernelUpdating ? "更新中…" : "更新内核") { _ = engine.startKernelUpdate() }
+                            .buttonStyle(XSecondaryButtonStyle(height: 28))
+                            .disabled(kernelUpdating)
+                    }
+                    if kernelUpdateText != "" {
+                        divider
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(kernelUpdateText).font(.caption).foregroundStyle(kernelUpdateFailed ? .red : .secondary)
+                            if kernelUpdating {
+                                ProgressView(value: kernelUpdatePercent, total: 100)
+                                    .progressViewStyle(.linear)
+                            }
+                        }
+                        .padding(.horizontal, 12).padding(.vertical, 10)
+                    }
+                }
+
+                group("高级工具与维护") {
+                    Button { engine.presentStudio() } label: {
+                        row(icon: "slider.horizontal.3", color: .indigo) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("高级工具箱").foregroundStyle(.primary)
+                                Text("分流规则 · 脚本 · MITM · DNS · 备份").font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    divider
+                    row(icon: "arrow.down.circle.fill", color: .blue) {
+                        Text("检查应用更新")
+                        Spacer()
+                        Button("检查…") {
+                            notice = "正在检查最新版本…"
+                            engine.checkForAppUpdate { msg in notice = msg }
+                        }
+                        .buttonStyle(XSecondaryButtonStyle(height: 28))
+                    }
+                    divider
+                    row(icon: "info.circle.fill", color: .gray) {
+                        Text("版本")
+                        Spacer()
+                        Text("iMrocket \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.7.0")")
+                            .foregroundStyle(.secondary).font(.callout)
+                    }
+                }
+
+                Text("iMrocket · 隐私优先的原生代理")
+                    .font(.caption2).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .center).padding(.top, 4)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, wideMode ? 28 : 96)
+            .trackScrollOffset()
+        }
+        .coordinateSpace(name: "imrocketScroll")
+        .background(XTheme.pageBg)
+        .xToast($notice)
+        .frame(maxWidth: wideMode ? 860 : .infinity)
+        .frame(maxWidth: .infinity, alignment: .center)
+        .onAppear {
+            launchAtLogin = engine.isLaunchAtLoginEnabled()
+            themeMode = (engine.settings()["theme"] as? String) ?? "system"
+            engine.queue.async {
+                let m = engine.readSubscriptions().autoUpdateMin
+                DispatchQueue.main.async { autoUpdateMin = m }
+            }
+        }
+    }
+
+    private var divider: some View { Divider().overlay(XTheme.hairline).padding(.leading, 48) }
+
+    private func group<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(.secondary).padding(.horizontal, 4)
+            VStack(spacing: 0) { content() }
+                .background(Color(NSColor.controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(XTheme.hairline, lineWidth: 0.5))
+        }
+    }
+
+    private func row<Content: View>(icon: String, color: Color, @ViewBuilder trailing: () -> Content) -> some View {
+        HStack(spacing: 12) {
+            SettingsRowIcon(icon: icon, color: color)
+            HStack(spacing: 8) { trailing() }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .contentShape(Rectangle())
+    }
+
+    private func switchKernel(_ k: String) {
+        notice = "正在切换内核并重载配置…"
+        engine.setKernel(k) { ok, msg in
+            notice = ok ? "已切换到 \(k)" : "内核切换失败：\(msg)"
+        }
+    }
+
+    private func copyMcpConfig() {
+        let launcher = (Bundle.main.resourcePath ?? "") + "/bin/imrocket-mcp"
+        let json: [String: Any] = ["mcpServers": ["imrocket": ["command": launcher]]]
+        if let d = try? JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys]),
+           let s = String(data: d, encoding: .utf8) {
+            copyToPasteboard(s)
+            notice = "已复制 MCP 配置，可直接粘贴到 Claude / Cursor 客户端"
+        }
+    }
+}
+
+// MARK: - 菜单栏 Popover（X 风实时速率 + 快捷切节点）
+
+final class PopoverModel: ObservableObject {
+    @Published var items: [NodeItem] = []
+}
+
+struct MenuBarPopoverView: View {
+    @ObservedObject var engine: NativeEngine
+    @ObservedObject var model: PopoverModel
+    var onShowMainWindow: () -> Void
+    var onOpenStudio: () -> Void
+    var onQuit: () -> Void
+    var onSelectNode: (String) -> Void
+    @State private var healBusy = false
+    @State private var healText = ""
+
+    private func runHealInPopover() {
+        healBusy = true
+        healText = "正在体检…"
+        engine.queue.async {
+            let r = engine.autoHeal()
+            let summary = (r["summary"] as? String) ?? ""
+            let remaining = (r["remaining"] as? [String]) ?? []
+            let text = !remaining.isEmpty ? "仍有问题：" + remaining.joined(separator: "、") : (summary.isEmpty ? "体检完成" : summary)
+            DispatchQueue.main.async {
+                self.healBusy = false
+                self.healText = text
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 9) {
+                Image(systemName: "paperplane.fill")
+                    .font(.system(size: 16))
+                    .foregroundStyle(planeTint(connected: engine.uiConnected))
+                Text("iMrocket").font(.system(size: 15, weight: .bold))
+                Spacer()
+                Toggle("连接", isOn: Binding(
+                    get: { engine.uiConnected },
+                    set: { on in engine.setConnected(on) }
+                ))
+                .toggleStyle(.switch).tint(XTheme.blue).labelsHidden()
+            }
+
+            Picker("模式", selection: Binding(
+                get: { engine.uiMode },
+                set: { engine.switchMode($0) }
+            )) {
+                Text("规则").tag("rule")
+                Text("全局").tag("global")
+                Text("直连").tag("direct")
+            }
+            .pickerStyle(.segmented).labelsHidden()
+
+            // 实时速率条
+            HStack(spacing: 12) {
+                Label(formatSpeed(engine.uiUpRate), systemImage: "arrow.up")
+                    .font(.system(size: 11.5, weight: .medium).monospacedDigit()).foregroundStyle(.orange)
+                Label(formatSpeed(engine.uiDownRate), systemImage: "arrow.down")
+                    .font(.system(size: 11.5, weight: .medium).monospacedDigit()).foregroundStyle(XTheme.blue)
+                Spacer()
+                Button("选最快") { engine.pickFastest() }
+                    .buttonStyle(XPrimaryButtonStyle(height: 26)).controlSize(.small).disabled(!engine.uiCoreRunning)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 8)
+            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text("当前节点").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.secondary)
+                Text(engine.uiCurrentNode.isEmpty ? "—" : engine.uiCurrentNode)
+                    .font(.system(size: 12.5, weight: .medium)).lineLimit(1).truncationMode(.middle)
+            }
+
+            if !model.items.isEmpty {
+                Divider().overlay(XTheme.hairline)
+                ForEach(Array(model.items.prefix(6))) { item in
+                    Button { onSelectNode(item.name) } label: {
+                        HStack(spacing: 8) {
+                            Text(XTheme.flagEmoji(for: item.name) ?? "•").font(.system(size: 13))
+                            Text(item.name).font(.system(size: 12)).lineLimit(1)
+                                .foregroundStyle(item.isCurrent ? XTheme.blue : Color.primary)
+                            Spacer()
+                            if item.isCurrent {
+                                Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundStyle(XTheme.blue)
+                            }
+                        }
+                        .padding(.horizontal, 8).padding(.vertical, 5)
+                        .background(item.isCurrent ? XTheme.blue.opacity(0.09) : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            Divider().overlay(XTheme.hairline)
+            HStack {
+                Button("主窗口") { onShowMainWindow() }
+                    .buttonStyle(.plain).font(.system(size: 12, weight: .medium)).foregroundStyle(XTheme.blue)
+                Spacer()
+                Button("高级工具") { onOpenStudio() }
+                    .buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(.secondary)
+                Spacer()
+                Button(healBusy ? "体检中…" : "体检") { runHealInPopover() }
+                    .buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(.secondary)
+                    .disabled(healBusy)
+                Spacer()
+                Button("退出") { onQuit() }
+                    .buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(.secondary)
+            }
+            if !healText.isEmpty {
+                Text(healText).font(.system(size: 11)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(14)
+        .frame(width: 324)
+    }
+}
+// MARK: - AppKit 生命周期：原生主窗口 + NSStatusItem + NSPopover
+
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopoverDelegate {
+    let engine = NativeEngine()
+    let popoverModel = PopoverModel()
+    var window: NSWindow?
+    var statusItem: NSStatusItem?
+    var popover: NSPopover?
+    var cancellables: Set<AnyCancellable> = []
+    var selectedTab: AppTab = .home
+    var wideMode = false
+    private var isTerminating = false
+    private var restoreMainAfterStudio = false
+    let hotkeyManager = HotkeyManager.shared
+
+    func reloadHotkeys() {
+        let sc = (engine.settings()["shortcuts"] as? [String: Any]) ?? [:]
+        hotkeyManager.reload(settings: ["shortcuts": sc])
+    }
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        NSAppleEventManager.shared().setEventHandler(
+            self,
+            andSelector: #selector(handleGetURL(_:withReplyEvent:)),
+            forEventClass: AEEventClass(kInternetEventClass),
+            andEventID: AEEventID(kAEGetURL)
+        )
+        installMainMenu()
+        engine.acquireInstanceLock()
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let showWindowAtStart = !CommandLine.arguments.contains("--menubar") && !CommandLine.arguments.contains("--hidden")
+        // 内存与冷启动优化：控制通道最先就绪（在任何 UI 构建、热键注册、状态栏 Popover 之前）
+        engine.bootstrap()
+        wideMode = (engine.settings()["wideLayout"] as? Bool) ?? false
+        NSApp.setActivationPolicy(showWindowAtStart ? .regular : .accessory)
+
+        engine.onShowMainWindow = { [weak self] in self?.showMainWindow() }
+        self.hotkeyManager.configure(actions: [
+            1: { [weak self] in self?.showMainWindow() },
+            2: { [weak self] in guard let self = self else { return }; self.engine.setConnected(!self.engine.uiConnected) },
+            3: { [weak self] in guard let self = self else { return }; self.engine.setSystemProxy(!(self.engine.settings()["sysProxyOn"] as? Bool ?? true)) },
+            4: { [weak self] in guard let self = self else { return }; let m = (self.engine.settings()["mode"] as? String) ?? "rule"; self.engine.switchMode(m == "global" ? "rule" : "global") },
+            5: { [weak self] in self?.openStudioFromShell(extraArgs: ["--leak-drill"]) }
+        ])
+        engine.onSettingsChanged = { [weak self] in self?.reloadHotkeys() }
+        engine.openStudioPresenter = { [weak self] args in self?.openStudioFromShell(extraArgs: args) }
+        reloadHotkeys()
+
+        // 菜单栏图标：连接态为红色实心小飞机（有网通=红色小飞机），未连接为单色线性小飞机
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        statusItem = item
+        if let btn = item.button {
+            btn.target = self
+            btn.action = #selector(togglePopover)
+            btn.sendAction(on: [.leftMouseUp])
+        }
+        updateStatusIcon(connected: false)
+        engine.$uiConnected
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] connected in self?.updateStatusIcon(connected: connected) }
+            .store(in: &cancellables)
+
+        let pv = NSPopover()
+        pv.behavior = .transient
+        pv.animates = true
+        pv.delegate = self
+        popover = pv
+
+        // 冷启动优化：常驻主窗口只在需要显示时创建，不再启动即构建一棵完整 SwiftUI 视图树
+        if showWindowAtStart { showMainWindow() }
+
+        // 支持命令行或 Finder 直接带 scheme URL 启动
+        for arg in CommandLine.arguments where arg.contains("://") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { self.engine.handleScheme(arg) }
+        }
+    }
+
+    private func ensurePopoverContent() {
+        guard let pv = popover, pv.contentViewController == nil else { return }
+        pv.contentViewController = NSHostingController(rootView: MenuBarPopoverView(
+            engine: engine,
+            model: popoverModel,
+            onShowMainWindow: { [weak self] in self?.popover?.performClose(nil); self?.showMainWindow() },
+            onOpenStudio: { [weak self] in self?.popover?.performClose(nil); self?.openStudioFromShell() },
+            onQuit: { [weak self] in self?.popover?.performClose(nil); NSApp.terminate(nil) },
+            onSelectNode: { [weak self] name in self?.engine.selectNode(name); self?.popover?.performClose(nil) }
+        ))
+    }
+
+    private func updateStatusIcon(connected: Bool) {
+        guard let btn = statusItem?.button else { return }
+        if connected {
+            // 有网通：红色实心小飞机（非模板图，保留 systemRed 染色；模板图会被系统强制单色）
+            let cfg = NSImage.SymbolConfiguration(pointSize: 16, weight: .semibold)
+                .applying(NSImage.SymbolConfiguration(paletteColors: [.systemRed]))
+            let img = NSImage(systemSymbolName: "paperplane.fill", accessibilityDescription: "iMrocket 已连接")?.withSymbolConfiguration(cfg)
+            img?.isTemplate = false
+            btn.image = img
+        } else {
+            let img = NSImage(systemSymbolName: "paperplane", accessibilityDescription: "iMrocket 未连接")
+            img?.isTemplate = true
+            btn.image = img
+        }
+        btn.image?.size = NSSize(width: 17, height: 17)
+        btn.toolTip = connected ? "iMrocket · 已连接" : "iMrocket · 未连接"
+    }
+
+    private func createMainWindowIfNeeded() {
+        if window != nil { return }
+        let root = MainShellView(
+            engine: engine,
+            selectedTab: Binding(get: { [weak self] in self?.selectedTab ?? .home }, set: { [weak self] in self?.selectedTab = $0 }),
+            wideMode: Binding(get: { [weak self] in self?.wideMode ?? false }, set: { [weak self] newVal in
+                self?.wideMode = newVal
+                self?.applyWindowSize(forWide: newVal)
+            }),
+            onTitleChange: { [weak self] title in self?.window?.title = title }
+        )
+        let rect = NSRect(x: 0, y: 0, width: wideMode ? 980 : 400, height: wideMode ? 680 : 760)
+        let w = NSWindow(contentRect: rect, styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        w.contentViewController = NSHostingController(rootView: root)
+        w.minSize = NSSize(width: wideMode ? 860 : 360, height: wideMode ? 580 : 560)
+        w.isReleasedWhenClosed = false
+        w.delegate = self
+        w.title = "首页"
+        w.setFrameAutosaveName("iMrocketNativeMain")
+        let minW: CGFloat = wideMode ? 860 : 360
+        let minH: CGFloat = wideMode ? 580 : 560
+        if w.frame.width < minW || w.frame.height < minH || w.frame.width > 2200 || w.frame.height > 1600 {
+            w.setContentSize(NSSize(width: wideMode ? 980 : 400, height: wideMode ? 680 : 760))
+            w.center()
+        }
+        // 无侧栏的紧凑窗口保持手机比例：autosave 恢复的过宽尺寸要收回（不让紧凑窗口变成宽屏的宽度）
+        if !wideMode, w.frame.width > 480 {
+            var cf = w.frame
+            cf.size.width = 400
+            w.setFrame(cf, display: false)
+        }
+        window = w
+    }
+
+    private func applyWindowSize(forWide: Bool) {
+        guard let w = window else { return }
+        var f = w.frame
+        if forWide {
+            w.minSize = NSSize(width: 860, height: 580)
+            f.size = NSSize(width: max(f.size.width, 980), height: max(f.size.height, 680))
+        } else {
+            w.minSize = NSSize(width: 360, height: 560)
+            f.size = NSSize(width: min(max(f.size.width, 400), 480), height: max(f.size.height, 760))
+        }
+        w.setFrame(f, display: true, animate: true)
+    }
+
+    func showMainWindow() {
+        DispatchQueue.main.async {
+            let wasVisible = self.window?.isVisible ?? false
+            self.createMainWindowIfNeeded()
+            NSApp.setActivationPolicy(.regular)
+            if let w = self.window {
+                if w.isMiniaturized { w.deminiaturize(nil) }
+                w.makeKeyAndOrderFront(nil)
+                NSApp.activate(ignoringOtherApps: true)
+            }
+            if !wasVisible { self.engine.uiAppear() }
+        }
+    }
+
+    private func releaseMainWindow() {
+        guard let w = window else { return }
+        let wasVisible = w.isVisible
+        window = nil
+        w.delegate = nil
+        w.orderOut(nil)
+        w.contentViewController = nil
+        w.close()
+        if wasVisible { engine.uiDisappear() }
+    }
+
+    func openStudioFromShell(extraArgs: [String] = []) {
+        // 单一控制台：工具箱是同一个应用窗口的高级形态——沿用主窗口位置/尺寸切入，主窗口让位，
+        // 退出工具箱（或点「返回主控制台」）后自动回到原来的主窗口；网络始终由原生壳守护。
+        popover?.performClose(nil)
+        // 工具箱已开着时再次进入（如 URL scheme）不能再把「退出后恢复主窗口」覆盖成 false
+        if window?.isVisible ?? false { restoreMainAfterStudio = true }
+        let shouldRestore = restoreMainAfterStudio
+        let frame = window?.frame
+        releaseMainWindow()
+        if !isTerminating { NSApp.setActivationPolicy(.accessory) }
+        engine.onStudioShown = { [weak self] in
+            guard let self = self, !self.isTerminating else { return }
+            if self.window?.isVisible ?? false { self.restoreMainAfterStudio = true }
+            self.releaseMainWindow()
+            if !self.isTerminating { NSApp.setActivationPolicy(.accessory) }
+        }
+        engine.openStudio(extraArgs: extraArgs, frame: frame) { [weak self] in
+            guard let self = self, !self.isTerminating else { return }
+            guard self.restoreMainAfterStudio || shouldRestore else { return }
+            self.restoreMainAfterStudio = false
+            self.showMainWindow()
+        }
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        if let w = notification.object as? NSWindow, w == window {
+            engine.uiDisappear()
+            // 内存优化：关窗后释放 SwiftUI 视图树与 NSHostingController（引擎状态独立保存在 NativeEngine，重开窗口零状态丢失）
+            window = nil
+            w.delegate = nil
+            w.contentViewController = nil
+            if !isTerminating {
+                NSApp.setActivationPolicy(.accessory)
+            }
+        }
+    }
+
+    @objc private func openCommandPalette(_ sender: Any?) {
+        if window?.isVisible != true { showMainWindow() }
+        NotificationCenter.default.post(name: Notification.Name("imrocket.openPalette"), object: nil)
+    }
+
+    @objc private func togglePopover() {
+        guard let pv = popover, let btn = statusItem?.button else { return }
+        if pv.isShown {
+            pv.performClose(nil)
+        } else {
+            ensurePopoverContent()
+            NSApp.activate(ignoringOtherApps: true)
+            pv.show(relativeTo: btn.bounds, of: btn, preferredEdge: .minY)
+            pv.contentViewController?.view.window?.makeKey()
+            engine.uiAppear()
+            // 仅在 popover 打开时拉一次节点预览，关闭后不轮询（修复旧菜单栏每 5 秒 3 个请求的空耗）
+            engine.fetchNodes { [weak self] items, _, _ in
+                let cur = self?.engine.uiCurrentNode ?? ""
+                self?.popoverModel.items = items.map { it in
+                    var c = it
+                    c.isCurrent = (it.name == cur)
+                    return c
+                }
+            }
+        }
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        engine.uiDisappear()
+        // 菜单栏弹窗关闭后释放其视图树（降低常驻后台内存）
+        popover?.contentViewController = nil
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showMainWindow()
+        return true
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if isTerminating { return .terminateNow }
+        isTerminating = true
+        AppLog.log("applicationShouldTerminate: begin shutdownForQuit")
+        // 同步等清理链完成后直接 terminateNow：.terminateLater 会进入 AppKit 的模态嵌套 runloop，
+        // 该 runloop 不消化 main dispatch queue，若用 DispatchQueue.main.async 回调用 reply 会永久卡死（退出失败、进程不退）。
+        let sem = DispatchSemaphore(value: 0)
+        engine.shutdownForQuit { sem.signal() }
+        let r = sem.wait(timeout: .now() + 12)
+        AppLog.log("applicationShouldTerminate: shutdownForQuit finished timedOut=\(r == .timedOut)")
+        if r == .timedOut {
+            // 队列被长任务占住：主线程直接兜底清理（停内核、还原代理、退出 Studio），绝不留孤儿进程
+            engine.forceQuitCleanup()
+        }
+        return .terminateNow
+    }
+
+    @objc private func handleGetURL(_ event: NSAppleEventDescriptor, withReplyEvent replyEvent: NSAppleEventDescriptor) {
+        guard let url = event.paramDescriptor(forKeyword: AEKeyword(keyDirectObject))?.stringValue else { return }
+        // 高级脚本/模块类链接若带有配置参数则交给 Studio；常见控制链接原生直接处理
+        if url.contains("module") || url.contains("script") || url.contains("rewrite") {
+            openStudioFromShell(extraArgs: [url])
+        } else {
+            engine.handleScheme(url)
+        }
+    }
+
+    private func installMainMenu() {
+        let mainMenu = NSMenu()
+        let appItem = NSMenuItem()
+        mainMenu.addItem(appItem)
+        let appMenu = NSMenu(title: "iMrocket")
+        appMenu.addItem(withTitle: "关于 iMrocket", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "隐藏 iMrocket", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "退出 iMrocket", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = appMenu
+
+        // 视图：⌘K 命令面板（键盘模糊搜索页面 / 节点 / 开关）
+        let viewItem = NSMenuItem()
+        mainMenu.addItem(viewItem)
+        let viewMenu = NSMenu(title: "显示")
+        let paletteItem = viewMenu.addItem(withTitle: "打开命令面板", action: #selector(openCommandPalette(_:)), keyEquivalent: "k")
+        paletteItem.target = self
+        viewItem.submenu = viewMenu
+
+        // 标准「编辑」菜单：没有它，原生 NSTextField 里的 ⌘C/⌘V/⌘A/⌘Z 全部失效（HIG 要求）
+        let editItem = NSMenuItem()
+        mainMenu.addItem(editItem)
+        let editMenu = NSMenu(title: "编辑")
+        editMenu.addItem(withTitle: "撤销", action: NSSelectorFromString("undo:"), keyEquivalent: "z")
+        let redoItem = editMenu.addItem(withTitle: "重做", action: NSSelectorFromString("redo:"), keyEquivalent: "z")
+        redoItem.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "剪切", action: NSSelectorFromString("cut:"), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "拷贝", action: NSSelectorFromString("copy:"), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "粘贴", action: NSSelectorFromString("paste:"), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "删除", action: NSSelectorFromString("delete:"), keyEquivalent: "")
+        editMenu.addItem(withTitle: "全选", action: NSSelectorFromString("selectAll:"), keyEquivalent: "a")
+        editItem.submenu = editMenu
+
+        // 标准「窗口」菜单：最小化 / 缩放 / 关闭（⌘W），保持原生窗口快捷键可用
+        let windowItem = NSMenuItem()
+        mainMenu.addItem(windowItem)
+        let windowMenu = NSMenu(title: "窗口")
+        windowMenu.addItem(withTitle: "最小化", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windowMenu.addItem(withTitle: "缩放", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        windowMenu.addItem(.separator())
+        windowMenu.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        windowItem.submenu = windowMenu
+        NSApp.windowsMenu = windowMenu
+
+        NSApp.mainMenu = mainMenu
+    }
+}

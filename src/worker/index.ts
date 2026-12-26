@@ -1,0 +1,254 @@
+/**
+ * iMrocket 一次性配置/订阅 worker（ELECTRON_RUN_AS_NODE=1 下运行）。
+ * 每次调用跑完即退出，不留下 Node/Electron 常驻进程；最后一行以 __WORKER_JSON__ 前缀输出结构化结果。
+ */
+import fs from 'node:fs'
+import path from 'node:path'
+import { loadSettings } from '../main/store'
+import { loadSubs, saveSubContent } from '../main/subscription'
+import { writeConfigValidated } from '../main/config-build'
+import { addSubscriptionCore, refreshSubscriptionCore, updateSubscriptionsCore, fetchFreeSourceText } from '../main/sub-ops'
+import { ensureGeoData, ensurePersistentHelperForCurrentSettings, apiRequestRaw, configPath, getControllerPort, getControllerSecret, setControllerPort, setKernel, setMixedPort } from '../main/core'
+import { fetchFreePool, buildFreeSubContent, filterByDelay, resolveFreeSources, probeDelaysStrict, FREE_POOL_SUB_ID, FREE_POOL_SUB_NAME } from '../main/free-nodes'
+import { DEFAULT_MIXED_PORT, DEFAULT_DELAY_TEST_URL } from '../main/defaults'
+
+function argVal(args: string[], key: string, def = ''): string {
+  const i = args.indexOf(key)
+  return i >= 0 && i + 1 < args.length ? String(args[i + 1]) : def
+}
+/** 同时支持裸旗标（--core-running）与显式取值（--core-running 0/1），避免 --core-running 0 被误判为 true */
+function boolFlag(args: string[], key: string): boolean {
+  const i = args.indexOf(key)
+  if (i < 0) return false
+  const next = i + 1 < args.length ? String(args[i + 1]).toLowerCase() : ''
+  if (next === '0' || next === 'false') return false
+  return true
+}
+
+function subsFilePath(): string {
+  return path.join(process.env.IMROCKET_USER_DATA || appUserData(), 'subscriptions.json')
+}
+function appUserData(): string {
+  return path.join(require('node:os').homedir(), 'Library', 'Application Support', 'iMrocket')
+}
+
+/** 订阅文件级事务：fn 抛错时把 subscriptions.json 原字节写回，保证半更新状态绝不残留 */
+function withSubsRollback<T>(fn: () => Promise<T>): Promise<T> {
+  const f = subsFilePath()
+  const existed = fs.existsSync(f)
+  const before = existed ? fs.readFileSync(f) : null
+  return fn().catch((err) => {
+    try {
+      if (existed && before) fs.writeFileSync(f, before)
+      else if (fs.existsSync(f)) fs.unlinkSync(f)
+    } catch { /* 尽力回滚 */ }
+    throw err
+  })
+}
+
+async function main(): Promise<any> {
+  const args = process.argv.slice(2)
+  const cmd = args[0] || ''
+  const coreRunning = boolFlag(args, '--core-running')
+  const userData = process.env.IMROCKET_USER_DATA || appUserData()
+  fs.mkdirSync(userData, { recursive: true })
+
+  if (cmd === 'rebuild') {
+    await ensureGeoData()
+    const r = writeConfigValidated(loadSettings())
+    return { ok: true, proxyCount: r.proxyCount, kernel: r.kernel, path: r.path, changed: r.changed }
+  }
+  if (cmd === 'import-sub') {
+    const r = await withSubsRollback(async () => {
+      const res = await addSubscriptionCore(
+        { url: argVal(args, '--url'), name: argVal(args, '--name'), content: argVal(args, '--content') },
+        loadSettings(), { coreRunning }
+      )
+      const built = writeConfigValidated(loadSettings())
+      return { ...res, proxyCount: built.proxyCount, configChanged: built.changed, configPath: built.path }
+    })
+    return { ...r, ok: (r as any).ok !== false }
+  }
+  if (cmd === 'refresh-sub') {
+    const id = argVal(args, '--id')
+    const r = await withSubsRollback(async () => {
+      const one = await refreshSubscriptionCore(id, loadSettings(), { coreRunning })
+      const built = writeConfigValidated(loadSettings())
+      return { ...one, ok: true, proxyCount: built.proxyCount, configChanged: built.changed, configPath: built.path }
+    })
+    return r
+  }
+  if (cmd === 'update-subs') {
+    const idList = argVal(args, '--id').split(',').map((s) => s.trim()).filter(Boolean)
+    const via = (argVal(args, '--via', 'auto') as 'auto' | 'proxy' | 'direct')
+    const onlyDue = boolFlag(args, '--due-only')
+    const r = await withSubsRollback(async () => {
+      const u = await updateSubscriptionsCore(loadSettings(), { ids: idList, via, onlyDue, coreRunning })
+      let configChanged = false
+      let proxyCount = -1
+      // 内容有实际变化才重新生成配置；全都没变时跳过写入减少内核热载抖动
+      if (u.contentChangedCount > 0) {
+        const built = writeConfigValidated(loadSettings())
+        configChanged = built.changed
+        proxyCount = built.proxyCount
+      }
+      const allFailed = u.ok === 0 && u.fail > 0
+      return {
+        ok: !allFailed, okCount: u.ok, failCount: u.fail,
+        updated: u.updated, contentChanged: u.contentChangedCount, unchangedCount: u.unchangedCount,
+        skippedLocalCount: u.skippedLocalCount, totalNodes: u.totalNodes, nodeDeltaTotal: u.nodeDeltaTotal,
+        changed: u.contentChangedCount > 0, configChanged, proxyCount, failures: u.failures
+      }
+    })
+    return r
+  }
+  if (cmd === 'remove-sub') {
+    const id = argVal(args, '--id')
+    const r = await withSubsRollback(async () => {
+      const next = loadSubs().filter((s) => s.id !== id)
+      saveSubContent(next)
+      const built = writeConfigValidated(loadSettings())
+      return { proxyCount: built.proxyCount, configChanged: built.changed, configPath: built.path }
+    })
+    return { ok: true, ...r }
+  }
+
+  if (cmd === 'free-pool') {
+    const maxDelayMs = Number(argVal(args, '--max-delay', '0')) || 0
+    await ensureGeoData()
+    const st = loadSettings()
+    // 先同步控制器端口与内核种类：否则 apiGet/重载默认打 9090（打到别的实例或连接拒绝）
+    setControllerPort(Number(st.controllerPort) || 9090)
+    setMixedPort(Number(st.mixedPort) || DEFAULT_MIXED_PORT)
+    setKernel(st.kernel)
+    const sources = resolveFreeSources(st)
+    const r = await withSubsRollback(async () => {
+      const pool = await fetchFreePool((url, timeoutMs) => fetchFreeSourceText(url, st, coreRunning, timeoutMs), sources, 20000)
+      if (!pool.proxies.length) {
+        return { ok: false, error: sources.length ? '所有免费源都未取到可用节点（可能被墙或源已失效）' : '没有启用的免费源，请先在设置里启用或添加', rawCount: pool.rawCount, duplicateCount: pool.duplicateCount, invalidCount: pool.invalidCount, sources: pool.sources, count: 0, proxyCount: -1 }
+      }
+      const savePool = async (proxies: any[], probed: number): Promise<{ proxyCount: number; configChanged: boolean }> => {
+        const subs = loadSubs()
+        let s: any = subs.find((x) => x.id === FREE_POOL_SUB_ID)
+        const now = new Date().toISOString()
+        if (!s) { s = { id: FREE_POOL_SUB_ID, name: FREE_POOL_SUB_NAME, nodeCount: 0 }; subs.push(s) }
+        s.name = FREE_POOL_SUB_NAME
+        s.content = buildFreeSubContent(proxies)
+        s.nodeCount = proxies.length
+        s.updatedAt = now
+        s.lastError = ''
+        s.pool = { rawCount: pool.rawCount, duplicateCount: pool.duplicateCount, invalidCount: pool.invalidCount, sources: pool.sources, probed, updatedAt: now, maxDelayMs }
+        saveSubContent(subs)
+        const built = writeConfigValidated(loadSettings())
+        return { proxyCount: built.proxyCount, configChanged: built.changed }
+      }
+      let built = await savePool(pool.proxies, 0)
+      let finalProxies = pool.proxies
+      let probed = 0
+      let aliveCount = 0
+      let filteredByDelay = false
+      let reloadNote = ''
+      if (coreRunning && maxDelayMs > 0) {
+        // 根因修复：worker 只写了磁盘配置，必须让运行中的内核重载，否则内核里没有新节点（/delay 全 404）
+        try {
+          await apiRequestRaw('PUT', '/configs?force=true', JSON.stringify({ path: configPath() }), 'application/json')
+        } catch (e: any) {
+          reloadNote = '热重载失败：' + String((e && e.message) || e)
+        }
+        // 等待新节点出现在 /proxies（最多 8s），确认已加载再测活
+        const firstName = String(finalProxies[0].name || '')
+        const deadline = Date.now() + 8000
+        let loaded = false
+        while (Date.now() < deadline) {
+          try {
+            const pr = await apiRequestRaw('GET', '/proxies/' + encodeURIComponent(firstName), '', 'application/json')
+            if (pr && (pr.name || pr.type)) { loaded = true; break }
+          } catch { /* 尚未加载，继续等 */ }
+          await new Promise((r2) => setTimeout(r2, 200))
+        }
+        const pnames = finalProxies.map((p) => String(p.name || ''))
+        const { delays, aliveCount: ac } = await probeDelaysStrict(pnames, {
+          controllerPort: getControllerPort(),
+          secret: getControllerSecret(),
+          testUrl: st.delayTestUrl || DEFAULT_DELAY_TEST_URL,
+          timeoutMs: Math.min(5000, Number(st.delayTestTimeout || 5) * 1000),
+          concurrency: 20
+        })
+        probed = pnames.length
+        aliveCount = ac
+        const alive = filterByDelay(finalProxies, delays, maxDelayMs)
+        if (alive.length > 0) {
+          finalProxies = alive
+          built = await savePool(finalProxies, probed)
+          filteredByDelay = true
+          try { await apiRequestRaw('PUT', '/configs?force=true', JSON.stringify({ path: configPath() }), 'application/json') } catch { /* 尽力热载 */ }
+        } else {
+          // 全灭/未加载：明确返回说明，绝不假装测活通过
+          finalProxies = pool.proxies
+          built = await savePool(finalProxies, probed)
+          filteredByDelay = false
+          reloadNote = !loaded
+            ? '新节点未加载进内核，测活全部失败（已保留全部节点未过滤）'
+            : '测活无节点达到延迟阈值 ' + maxDelayMs + 'ms（全部超时），已保留全部节点未过滤'
+        }
+      }
+      return { ok: true, rawCount: pool.rawCount, duplicateCount: pool.duplicateCount, invalidCount: pool.invalidCount, count: finalProxies.length, probed, aliveCount, filteredByDelay, note: reloadNote, sources: pool.sources, proxyCount: built.proxyCount, configChanged: built.configChanged }
+    })
+    return r
+  }
+
+  if (cmd === 'ensure-geo') {
+    await ensureGeoData()
+    return { ok: true }
+  }
+  if (cmd === 'install-helper') {
+    const installed = await ensurePersistentHelperForCurrentSettings()
+    return { ok: installed, installed }
+  }
+  if (cmd === 'ping') {
+    return { ok: true, pid: process.pid, electron: process.versions.electron || '', node: process.versions.node, userData }
+  }
+  if (cmd === 'core-update-download') {
+    // 原生壳后台内核更新下载器：流式下载并实时输出进度行，下载到用户数据目录（不碰 .app 内签名文件）
+    const { fetchLatestCoreRelease, downloadCoreAsset } = await import('../main/core-updater')
+    const st = loadSettings()
+    const k: 'mihomo' | 'singbox' = st.kernel === 'singbox' ? 'singbox' : 'mihomo'
+    const repo = k === 'singbox' ? 'SagerNet/sing-box' : 'MetaCubeX/mihomo'
+    const mp = Number(st.mixedPort) || DEFAULT_MIXED_PORT
+    // 可选：显式指定下载代理（隔离 E2E / 高级用户自定；默认走当前内核的 mixed 端口）
+    const overrideProxy = String(process.env.IMROCKET_CORE_UPDATE_PROXY || '').trim()
+    const netOpts = (url: string) => {
+      try {
+        const h = new URL(url).hostname.toLowerCase()
+        if (h !== 'localhost' && h !== '127.0.0.1' && h !== '::1') {
+          if (overrideProxy) return { proxyUrl: overrideProxy, directFallback: true }
+          if (coreRunning) return { proxyUrl: 'http://127.0.0.1:' + mp, directFallback: true }
+        }
+      } catch {}
+      return { directFallback: true }
+    }
+    process.stdout.write('__CORE_STAGE__checking\n')
+    const info = await fetchLatestCoreRelease(repo, undefined, 20000, netOpts('https://api.github.com/repos/' + repo + '/releases/latest'), k)
+    const dlDir = path.join(userData, 'kernels', 'downloads')
+    process.stdout.write('__CORE_STAGE__downloading:' + info.version + '\n')
+    let lastPct = -1
+    const dl = await downloadCoreAsset(info, dlDir, 600000, netOpts(info.url), k, (p) => {
+      const pct = p.total > 0 ? Math.floor((p.received / p.total) * 100) : 0
+      if (pct !== lastPct || p.received === p.total) {
+        lastPct = pct
+        process.stdout.write('__CORE_PROGRESS__' + JSON.stringify({ percent: pct, received: p.received, total: p.total }) + '\n')
+      }
+    })
+    if (!dl.ok || !dl.file) return { ok: false, error: dl.reason || '内核下载失败' }
+    process.stdout.write('__CORE_STAGE__verified\n')
+    return { ok: true, version: info.version, file: dl.file, sha256: dl.sha256, kernel: k }
+  }
+  throw new Error('未知 worker 命令：' + cmd + '（支持 rebuild / import-sub / refresh-sub / update-subs / remove-sub / ensure-geo / install-helper / ping）')
+}
+
+main().then((r) => {
+  process.stdout.write('\n__WORKER_JSON__' + JSON.stringify(r) + '\n', () => process.exit(0))
+}).catch((e: any) => {
+  process.exitCode = 1
+  process.stdout.write('\n__WORKER_JSON__' + JSON.stringify({ ok: false, error: String((e && e.message) || e) }) + '\n', () => process.exit(1))
+})

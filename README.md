@@ -1,0 +1,186 @@
+# <img src="docs/images/v2-banner.png" alt="iMrocket" width="100%">
+
+<p>
+  <a href="https://github.com/iMENGiCHAO/imRocket/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/iMENGiCHAO/imRocket/actions/workflows/ci.yml/badge.svg"></a>
+  <img alt="Release" src="https://img.shields.io/badge/release-v2.0.1-1D9BF0">
+  <img alt="macOS 13+" src="https://img.shields.io/badge/macOS-13%2B-111111?logo=apple&logoColor=white">
+  <img alt="Universal" src="https://img.shields.io/badge/universal-x64%20%7C%20arm64-4c8bf5">
+  <img alt="Core" src="https://img.shields.io/badge/core-mihomo%20%2F%20sing--box-7c5cff">
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-2ea44f"></a>
+</p>
+
+> **iMrocket** 是面向 macOS 的原生优先代理客户端：以 Shadowrocket（小火箭）的直觉体验为蓝本，融合 X / Instagram 的现代视觉与交互，内置 **mihomo + sing-box 双内核**、原生 SwiftUI 常驻壳、持久化 TUN 断网保护、免费节点池，以及开放的本地 MCP / AI 智能体控制面。
+
+<p align="center">
+  <a href="https://github.com/iMENGiCHAO/imRocket/releases/latest"><b>⬇ 下载最新版 DMG（Universal · Intel + Apple Silicon）</b></a>
+  &nbsp;·&nbsp;
+  <a href="docs/USER-GUIDE.md">用户指南</a>
+  &nbsp;·&nbsp;
+  <a href="CHANGELOG.md">更新日志</a>
+  &nbsp;·&nbsp;
+  <a href="docs/SHADOWROCKET-MANUAL-GAP-139.md">小火箭手册对照</a>
+</p>
+
+---
+
+## 目录
+
+- [为什么是 iMrocket](#为什么是-imrocket)
+- [界面预览](#界面预览)
+- [核心特性](#核心特性)
+- [与 Shadowrocket 的对照](#与-shadowrocket-的对照)
+- [性能实测](#性能实测)
+- [下载与安装](#下载与安装)
+- [从源码构建](#从源码构建)
+- [架构概览](#架构概览)
+- [安全与隐私](#安全与隐私)
+- [参与贡献](#参与贡献)
+- [作者与许可](#作者与许可)
+
+---
+
+## 为什么是 iMrocket
+
+- **原生优先，不是套壳**：主窗口 / 菜单栏由 SwiftUI + AppKit 常驻壳承担（后台常驻 RSS 约 35MB 级别），高级规则 / 脚本 / MITM 工作台按需以 Electron 工具箱打开，关闭即退、不断网。
+- **双内核可选**：默认 mihomo，一键切 sing-box 全功能第二内核（TUN、fake-ip / DoH、逻辑规则、WireGuard、Hysteria2、TUIC、AnyTLS…）。
+- **桌面级效率**：原生「连接」页（规则命中 / 节点链 / 一键断开 / ＋规则）、⌘K 命令面板、全局快捷键、本地 MCP / CLI / URL Scheme。
+- **不折腾的 TUN**：持久化特权助手（一次授权后免密启停）+ pf 断网保护 + 系统代理漂移自愈，异常退出自动还原网络。
+- **开源、可审计**：全量测试门禁 1800+ 断言、隔离真机 E2E（内核切换 / 内核升级 / 退出清理）、MIT 许可。
+
+## 界面预览
+
+<p align="center">
+  <img src="docs/images/v2-connections-wide.png" width="700" alt="原生连接页：规则命中 / 节点链 / 一键断开 / ＋规则">
+  <br><sub><b>原生「连接」页</b> — 每条连接的命中规则、节点链、进程、流量；支持搜索 / 断开 / 「＋规则」一键加规则并热载</sub>
+</p>
+
+<p align="center">
+  <img src="docs/images/v2-compact-home.png" width="330" alt="紧凑手机比例窗口（400×760）悬浮底栏">
+  <img src="docs/images/v2-connections-compact.png" width="330" alt="紧凑连接页">
+  <br><sub><b>紧凑手机比例窗口</b> — 400×760，悬浮胶囊底栏，上滑收缩为首页胶囊、下滑展开</sub>
+</p>
+
+<p align="center">
+  <img src="docs/images/v2-connections-wide-dark.png" width="660" alt="v2 连接页（深色）">
+  <br><sub><b>深色模式</b> — 连接页（深色）</sub>
+</p>
+
+---
+
+## 核心特性
+
+### 原生主窗口
+- **原生「连接」页**：主窗口直接读内核 `/connections` —— 每条连接的域名/IP、命中规则（rule + payload）、节点链、进程、网络类型、上下行字节；搜索、单条断开、全部断开、**「＋规则」一键把该域名加入自定义规则并立即热载**；2 秒自动刷新。
+- **⌘K 命令面板**（显示 → 打开命令面板）：模糊搜索「页面 / 节点 / 开关 / 模式」并一步执行（切页、切节点、开关连接 / 系统代理 / TUN、切换路由模式）。
+- **首页即服务器列表**：状态主卡内嵌 Canvas 实时速率曲线，下方直达订阅节点列表（国家旗帜头像、彩色延迟胶囊），点一下切换节点、点延迟胶囊单独测速。
+- **X / Instagram 视觉与交互**：`#1D9BF0` 强调色、0.5px 细分隔线、连续圆角分组卡；紧凑悬浮底栏上滑收缩为「主页」胶囊（AppKit `boundsDidChange` 实测驱动）、下拉刷新、节点行左滑「测速 / 链接」、骨架屏微光、弹簧胶囊 Toast，尊重系统「减弱动态效果」。
+- **菜单栏**：连接态红色小飞机；Popover 实时速率、快捷切节点、体检、主窗口 / 高级工具 / 退出。
+
+### 网络与内核
+- **双内核引擎**：mihomo + sing-box 自由切换（标准 `kernel` 枚举 SSOT、flow 白名单规整、事务式切换失败自动回滚、旧内核端口彻底让出）。
+- **TUN 与断网保护（无需 $99 证书）**：持久化特权助手（LaunchDaemon，一次授权免密启停）+ pf 断网保护 + 系统代理防漂移自愈 + 异常退出自动还原网络。
+- **内核在线升级**：原生设置页「内核升级」— 下载进度条、SHA-256 校验、用户目录安装、失败自动回滚。
+- **免费节点池**：公开免费源聚合（去重 → 代理优先抓取 → 真内核测活延迟过滤 → 写入内置订阅），采集源可增删改 / 开关 / 单源测试 / 恢复默认。
+
+### 专业工具（按需工具箱）
+- Surge 风格脚本 / 模块、URL / Header / Body Rewrite、Map Local、MITM Inspector（HAR 导出 / cURL 复制 / 原字节重放）
+- 规则集 ETag / SHA-256 缓存、规则体检、网络时间线、配置快照、6 项泄漏演练、场景（Wi-Fi / 网关指纹自动切换）
+- 策略组、DNS 进阶（fake-ip / DoH / 域名白名单）、全局路由、Hosts、重写、脚本、模块
+
+### 自动化与开放能力
+- 本地 **MCP Server**（12 工具 / 2 资源 / 4 提示词）、`imrocket` CLI、URL Scheme（`shadowrocket://` 与 `imrocket://`）
+- 一键健康自愈（体检 → 修复 → 反馈）、局域网 iPhone 伴侣 **RemoteLink**（HTTPS + 证书指纹固定）
+- 单实例全机锁（同一台 Mac 只有一个 iMrocket 在跑）、退出清理全部关联进程、`/quit` 控制路由
+
+---
+
+## 与 Shadowrocket 的对照
+
+> 逐项对照 [Shadowrocket 使用手册](https://lowertop.github.io/Shadowrocket/) 91 节，完整清单见 [docs/SHADOWROCKET-MANUAL-GAP-139.md](docs/SHADOWROCKET-MANUAL-GAP-139.md)。
+
+| 能力 | iMrocket | 说明 |
+| --- | --- | --- |
+| 全局路由（配置 / 代理 / 直连 / 场景） | ✅ | 含 Wi-Fi / 网关指纹场景 |
+| 订阅更新、节点筛选（正则）、排序、测速 | ✅ | 延迟测试方法、测试地址可改 |
+| 代理链（dialer-proxy）、前置代理、负载均衡 | ✅ | 可批量设置 |
+| 规则测试、规则集、Hosts、DNS 进阶 | ✅ | 含 fake-ip / DoH |
+| URL / 头部 / 正文重写、本地映射、HTTPS 解密 | ✅ | MITM Inspector / HAR 导出 |
+| 脚本、模块、隐藏代理分组 | ✅ | |
+| 原生「连接」页 + 一键加规则 | ✅ | 桌面端额外能力 |
+| ⌘K 命令面板、全局快捷键、MCP / CLI / URL Scheme | ✅ | 桌面端额外能力 |
+| 双内核（mihomo / sing-box） | ✅ | 小火箭为单内核 |
+| 协议广度（Snell / SSH / Juicity / Mieru…） | ⚠️ 部分 | 主流协议已覆盖，长尾待补 |
+| 节点感叹号（TLS 用 IP 无 SNI 安全提示） | ⚠️ 待补 | 计划中 |
+| 流量按连接归档、外观配色方案、iCloud 同步 | ⚠️ 待补 | 计划中 |
+| iOS 专属（小组件、按需连接、VPN 图标） | — | 不学，非 macOS 桌面价值 |
+
+## 性能实测
+
+同机同口径（Intel x86_64 / macOS，隔离环境，3 次取中位数；完整报告见 [docs/benchmarks/EXTREME-REFACTOR-REPORT.md](docs/benchmarks/EXTREME-REFACTOR-REPORT.md)）：
+
+| 指标 | 重构前 | 重构后 | 变化 |
+| --- | --- | --- | --- |
+| 冷启动到控制面 `/ping` 响应 | 2924.2 ms | **171.4 ms** | **-94.1%** |
+| worker 重复配置重建 | 2826.1 ms | **652.7 ms** | **-76.9%** |
+| 纯后台 `--menubar` 原生壳 RSS | 56.5 MB | **35.5 MB** | **-37.2%** |
+| 真实 1465 节点后台常驻总 RSS | 147.3 MB | **118.8 MB** | **-19.3%** |
+
+> 数据诚信：未达标项如实标注（例如「内存 -70%」未达、代理吞吐未提升）；所有数字来自本机实测脚本，可复跑。
+
+## 下载与安装
+
+1. 前往 [Releases](https://github.com/iMENGiCHAO/imRocket/releases/latest) 下载 `iMrocket-2.0.1-universal.dmg`（Intel 与 Apple Silicon 通用）。
+2. 打开 DMG，将 `iMrocket.app` 拖入「应用程序」。
+3. 首次启动若遇到 Gatekeeper 拦截（本包为开源 ad-hoc 签名，未使用付费 Apple Developer 证书公证），请在「系统设置 → 隐私与安全性」点击「仍要打开」。
+4. 开启 TUN 时按系统提示输入一次管理员密码安装特权助手，此后 TUN 启停免密。
+
+## 从源码构建
+
+```bash
+# 环境：macOS 13+、Node.js 20+、Command Line Tools（Swift 编译器）
+git clone https://github.com/iMENGiCHAO/imRocket.git
+cd imRocket
+npm ci
+
+# 日常开发调试
+npm run dev
+
+# 类型检查与全量测试门禁
+npm run typecheck
+npm run lint
+bash tests/run-all.sh
+
+# 打包 Universal DMG（原生 Swift 外壳 + 按需 Studio）
+npm run build:worker
+npx electron-vite build
+npx electron-builder --mac --universal --config electron-builder.yml --dir
+bash scripts/build-native-shell.sh
+node scripts/package-native-app.cjs
+```
+
+## 架构概览
+
+| 层 | 位置 | 职责 |
+|---|---|---|
+| 原生常驻壳 | `native/shell/*.swift` | 主窗口 UI、菜单栏、内核生命周期、TUN/代理守护、RemoteLink 服务 |
+| 一次性 worker | `src/worker/index.ts` | 订阅导入/刷新、免费节点池采集、配置预校验与写盘（跑完即退） |
+| Electron 工具箱 | `src/main/` + `src/renderer/` | 高级分流规则、脚本、模块、MITM 工作台、DNS 进阶 |
+| 特权助手 | `native/helperd.c` + `src/main/persistent-helper.ts` | root 守护 TUN 内核与 pf 断网保护（uid 校验 + 固定命令白名单） |
+| iOS 伴侣 | `ios/iMrocketLink/` | iPhone 局域网控制伴侣（HTTPS + 证书指纹固定） |
+
+## 安全与隐私
+
+- 代理密钥、节点配置与控制器密钥仅存储在本机用户目录（文件权限 0600）。
+- 免费节点池中的节点来自公开互联网共享，稳定性与隐私无法保证，**请勿用于登录账号、支付或处理敏感信息**。
+- 本项目为独立开发的第三方客户端，与 Shadowrocket 官方无任何关联。
+
+## 参与贡献
+
+- 欢迎 Issue / PR：bug、体验建议、协议映射、竞品对照都欢迎。
+- 提交前请跑 `npm run typecheck` 与 `bash tests/run-all.sh`；新增功能请附测试。
+- 感谢所有开源上游：mihomo、sing-box、Electron、Vue、SwiftUI 等（详见 `THIRD-PARTY-NOTICES.md`）。
+
+## 作者与许可
+
+- 作者：**梦哥（iMENGiCHAO）** · [GitHub](https://github.com/iMENGiCHAO) · 邮箱：[zchaom@gmail.com](mailto:zchaom@gmail.com)
+- 许可：[MIT License](LICENSE)

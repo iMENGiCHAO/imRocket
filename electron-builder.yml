@@ -1,0 +1,84 @@
+appId: com.imengichao.imrocket
+productName: iMrocket
+copyright: Copyright © 2026 梦哥 (iMENGiCHAO)
+# 本地缓存双架构 Electron 45.8.2 zip（build/electron-cache，gitignore），避免构建期从 github 慢速下载
+electronDist: build/electron-cache
+directories:
+  output: dist
+  buildResources: build
+electronLanguages:
+  - zh_CN
+  - en
+files:
+  - out/**
+  - package.json
+  - '!node_modules/**/*.map'
+  - '!node_modules/**/*.d.ts'
+  - '!node_modules/@types/**'
+  - '!node_modules/@babel/**'
+  - '!node_modules/@jridgewell/**'
+  - '!node_modules/@vue/**'
+  - '!node_modules/csstype/**'
+  - '!node_modules/entities/**'
+  - '!node_modules/estree-walker/**'
+  - '!node_modules/magic-string/**'
+  - '!node_modules/nanoid/**'
+  - '!node_modules/picocolors/**'
+  - '!node_modules/postcss/**'
+  - '!node_modules/source-map-js/**'
+  - '!node_modules/vue/**'
+  - '!node_modules/jsqr/**'
+  - '!node_modules/qrcode-generator/**'
+extraResources:
+  # 双架构内核：运行时按 process.arch 选择，universal 包两种架构都带
+  - from: resources/bin
+    to: bin
+  - from: resources/geo
+    to: geo
+  - from: build/icon.png
+    to: icon.png
+  - from: build/icon-dock.png
+    to: icon-dock.png
+  # 开源许可与第三方声明必须随包分发
+  - from: resources/licenses
+    to: licenses
+  - from: LICENSE
+    to: licenses/LICENSE
+  - from: THIRD-PARTY-NOTICES.md
+    to: licenses/THIRD-PARTY-NOTICES.md
+asar: true
+# 最大压缩（UDBZ）：内核二进制已占大头，DMG 再压出几 MB；仅增加构建时间
+compression: maximum
+afterPack: scripts/after-pack.cjs
+afterSign: scripts/after-sign.cjs
+mac:
+  category: public.app-category.utilities
+  minimumSystemVersion: '13.0'
+  # 正式分发时 electron-builder 会自动使用钥匙串里的 Developer ID；
+  # 没有证书时由 scripts/after-sign.cjs 做 ad-hoc 签名并在日志里明确提示。
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  # 双架构内核在 x64 / arm64 两次打包里内容完全相同，universal 合并时
+  # 会误判为「同一 Mach-O 出现在两个架构」。指定这两个文件按 x64 侧原样保留，
+  # 运行时仍由 coreBin() 按 process.arch 选择。
+  x64ArchFiles: 'Contents/Resources/bin/*'
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  protocols:
+    - name: iMrocket URL
+      schemes:
+        - shadowrocket
+        - imrocket
+        - sub
+  target:
+    - target: dmg
+  icon: build/icon.icns
+artifactName: ${productName}-${version}-${arch}.${ext}
+dmg:
+  contents:
+    - x: 130
+      y: 220
+    - x: 410
+      y: 220
+      type: link
+      path: /Applications

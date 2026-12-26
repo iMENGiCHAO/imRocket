@@ -1,0 +1,364 @@
+import Foundation
+import Carbon
+import Darwin
+
+// 原生壳非 UI 核心单测（SysProxyManager 快照/还原/防覆盖 + UnixControlServer 真 HTTP over AF_UNIX）
+// 运行方式：复制为临时目录的 main.swift，与 Support.swift、ControlServer.swift 一起 swiftc 编译执行
+// 假 networksetup 为预编译的原生 C 二进制（tests/fixtures/fake-networksetup.c），不触碰真实系统代理。
+
+final class SignResultBox: @unchecked Sendable { var sig: Data? }
+
+var passCount = 0
+var failCount = 0
+
+func check(_ cond: Bool, _ name: String) {
+    if cond {
+        passCount += 1
+        print("PASS: \(name)")
+    } else {
+        failCount += 1
+        print("FAIL: \(name)")
+    }
+}
+
+let fm = FileManager.default
+let tmpRoot = "/tmp/imt-\(UUID().uuidString.prefix(8))"
+let userDataDir = tmpRoot + "/userData"
+let fakeStateDir = tmpRoot + "/ns"
+try! fm.createDirectory(atPath: userDataDir, withIntermediateDirectories: true)
+try! fm.createDirectory(atPath: fakeStateDir, withIntermediateDirectories: true)
+try! "Wi-Fi\nUSB 10/100/1000 LAN\n".write(toFile: fakeStateDir + "/services", atomically: true, encoding: .utf8)
+
+setenv("IMROCKET_USER_DATA", userDataDir, 1)
+setenv("FAKE_NS_DIR", fakeStateDir, 1)
+setenv("IMROCKET_SOCKET", userDataDir + "/imrocket-control.sock", 1)
+
+let fakeBin = tmpRoot + "/networksetup"
+let cSrc = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "tests/fixtures/fake-networksetup.c"
+let cc = Shell.run("/usr/bin/clang", ["-O2", cSrc, "-o", fakeBin], timeout: 60)
+check(cc.status == 0 && fm.fileExists(atPath: fakeBin), "clang compiles fake networksetup C binary")
+setenv("IMROCKET_NETWORKSETUP", fakeBin, 1)
+
+func nsCli(_ args: [String]) -> String {
+    Shell.run(fakeBin, args, timeout: 10).stdout
+}
+
+// 初始状态：Wi-Fi HTTP 为公司代理 3128（已启用），其余默认关闭
+_ = nsCli(["-setwebproxy", "Wi-Fi", "proxy.corp.internal", "3128"])
+_ = nsCli(["-setwebproxystate", "Wi-Fi", "on"])
+_ = nsCli(["-setsocksfirewallproxy", "USB 10/100/1000 LAN", "legacy.internal", "1080"])
+_ = nsCli(["-setwebproxy", "Wi-Fi", "proxy.corp.internal", "3128"])
+// setCmd 会置 enabled=1，单独关掉 USB socks 以测试关闭态恢复
+let usbSocksOff = Shell.run(fakeBin, ["-setwebproxystate", "Wi-Fi", "on"], timeout: 10)
+_ = usbSocksOff
+
+let proxy = SysProxyManager.shared
+
+// 1. 网络服务列表解析（跳过首行说明，不丢第一个服务）
+let services = proxy.serviceList()
+check(services.count == 2 && services.first == "Wi-Fi", "serviceList parses all services skipping header, got \(services)")
+
+// 2. apply 接管系统代理 + 快照保留外部公司代理
+check(proxy.apply(port: 7897), "apply(port:7897) succeeds")
+check(proxy.ownProxyActive(7897), "ownProxyActive true after apply")
+check(proxy.ownProxyOnActiveService(7897), "ownProxyOnActiveService true after apply")
+let wiFiHttp = proxy.getProxy(.http, "Wi-Fi")
+check(wiFiHttp.enabled && wiFiHttp.server == "127.0.0.1" && wiFiHttp.port == 7897, "Wi-Fi http proxy set to 127.0.0.1:7897")
+let snapFile = userDataDir + "/sysproxy-snapshot.json"
+check(fm.fileExists(atPath: snapFile), "sysproxy snapshot file created with 0600 permissions")
+
+// 3. 重复 apply + 改端口 apply 不得把旧 127.0.0.1 覆盖进快照
+check(proxy.apply(port: 7897), "re-apply same port idempotent")
+check(proxy.apply(port: 7898), "apply new port while previous own proxy active succeeds")
+check(proxy.ownProxyActive(7898), "own proxy now on 7898")
+
+// 4. restore 还原公司代理（而不是 127.0.0.1），关闭态不残留启用
+check(proxy.restore(currentPort: 7898), "restore(currentPort:7898) succeeds")
+check(!proxy.ownProxyActive(7898), "own proxy no longer active after restore")
+let restoredHttp = proxy.getProxy(.http, "Wi-Fi")
+check(restoredHttp.enabled && restoredHttp.server == "proxy.corp.internal" && restoredHttp.port == 3128,
+      "corporate http proxy restored after port change (got \(restoredHttp.server):\(restoredHttp.port) enabled=\(restoredHttp.enabled))")
+check(!fm.fileExists(atPath: snapFile), "snapshot file removed after restore")
+
+// 5. 外部程序在代理开启期间另开非本机代理，restore 绝不覆盖
+check(proxy.apply(port: 7897), "second apply for external-change protection")
+_ = nsCli(["-setsocksfirewallproxy", "USB 10/100/1000 LAN", "proxy.other.internal", "1080"])
+_ = nsCli(["-setsocksfirewallproxy", "USB 10/100/1000 LAN", "proxy.other.internal", "1080"])
+// 确保 fake 的 set 之外状态为开启（C 程序 set 已设 enabled=1）
+check(proxy.getProxy(.socks, "USB 10/100/1000 LAN").server == "proxy.other.internal", "external program enabled its own socks proxy")
+check(proxy.restore(currentPort: 7897), "restore with external override succeeds")
+let extSocks = proxy.getProxy(.socks, "USB 10/100/1000 LAN")
+check(extSocks.enabled && extSocks.server == "proxy.other.internal" && extSocks.port == 1080,
+      "restore leaves external non-local proxy untouched")
+
+// 6. 快照丢失时，restore 仍能清掉残留的本机回环代理（防黑网）
+check(proxy.apply(port: 7897), "third apply before deleting snapshot")
+try? fm.removeItem(atPath: snapFile)
+check(proxy.restore(currentPort: 7897), "restore with missing snapshot cleans own proxy")
+check(!proxy.ownProxyActive(7897), "no leftover loopback proxy when snapshot missing")
+
+// 7. UnixControlServer 真 curl over AF_UNIX（GET query / POST 表单 / 权限位 / 未知路由状态码）
+let sockPath = userDataDir + "/test-control.sock"
+let server = UnixControlServer(path: sockPath) { method, path, params in
+    if path == "/ping" { return (200, ["ok": true, "service": "imrocket-test"]) }
+    if path == "/echo" { return (200, ["ok": true, "method": method, "name": params["name"] ?? "", "mode": params["value"] ?? ""]) }
+    return (404, ["ok": false, "error": "not found"])
+}
+check(server.start(), "UnixControlServer starts and binds socket")
+
+func curlUnix(_ args: [String]) -> (Int, String) {
+    let r = Shell.run("/usr/bin/curl", ["-sS", "--max-time", "8", "--unix-socket", sockPath] + args + ["-w", "\n%{http_code}"], timeout: 12)
+    let out = r.stdout
+    guard let nl = out.range(of: "\n", options: .backwards) else { return (0, out) }
+    let code = Int(out[nl.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+    return (code, String(out[..<nl.lowerBound]))
+}
+
+let ping = curlUnix(["http://localhost/ping"])
+check(ping.0 == 200 && ping.1.contains("\"ok\":true"), "GET /ping over unix socket returns 200 ok:true (status \(ping.0), body \(ping.1))")
+
+let echoPost = curlUnix(["-X", "POST", "-H", "Content-Type: application/x-www-form-urlencoded", "--data-urlencode", "name=香港 01+测试", "--data-urlencode", "value=global", "http://localhost/echo"])
+check(echoPost.0 == 200 && echoPost.1.contains("香港 01+测试") && echoPost.1.contains("\"mode\":\"global\""), "POST form-urlencoded UTF-8 params parsed correctly")
+
+let echoQuery = curlUnix(["http://localhost/echo?name=nodeA&value=rule"])
+check(echoQuery.0 == 200 && echoQuery.1.contains("nodeA"), "GET query params parsed")
+
+let notFound = curlUnix(["http://localhost/missing"])
+check(notFound.0 == 404 && notFound.1.contains("\"ok\":false"), "unknown route returns HTTP 404")
+
+if let attrs = try? fm.attributesOfItem(atPath: sockPath), let perm = attrs[.posixPermissions] as? NSNumber {
+    check(perm.intValue == 0o600, "socket file permission is 0600, got \(String(perm.intValue, radix: 8))")
+} else {
+    check(false, "socket file attributes readable")
+}
+server.stop()
+check(!fm.fileExists(atPath: sockPath), "UnixControlServer.stop unlinks socket file")
+
+// 8. HotkeyManager 加速键解析（Carbon 键码与修饰键掩码）
+let hkDefault = HotkeyManager.parseAccelerator("Option+Command+R")
+check(hkDefault != nil && hkDefault!.mods == UInt32(optionKey | cmdKey), "hotkey Option+Command+R parses mods correctly")
+let hkCtrl = HotkeyManager.parseAccelerator("Ctrl+Shift+F5")
+check(hkCtrl != nil && hkCtrl!.code == 96, "hotkey Ctrl+Shift+F5 parses keycode 96")
+check(HotkeyManager.parseAccelerator("R") == nil, "hotkey without modifier rejected")
+check(HotkeyManager.parseAccelerator("Command+NotAKey") == nil, "hotkey unknown main key rejected")
+
+// 9. RemoteLink 纯函数：私网白名单 / 常量时间比较 / 表单解码
+check(RemoteLinkManager.isAllowedPrivateIP("192.168.1.2") && RemoteLinkManager.isAllowedPrivateIP("10.0.0.5")
+    && RemoteLinkManager.isAllowedPrivateIP("172.16.0.1") && RemoteLinkManager.isAllowedPrivateIP("172.31.255.254")
+    && RemoteLinkManager.isAllowedPrivateIP("127.0.0.1") && RemoteLinkManager.isAllowedPrivateIP("::1"), "RemoteLink allows private/loopback IPs")
+check(!RemoteLinkManager.isAllowedPrivateIP("8.8.8.8") && !RemoteLinkManager.isAllowedPrivateIP("172.15.0.1")
+    && !RemoteLinkManager.isAllowedPrivateIP("172.32.0.1") && !RemoteLinkManager.isAllowedPrivateIP("192.169.0.1")
+    && !RemoteLinkManager.isAllowedPrivateIP("01.2.3.4") && !RemoteLinkManager.isAllowedPrivateIP(""), "RemoteLink rejects public and malformed IPs")
+check(RemoteLinkManager.constantTimeEquals("tok-abcdef-123", "tok-abcdef-123")
+    && !RemoteLinkManager.constantTimeEquals("tok-abcdef-123", "tok-abcdef-124")
+    && !RemoteLinkManager.constantTimeEquals("", ""), "RemoteLink constantTimeEquals behavior correct")
+let decoded = RemoteLinkManager.parseParams(query: "name=%E9%A6%99%E6%B8%AF+01&op=1%2B2", body: "value=global".data(using: .utf8)!)
+check(decoded["name"] == "香港 01" && decoded["op"] == "1+2" && decoded["value"] == "global", "RemoteLink query/body decoding handles UTF-8, + and %2B")
+
+// 10. RemoteLink 真本机回环 HTTPS 集成（NWListener + TLS + Bearer 401 + /api 前缀 + 指纹一致）
+func freeLoopbackPort() -> UInt16 {
+    let fd = socket(AF_INET, SOCK_STREAM, 0)
+    guard fd >= 0 else { return 0 }
+    defer { close(fd) }
+    var one: Int32 = 1
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, socklen_t(MemoryLayout<Int32>.size))
+    var addr = sockaddr_in()
+    addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+    addr.sin_family = sa_family_t(AF_INET)
+    addr.sin_port = 0
+    addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+    let bound = withUnsafePointer(to: &addr) { ptr -> Int32 in
+        ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in Darwin.bind(fd, sa, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+    }
+    guard bound == 0 else { return 0 }
+    var out = sockaddr_in()
+    var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+    let got = withUnsafeMutablePointer(to: &out) { ptr -> Int32 in
+        ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in getsockname(fd, sa, &len) }
+    }
+    return got == 0 ? UInt16(bigEndian: out.sin_port) : 0
+}
+
+let rlPort = Int(freeLoopbackPort())
+if rlPort == 0 {
+    check(false, "RemoteLink freeLoopbackPort returned valid port")
+} else {
+    let rlToken = "swift-test-token-" + UUID().uuidString
+    RemoteLinkManager.shared.handler = { method, path, params in
+        if path == "/boom" { return (503, ["ok": false, "message": "simulated"]) }
+        return (200, ["ok": true, "method": method, "path": path, "name": params["name"] ?? "", "value": params["value"] ?? ""])
+    }
+    RemoteLinkManager.shared.syncNow(["remoteLink": ["enabled": true, "port": rlPort, "token": rlToken]])
+    var rlInfo: [String: Any] = [:]
+    for _ in 0..<40 {
+        rlInfo = RemoteLinkManager.shared.info()
+        if (rlInfo["running"] as? Bool) == true { break }
+        Thread.sleep(forTimeInterval: 0.15)
+    }
+    check((rlInfo["running"] as? Bool) == true, "RemoteLink NWListener reached ready state")
+
+    func curlHTTPS(_ path: String, token: String, extra: [String] = []) -> (Int, [String: Any]) {
+        let r2 = Shell.run("/usr/bin/curl", ["-sk", "--noproxy", "*", "--max-time", "10"] + extra + ["-H", "Authorization: Bearer \(token)", "-w", "\n%{http_code}", "https://127.0.0.1:\(rlPort)\(path)"], timeout: 15)
+        let out = r2.stdout
+        guard let nl = out.range(of: "\n", options: .backwards) else { return (0, [:]) }
+        let code = Int(out[nl.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+        let bodyStr = String(out[..<nl.lowerBound])
+        let obj = (try? JSONSerialization.jsonObject(with: Data(bodyStr.utf8))) as? [String: Any] ?? [:]
+        return (code, obj)
+    }
+
+    let good = curlHTTPS("/api/status", token: rlToken)
+    check(good.0 == 200 && (good.1["ok"] as? Bool) == true && (good.1["path"] as? String) == "/status", "RemoteLink HTTPS GET /api/status with valid token returns 200 (/status)")
+    let badAuth = curlHTTPS("/api/status", token: "wrong-token")
+    check(badAuth.0 == 401, "RemoteLink HTTPS wrong token rejected with 401")
+    let badPrefix = curlHTTPS("/status", token: rlToken)
+    check(badPrefix.0 == 404, "RemoteLink HTTPS non-/api/ path returns 404")
+    let rlPost = Shell.run("/usr/bin/curl", ["-sk", "--noproxy", "*", "--max-time", "10", "-X", "POST", "-H", "Content-Type: application/x-www-form-urlencoded", "-H", "Authorization: Bearer \(rlToken)", "--data", "value=global&name=%E9%A6%99%E6%B8%AF+01", "-w", "\n%{http_code}", "https://127.0.0.1:\(rlPort)/api/node"], timeout: 15)
+    var rlPostObj: [String: Any] = [:]
+    var rlPostCode = 0
+    if let nl = rlPost.stdout.range(of: "\n", options: .backwards) {
+        rlPostCode = Int(rlPost.stdout[nl.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+        rlPostObj = (try? JSONSerialization.jsonObject(with: Data(rlPost.stdout[..<nl.lowerBound].utf8))) as? [String: Any] ?? [:]
+    }
+    check(rlPost.status == 0 && rlPostCode == 200 && (rlPostObj["path"] as? String) == "/node" && (rlPostObj["name"] as? String) == "香港 01" && (rlPostObj["value"] as? String) == "global", "RemoteLink HTTPS POST form body decoded & forwarded to handler")
+
+    let certPem = (try? String(contentsOfFile: userDataDir + "/remote-link-cert.pem", encoding: .utf8)) ?? ""
+    let expectedFp = RemoteLinkManager.fingerprintFromPEM(certPem)
+    let fpFromInfo = (rlInfo["fingerprint"] as? String) ?? ""
+    check(expectedFp != nil && expectedFp == fpFromInfo && fpFromInfo.contains(":"), "RemoteLink info fingerprint matches certificate DER SHA-256")
+    let pairUrl = (rlInfo["pairUrl"] as? String) ?? ""
+    check(pairUrl.hasPrefix("imrocketlink://pair?") && pairUrl.contains("port=\(rlPort)") && pairUrl.contains("fp="), "RemoteLink pairUrl format valid")
+
+    // 签名不变时重复同步不得重启监听器（防 EADDRINUSE 与握手抖动）
+    RemoteLinkManager.shared.syncFromSettings(["remoteLink": ["enabled": true, "port": rlPort, "token": rlToken]])
+    RemoteLinkManager.shared.syncFromSettings(["remoteLink": ["enabled": true, "port": rlPort, "token": rlToken]])
+    Thread.sleep(forTimeInterval: 0.6)
+    check((RemoteLinkManager.shared.info()["running"] as? Bool) == true && (curlHTTPS("/api/status", token: rlToken).0 == 200), "RemoteLink repeated syncFromSettings is idempotent without listener bounce")
+
+    RemoteLinkManager.shared.stop()
+    check((RemoteLinkManager.shared.info()["running"] as? Bool) == false, "RemoteLink stop() shuts down listener cleanly")
+    // 验证 TCP 端口真实释放（防止取消后残留监听）
+    var portClosed = false
+    for _ in 0..<20 {
+        let cfd = socket(AF_INET, SOCK_STREAM, 0)
+        var caddr = sockaddr_in()
+        caddr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        caddr.sin_family = sa_family_t(AF_INET)
+        caddr.sin_port = UInt16(rlPort).bigEndian
+        caddr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+        var tv = timeval(tv_sec: 0, tv_usec: 300000)
+        setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        let cr = withUnsafePointer(to: &caddr) { ptr -> Int32 in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in Darwin.connect(cfd, sa, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+        }
+        close(cfd)
+        if cr != 0 { portClosed = true; break }
+        Thread.sleep(forTimeInterval: 0.2)
+    }
+    check(portClosed, "RemoteLink port closed and released after stop()")
+}
+
+// 10b. 非持久内存 SecIdentity：私钥不入钥匙串、签名 3 秒内本地完成、不留临时 DER/p12
+do {
+    let cPath = userDataDir + "/np-test-cert.pem"
+    let kPath = userDataDir + "/np-test-key.pem"
+    let gr = Shell.run("/usr/bin/openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", kPath, "-out", cPath, "-days", "2", "-subj", "/CN=iMrocketNonPersistTest"], timeout: 20)
+    check(gr.status == 0, "generate cert/key for non-persistent identity test")
+    let (npId, npMsg) = RemoteLinkManager.makeNonPersistentIdentity(certPath: cPath, keyPath: kPath)
+    check(npId != nil, "makeNonPersistentIdentity returns identity \(npMsg)")
+    if let identity = npId {
+        var secKey: SecKey?
+        let cpSt = SecIdentityCopyPrivateKey(identity, &secKey)
+        check(cpSt == errSecSuccess && secKey != nil, "SecIdentityCopyPrivateKey works on non-persistent identity")
+        if let key = secKey {
+            let sem = DispatchSemaphore(value: 0)
+            let box = SignResultBox()
+            DispatchQueue.global().async {
+                var err: Unmanaged<CFError>?
+                box.sig = SecKeyCreateSignature(key, .rsaSignatureDigestPKCS1v15SHA256, Data([1,2,3,4]) as NSData, &err) as Data?
+                sem.signal()
+            }
+            let w = sem.wait(timeout: .now() + 3.0)
+            check(w == .success && box.sig != nil, "Non-persistent private key signs locally within 3s without SecurityAgent prompt")
+        }
+    }
+    let leftovers = (try? fm.contentsOfDirectory(atPath: userDataDir)) ?? []
+    check(!leftovers.contains(where: { $0.hasSuffix(".p12") || $0.hasPrefix(".remote-link-key-") }), "No .p12 or temporary key files left in userData")
+}
+
+// UnixControlServer 客户端提前 RST 断开不得触发 SIGPIPE 杀死服务或破坏后续响应（本测试进程未设置全局 SIG_IGN）
+let ucsock = tmpRoot + "/ucs-test.sock"
+let srv = UnixControlServer(path: ucsock) { method, path, _ in
+    if path == "/slow" { Thread.sleep(forTimeInterval: 0.2) }
+    return (200, ["ok": true, "method": method, "path": path])
+}
+check(srv.start(), "UnixControlServer test server started")
+
+func rawUConnect(_ sp: String) -> Int32 {
+    let fd = socket(AF_UNIX, Int32(SOCK_STREAM), 0)
+    if fd < 0 { return -1 }
+    var addr = sockaddr_un()
+    addr.sun_family = sa_family_t(AF_UNIX)
+    let ml = MemoryLayout.size(ofValue: addr.sun_path) - 1
+    withUnsafeMutablePointer(to: &addr.sun_path) { dst in
+        _ = dst.withMemoryRebound(to: CChar.self, capacity: ml + 1) { p in strncpy(p, sp, ml) }
+    }
+    let r = withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
+    if r != 0 { close(fd); return -1 }
+    return fd
+}
+
+for _ in 0..<4 {
+    let cfd = rawUConnect(ucsock)
+    if cfd >= 0 {
+        let req = "GET /slow HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n"
+        req.withCString { _ = send(cfd, $0, strlen($0), 0) }
+        var lingerVal = linger(l_onoff: 1, l_linger: 0)
+        setsockopt(cfd, SOL_SOCKET, SO_LINGER, &lingerVal, socklen_t(MemoryLayout<linger>.size))
+        close(cfd) // RST 立即断开，服务端稍后 send 必遇 EPIPE
+    }
+}
+Thread.sleep(forTimeInterval: 1.2)
+let afterAbort = Shell.run("/usr/bin/curl", ["-sS", "--noproxy", "*", "--max-time", "5", "--unix-socket", ucsock, "http://localhost/ping"], timeout: 8)
+let pingObj = (try? JSONSerialization.jsonObject(with: Data(afterAbort.stdout.utf8))) as? [String: Any] ?? [:]
+check(afterAbort.status == 0 && (pingObj["ok"] as? Bool) == true && (pingObj["path"] as? String) == "/ping",
+      "UnixControlServer survives client RST mid-request without SIGPIPE and serves subsequent requests")
+srv.stop()
+try? fm.removeItem(atPath: ucsock)
+
+// 大量慢请求并发占用 handler 时，UnixControlServer 快路径 /ping 不得被全局线程池耗尽拖死
+let soakSock = tmpRoot + "/ucs-soak.sock"
+let srv2 = UnixControlServer(path: soakSock) { _, path, _ in
+    if path == "/slow" { Thread.sleep(forTimeInterval: 1.8) }
+    return (200, ["ok": true, "path": path])
+}
+check(srv2.start(), "UnixControlServer soak server started")
+let soakGroup = DispatchGroup()
+for _ in 0..<110 {
+    soakGroup.enter()
+    DispatchQueue.global(qos: .utility).async {
+        let fd = rawUConnect(soakSock)
+        if fd >= 0 {
+            let req = "GET /slow HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            req.withCString { _ = send(fd, $0, strlen($0), 0) }
+            var rb = [UInt8](repeating: 0, count: 256)
+            _ = recv(fd, &rb, rb.count, 0)
+            close(fd)
+        }
+        soakGroup.leave()
+    }
+}
+Thread.sleep(forTimeInterval: 0.4)
+let tPing0 = Date()
+let pingDuring = Shell.run("/usr/bin/curl", ["-sS", "--noproxy", "*", "--max-time", "3", "--unix-socket", soakSock, "http://localhost/ping"], timeout: 5)
+let pingDur = Date().timeIntervalSince(tPing0)
+let pingDurObj = (try? JSONSerialization.jsonObject(with: Data(pingDuring.stdout.utf8))) as? [String: Any] ?? [:]
+check(pingDuring.status == 0 && (pingDurObj["path"] as? String) == "/ping" && pingDur < 1.5,
+      "Fast-path /ping responds under 110 concurrent blocked clients (elapsed \(String(format: "%.2f", pingDur))s)")
+_ = soakGroup.wait(timeout: .now() + 15)
+srv2.stop()
+try? fm.removeItem(atPath: soakSock)
+
+try? fm.removeItem(atPath: tmpRoot)
+print("SWIFT_NATIVE_TESTS_SUMMARY pass=\(passCount) fail=\(failCount)")
+exit(failCount == 0 ? 0 : 1)

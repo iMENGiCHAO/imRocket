@@ -1,0 +1,2847 @@
+import Foundation
+import Darwin
+import Combine
+import AppKit
+
+struct NodeItem: Identifiable {
+    let id: String
+    let name: String
+    let type: String
+    var delay: Int?
+    var isCurrent: Bool
+}
+
+/// 一条实时连接（来自 mihomo / sing-box 控制器的 /connections）
+struct ConnectionRow: Identifiable {
+    let id: String
+    let host: String
+    let port: String
+    let rule: String
+    let chain: String
+    let network: String
+    let process: String
+    let upload: Int
+    let download: Int
+}
+
+/// 原生常驻引擎：所有网络与内核操作都在单一串行队列执行，杜绝并发竞态；UI 通过 @Published 在主线程刷新
+final class NativeEngine: NSObject, ObservableObject {
+    let queue = DispatchQueue(label: "imrocket.engine", qos: .userInitiated)
+    private let healthQueue = DispatchQueue(label: "imrocket.probe.health", qos: .utility)
+    private let probeQueue = DispatchQueue(label: "imrocket.probe", qos: .utility)
+    private let rlControlQueue = DispatchQueue(label: "imrocket.rl.control", qos: .userInitiated)
+    private let healthCacheLock = NSLock()
+    private var healthCache: (limit: Int, at: Date, result: [String: Any])?
+    private let lock = NSLock()
+    private var lockFD: Int32 = -1
+    private var controlServer: UnixControlServer?
+    private var guardTimer: DispatchSourceTimer?
+    private var autoUpdateTimer: DispatchSourceTimer?
+    private var ratesTimer: DispatchSourceTimer?
+    private var childProc: Process?
+    private var lastProbeFailed = false
+    private var lastCoreRestartAt: TimeInterval = 0
+    private var lastSwitchAt: TimeInterval = 0
+    private var lastExitProbeAt: TimeInterval = 0
+    private var prevUpload: Int = 0
+    private var prevDownload: Int = 0
+    private var prevRateAt: TimeInterval = 0
+    private var visibleCount = 0
+    private var autoUpdateBusy = false
+
+    // UI 状态（仅主线程修改）
+    @Published var uiConnected = false
+    @Published var uiCoreRunning = false
+    @Published var uiCorePid = 0
+    @Published var uiCoreVersion = ""
+    @Published var uiMode = "rule"
+    @Published var uiCurrentNode = ""
+    @Published var uiGroupNow = "PROXY"
+    @Published var uiKernel = "mihomo"
+    @Published var uiSysProxyOn = true
+    @Published var uiSysProxyActive = false
+    @Published var uiTunEnabled = false
+    @Published var uiTunActive = false
+    @Published var uiExitIp = ""
+    @Published var uiUpRate = 0
+    @Published var uiDownRate = 0
+    @Published var uiConnections = 0
+    /// 连接页的实时连接明细（只在连接页可见时刷新）
+    @Published var uiConnectionRows: [ConnectionRow] = []
+    @Published var uiBusy = ""
+    @Published var uiLastError = ""
+    @Published var uiLastAction = "idle"
+    @Published var uiKillswitchActive = false
+    /// 实时下行速率采样历史（最多保留 40 个点，UI 可见且内核运行时更新）
+    @Published var uiRateHistory: [Int] = []
+    /// 数据修订号：订阅/配置变更并同步内核后自增，驱动首页/节点页/订阅页统一刷新，杜绝各视图缓存孤岛
+    @Published var dataRevision = 0
+    /// 内核更新状态机（常驻原生壳内维护，切窗口/关 Studio 均不中断）：phase=idle/checking/downloading/verifying/installing/restarting/done/error
+    @Published var kernelUpdateStatus: [String: Any] = ["phase": "idle", "percent": 0]
+    private var kernelUpdateBusy = false
+    private var kernelUpdateTask: Process?
+    var onShowMainWindow: (() -> Void)?
+
+    // 快照字段（lock 保护，供 /status 即时读取，绝不阻塞在慢操作后面）
+    private var coreRunning = false
+    private var corePid: Int32 = 0
+    private var coreVersion = ""
+    private var wantConnected = false
+    private var mode = "rule"
+    private var currentNode = ""
+    private var groupNow = "PROXY"
+    private var sysProxyOn = true
+    private var sysProxyActive = false
+    private var tunEnabled = false
+    private var tunActive = false
+    private var exitIp = ""
+    private var exitProbing = false
+    private var guardRunning = false
+    private var ticks = 0
+    private var coreRestarts = 0
+    private var nodeSwitches = 0
+    private var proxyRestores = 0
+    private var proxyReapplies = 0
+    private var lastCheckAt: Int64 = 0
+    private var lastAction = "idle"
+    private var lastError = ""
+    private var busyLabel = ""
+
+    override init() {
+        super.init()
+    }
+
+    deinit {
+        guardTimer?.cancel()
+        autoUpdateTimer?.cancel()
+        ratesTimer?.cancel()
+        controlServer?.stop()
+        if lockFD >= 0 { close(lockFD) }
+    }
+
+    // MARK: - 基础工具
+
+    private var userData: String { EnvPaths.userData }
+    private var settingsPath: String { userData + "/settings.json" }
+    private var pidFilePath: String { userData + "/native-core.pid" }
+
+    func settings() -> [String: Any] { JSONFile.readDict(settingsPath) }
+
+    func updateSettings(_ patch: [String: Any]) -> [String: Any] {
+        var s = JSONFile.readDict(settingsPath)
+        for (k, v) in patch { s[k] = v }
+        _ = JSONFile.write(settingsPath, s, permissions: 0o600)
+        DispatchQueue.main.async { [weak self] in self?.onSettingsChanged?() }
+        return s
+    }
+
+    private func mixedPort() -> Int { ControllerHTTP.mixedPort() }
+
+    /// 系统代理写入端口：若增强规则通道（重写/脚本/UA规则）开启且 7898 增强端口真实存活则走它，否则回退 mihomo mixed 端口，绝不指向死端口。
+    private func sysProxyApplyPort() -> Int {
+        let s = settings()
+        let enhanced = (s["enhancedProxyActive"] as? Bool) ?? false
+        guard enhanced else { return mixedPort() }
+        let mp = s["mitm"] as? [String: Any]
+        let p = (mp?["port"] as? Int) ?? (mp?["port"] as? NSNumber)?.intValue ?? 7898
+        if p > 0, ControllerHTTP.request("GET", "/configs", timeout: 2).status >= 0 {
+            var addr = sockaddr_in()
+            addr.sin_family = sa_family_t(AF_INET)
+            addr.sin_port = in_port_t(p).bigEndian
+            addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+            let tfd = Darwin.socket(AF_INET, Int32(SOCK_STREAM), 0)
+            if tfd >= 0 {
+                var tv = timeval(tv_sec: 0, tv_usec: 500000)
+                setsockopt(tfd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+                let ok = withUnsafePointer(to: &addr) { ptr -> Bool in
+                    ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in Darwin.connect(tfd, sa, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0 }
+                }
+                close(tfd)
+                if ok { return p }
+            }
+        }
+        return mixedPort()
+    }
+
+    private func kernelKind() -> String {
+        let k = String(describing: settings()["kernel"] ?? "mihomo").lowercased().replacingOccurrences(of: "-", with: "").replacingOccurrences(of: "_", with: "")
+        return k == "singbox" ? "sing-box" : "mihomo"
+    }
+
+    private func isArm64() -> Bool {
+        #if arch(arm64)
+        return true
+        #else
+        return false
+        #endif
+    }
+
+    private func coreBinPath() -> String {
+        let archName = isArm64() ? "arm64" : "x64"
+        let binDir = EnvPaths.resourcesDir + "/bin"
+        let k = kernelKind()
+        // 用户目录更新的内核指针优先（与 worker core.ts coreBin 同一权威指针，确保预校验与运行二进制一致）
+        let pointerName = k == "sing-box" ? "kernel-bin-singbox.path" : "kernel-bin-mihomo.path"
+        let ptrFile = userData + "/" + pointerName
+        if let custom = try? String(contentsOfFile: ptrFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
+           !custom.isEmpty, FileManager.default.fileExists(atPath: custom), FileManager.default.isExecutableFile(atPath: custom) {
+            return custom
+        }
+        let candidates = [k + "-" + archName, k == "sing-box" ? "sing-box" : "mihomo"]
+        for c in candidates {
+            let p = binDir + "/" + c
+            if FileManager.default.fileExists(atPath: p) { return p }
+        }
+        return binDir + "/" + k + "-" + archName
+    }
+
+    private func configFilePath() -> String {
+        return userData + (kernelKind() == "sing-box" ? "/config.json" : "/config.yaml")
+    }
+
+    private func ensureGeo() {
+        let fm = FileManager.default
+        try? fm.createDirectory(atPath: userData, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let geoDir = EnvPaths.resourcesDir + "/geo"
+        for name in ["ASN.mmdb", "country.mmdb", "geosite.dat"] {
+            let src = geoDir + "/" + name
+            let dst = userData + "/" + name
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: src, isDirectory: &isDir), !isDir.boolValue else { continue }
+            let srcSize = (try? fm.attributesOfItem(atPath: src))?[.size] as? NSNumber ?? 0
+            let dstSize = (try? fm.attributesOfItem(atPath: dst))?[.size] as? NSNumber ?? 0
+            let needCopy = !fm.fileExists(atPath: dst) || dstSize.int64Value <= 0 || (name == "ASN.mmdb" && dstSize != srcSize)
+            if needCopy {
+                try? fm.removeItem(atPath: dst)
+                try? fm.copyItem(atPath: src, toPath: dst)
+            }
+        }
+    }
+
+    private func pidAlive(_ pid: Int32) -> Bool {
+        if pid <= 0 { return false }
+        return kill(pid, 0) == 0
+    }
+
+    private func findCorePid() -> Int32 {
+        let cfg = configFilePath()
+        let r = Shell.run("/usr/bin/pgrep", ["-f", cfg], timeout: 3)
+        for line in r.stdout.components(separatedBy: .newlines) {
+            if let p = Int32(line.trimmingCharacters(in: .whitespaces)), p != getpid(), pidAlive(p) { return p }
+        }
+        let pf = settings()
+        _ = pf
+        return 0
+    }
+
+    private func readSavedPid() -> Int32 {
+        guard let data = FileManager.default.contents(atPath: pidFilePath),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let p = (obj["pid"] as? Int) ?? (obj["pid"] as? NSNumber)?.intValue else { return 0 }
+        return pidAlive(Int32(p)) ? Int32(p) : 0
+    }
+
+    private func savePid(_ pid: Int32) {
+        if pid > 0 { _ = JSONFile.write(pidFilePath, ["pid": Int(pid), "bin": coreBinPath()]) }
+        else { try? FileManager.default.removeItem(atPath: pidFilePath) }
+    }
+
+    private func notifyUI(_ block: @escaping () -> Void) {
+        if Thread.isMainThread { block() }
+        else { DispatchQueue.main.async(execute: block) }
+    }
+
+    var onSettingsChanged: (() -> Void)?
+
+    /// 提前获取单实例 flock（在任何窗口/状态栏创建之前）；重复实例通过原生控制 socket 唤起已有窗口后退出
+    @discardableResult
+    func acquireInstanceLock() -> Bool {
+        try? FileManager.default.createDirectory(atPath: userData, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        // 全机硬单实例锁：默认锁路径固定在同一 uid 的全局位置，防止从不同目录（/Applications、下载目录、桌面）双击 App 开出两个原生壳
+        let allowIsolated = ProcessInfo.processInfo.environment["IMROCKET_ALLOW_TEST_LOCK"] == "1"
+        let lockPath = allowIsolated ? (userData + "/native-instance.lock") : ("/tmp/imrocket-global-shell-\(getuid()).lock")
+        lockFD = open(lockPath, O_CREAT | O_RDWR, 0o600)
+        if lockFD >= 0 && flock(lockFD, LOCK_EX | LOCK_NB) != 0 {
+            AppLog.log("another native shell is running; notify /show and exit")
+            notifyExistingInstanceShow()
+            exit(0)
+        }
+        return true
+    }
+
+    private func notifyExistingInstanceShow() {
+        let sem = DispatchSemaphore(value: 0)
+        var req = URLRequest(url: URL(string: "http://localhost/show")!)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 1.5
+        // URLSession 不支持 Unix socket，直接用极简 AF_UNIX 客户端发 HTTP/1.1
+        DispatchQueue.global().async {
+            let fd = socket(AF_UNIX, Int32(SOCK_STREAM), 0)
+            if fd >= 0 {
+                var tv = timeval(tv_sec: 1, tv_usec: 200000)
+                setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+                var addr = sockaddr_un()
+                addr.sun_family = sa_family_t(AF_UNIX)
+                let sp = EnvPaths.socketPath
+                withUnsafeMutablePointer(to: &addr.sun_path) { dst in
+                    _ = dst.withMemoryRebound(to: CChar.self, capacity: 104) { strncpy($0, sp, 103) }
+                }
+                let ok = withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
+                if ok == 0 {
+                    let body = ""
+                    let text = "POST /show HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 0\r\n\r\n" + body
+                    _ = text.withCString { send(fd, $0, strlen($0), Int32(MSG_NOSIGNAL)) }
+                    var buf = [UInt8](repeating: 0, count: 256)
+                    _ = recv(fd, &buf, buf.count, 0)
+                }
+                close(fd)
+            }
+            sem.signal()
+        }
+        _ = sem.wait(timeout: .now() + 2.5)
+    }
+
+    // MARK: - 生命周期与定时器
+
+    func bootstrap() {
+        // 单实例锁在 applicationWillFinishLaunching 中已提前获取
+        if lockFD < 0 { _ = acquireInstanceLock() }
+        lock.lock()
+        let s = settings()
+        let hasConnectedPref = s["nativeConnected"] != nil
+        wantConnected = hasConnectedPref ? ((s["nativeConnected"] as? Bool) ?? false) : ((s["sysProxyOn"] as? Bool) ?? true)
+        mode = (s["mode"] as? String) ?? "rule"
+        sysProxyOn = (s["sysProxyOn"] as? Bool) ?? true
+        tunEnabled = ((s["tun"] as? [String: Any])?["enable"] as? Bool) ?? false
+        kernel = s["kernel"] as? String ?? "mihomo"
+        lock.unlock()
+
+        // 若进程入口已预启动控制 Socket（用于极致冷启动速度），直接复用并绑定业务处理器
+        let server: UnixControlServer
+        if let early = EarlyControlState.shared.takeServer() {
+            server = early
+            EarlyControlState.shared.bindRealHandler { [weak self] method, path, params -> (Int, [String: Any]) in
+                guard let self = self else { return (503, ["ok": false, "error": "engine gone"]) }
+                return self.dispatchControl(method: method, path: path, params: params)
+            }
+        } else {
+            server = UnixControlServer(path: EnvPaths.socketPath) { [weak self] method, path, params -> (Int, [String: Any]) in
+                guard let self = self else { return (503, ["ok": false, "error": "engine gone"]) }
+                return self.dispatchControl(method: method, path: path, params: params)
+            }
+            if !server.start() {
+                AppLog.log("failed to start control socket")
+            }
+        }
+        lock.lock()
+        controlServer = server
+        guardRunning = wantConnected
+        lock.unlock()
+
+        // 启动提速：geo 库拷到独立队列异步执行，不阻塞主线程与控制通道监听
+        queue.async { self.ensureGeo() }
+        startTimers()
+        RemoteLinkManager.shared.handler = { [weak self] method, path, params in
+            guard let self = self else { return (503, ["ok": false, "error": "engine gone"]) }
+            return self.dispatchControl(method: method, path: path, params: params)
+        }
+        RemoteLinkManager.shared.syncFromSettings(settings())
+        if wantConnected {
+            queue.async { _ = self.connectInternal() }
+        } else {
+            queue.async { self.refreshCoreState() }
+        }
+        AppLog.log("native shell bootstrapped, wantConnected=\(wantConnected)")
+    }
+
+    private var kernel = "mihomo"
+
+    private func startTimers() {
+        let gt = DispatchSource.makeTimerSource(queue: queue)
+        gt.schedule(deadline: .now() + 15, repeating: 30, leeway: .seconds(3))
+        gt.setEventHandler { [weak self] in self?.guardTick() }
+        gt.resume()
+        lock.lock(); guardTimer = gt; lock.unlock()
+
+        let at = DispatchSource.makeTimerSource(queue: queue)
+        at.schedule(deadline: .now() + 45, repeating: 300, leeway: .seconds(20))
+        at.setEventHandler { [weak self] in self?.autoUpdateCheck() }
+        at.resume()
+        lock.lock(); autoUpdateTimer = at; lock.unlock()
+
+        let rt = DispatchSource.makeTimerSource(queue: queue)
+        rt.schedule(deadline: .now() + 1, repeating: 2, leeway: .milliseconds(300))
+        rt.setEventHandler { [weak self] in self?.ratesTick() }
+        rt.resume()
+        lock.lock(); ratesTimer = rt; lock.unlock()
+    }
+
+    func uiAppear() {
+        queue.async { self.visibleCount += 1 }
+    }
+
+    func uiDisappear() {
+        queue.async { if self.visibleCount > 0 { self.visibleCount -= 1 } }
+    }
+
+    /// 显式退出（⌘Q / 菜单「退出」）：停内核并还原系统代理；关窗口不走这里，网络持续不断
+    /// 主线程兜底强制清理：引擎串行队列被长任务（guardTick 里的 networksetup 调用等）占住时，
+    /// shutdownForQuit 排队等不到；此时必须在 .terminateNow 之前直接停内核/Studio、还原系统代理，绝不留孤儿。
+    func forceQuitCleanup() {
+        AppLog.log("forceQuitCleanup: begin")
+        // 1) 最优先：停内核 + 退 Studio（必须快，绝不能被 networksetup 的 15 秒超时拖死）
+        _ = HelperBridge.command("STOP", timeout: 4)
+        stopStaleCoreProcesses()
+        if let p = childProc, p.isRunning { p.terminate(); Thread.sleep(forTimeInterval: 0.3); if p.isRunning { kill(p.processIdentifier, SIGKILL) } }
+        _ = updateSettings(["nativeConnected": false])
+        let studioSock = userData + "/studio.sock"
+        if FileManager.default.fileExists(atPath: studioSock) {
+            _ = sendSimpleCommand(socketPath: studioSock, line: "QUIT", timeout: 1.5)
+        }
+        _ = Shell.run("/usr/bin/pkill", ["-TERM", "-f", "^" + EnvPaths.studioBinary + " --studio"], timeout: 3)
+        // 2) 还原系统代理：独立线程限时等待 3 秒（系统负载高时 networksetup 可能 15 秒不返回，
+        //    绝不能因此让退出卡死或留下内核/Studio 孤儿）
+        let sem = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .utility).async {
+            _ = SysProxyManager.shared.restore(currentPort: self.mixedPort())
+            sem.signal()
+        }
+        let waited = sem.wait(timeout: .now() + 3)
+        AppLog.log("forceQuitCleanup: restore waited=\(waited == .success)")
+        if waited == .timedOut { AppLog.log("forceQuitCleanup: restore timed out (continuing quit)") }
+        if HelperBridge.status().ksEnabled { _ = HelperBridge.command("KILLSWITCH 0", timeout: 3) }
+        let deadline = Date().addingTimeInterval(2)
+        let ports = [mixedPort(), ControllerHTTP.controllerPort]
+        while Date() < deadline && ports.contains(where: { isTcpPortBusy($0) }) { Thread.sleep(forTimeInterval: 0.1) }
+        AppLog.log("forceQuitCleanup: done")
+    }
+
+    func shutdownForQuit(completion: @escaping () -> Void) {
+        queue.async {
+            self.wantConnected = false
+            // 退出时若正在下载内核：结束下载子进程，绝不留孤儿 worker
+            self.lock.lock()
+            let kt = self.kernelUpdateTask
+            self.lock.unlock()
+            if let kt = kt, kt.isRunning { kt.terminate(); Thread.sleep(forTimeInterval: 0.8); if kt.isRunning { kill(kt.processIdentifier, SIGKILL) } }
+            _ = self.updateSettings(["nativeConnected": false])
+            self.disconnectInternal(clearPreference: true)
+            RemoteLinkManager.shared.stop()
+            self.controlServer?.stop()
+            // 整个应用一起退出：通知运行中的高级工具箱 Studio 一并退出，绝不留下孤立工具箱窗口在屏幕上
+            let studioSock = self.userData + "/studio.sock"
+            if FileManager.default.fileExists(atPath: studioSock) {
+                _ = self.sendSimpleCommand(socketPath: studioSock, line: "QUIT", timeout: 1.5)
+            }
+            // 兜底：若 Studio 未实现 studio.sock（旧进程），仅终止属于本应用包的 Studio 主进程（精确路径匹配，不误伤其它）
+            let studioBin = EnvPaths.studioBinary
+            _ = Shell.run("/usr/bin/pkill", ["-TERM", "-f", "^" + studioBin + " --studio"], timeout: 3)
+            if self.lockFD >= 0 { close(self.lockFD); self.lockFD = -1 }
+            // 注意：不能在主线程模态 runloop（NSApplication _shouldTerminate）期间靠 DispatchQueue.main.async 回调，
+            // 那个嵌套循环不消化 main queue → 退出永远卡住。这里直接在引擎队列线程调用 completion，由调用方自行处理线程。
+            completion()
+        }
+    }
+
+    // MARK: - 连接 / 断开 / 重启
+
+    func setConnected(_ on: Bool, completion: ((Bool, String) -> Void)? = nil) {
+        queue.async {
+            let ok: Bool
+            if on { ok = self.connectInternal() } else { self.disconnectInternal(clearPreference: true); ok = true }
+            DispatchQueue.main.async { completion?(ok, self.lastErrorSnapshot()) }
+        }
+    }
+
+    private func lastErrorSnapshot() -> String {
+        lock.lock(); defer { lock.unlock() }
+        return lastError
+    }
+
+    private func connectInternal() -> Bool {
+        lock.lock()
+        wantConnected = true
+        guardRunning = true
+        lock.unlock()
+        var s = updateSettings(["nativeConnected": true])
+        let tunOn = ((s["tun"] as? [String: Any])?["enable"] as? Bool) ?? false
+        if !tunOn && !((s["sysProxyOn"] as? Bool) ?? false) {
+            s = updateSettings(["sysProxyOn": true])
+        }
+        setBusy("正在连接…")
+        defer { setBusy("") }
+
+        ensureGeo()
+        // 已在外部运行的同内核若控制器可达则直接接管，避免重复 spawn
+        let v0 = ControllerHTTP.jsonObject("GET", "/version", timeout: 2.5)
+        let expectedKernel = kernelKind()
+        if v0 != nil {
+            let runningComm = coreCommandName()
+            let matches = expectedKernel == "sing-box" ? runningComm.contains("sing-box") : runningComm.contains("mihomo")
+            if matches {
+                lock.lock(); coreRunning = true; corePid = findCorePid() > 0 ? findCorePid() : readSavedPid(); coreVersion = ((v0?["version"] as? String) ?? ""); lock.unlock()
+                savePid(corePid)
+                applyPostCoreConnectedState(s, tunOn: tunOn)
+                return true
+            }
+        }
+
+        // 需要拉起内核：配置缺失或内核类型变更时先跑一次性 worker 生成并预校验
+        if !FileManager.default.fileExists(atPath: configFilePath()) {
+            if !runWorker(["rebuild"], timeout: 120) { return false }
+        }
+        let started = tunOn ? startCoreViaHelper() : startCoreDirect()
+        if !started {
+            if !tunOn { _ = SysProxyManager.shared.restore(currentPort: mixedPort()) }
+            updateSysProxyAndCoreFlags()
+            return false
+        }
+        let ready = waitForCore(timeout: 22)
+        if !ready {
+            lock.lock()
+            lastError = "内核启动后控制器未就绪"
+            lastAction = "start-failed"
+            lock.unlock()
+            publishFlags(lastErr: "内核启动后控制器未就绪")
+            return false
+        }
+        corePid = tunOn ? helperCorePid() : (corePid > 0 ? corePid : findCorePid())
+        savePid(corePid)
+        applyPostCoreConnectedState(loadSettingsAfter(), tunOn: tunOn)
+        lock.lock()
+        lastAction = "connected"
+        lastError = ""
+        lock.unlock()
+        publishFlags(lastErr: "")
+        AppLog.log("connected corePid=\(corePid) tun=\(tunOn)")
+        return true
+    }
+
+    private func loadSettingsAfter() -> [String: Any] { settings() }
+
+    private func applyPostCoreConnectedState(_ s: [String: Any], tunOn: Bool) {
+        if let v = ControllerHTTP.jsonObject("GET", "/version", timeout: 4) {
+            lock.lock(); coreVersion = ((v["version"] as? String) ?? ""); coreRunning = true; lock.unlock()
+        }
+        if tunOn {
+            lock.lock()
+            sysProxyOn = false
+            lock.unlock()
+            _ = updateSettings(["sysProxyOn": false])
+            // TUN 开启前先把可能残留的系统代理还原掉，避免双重代理
+            if SysProxyManager.shared.ownProxyActive(sysProxyApplyPort()) {
+                _ = SysProxyManager.shared.restore(currentPort: mixedPort())
+            }
+            lock.lock()
+            proxyRestores += 1
+            sysProxyActive = false
+            tunActive = checkTunActive()
+            lock.unlock()
+        } else {
+            lock.lock()
+            sysProxyOn = true
+            tunActive = false
+            lock.unlock()
+            _ = updateSettings(["sysProxyOn": true])
+            let ok = SysProxyManager.shared.apply(port: sysProxyApplyPort())
+            lock.lock()
+            sysProxyActive = ok || SysProxyManager.shared.ownProxyActive(sysProxyApplyPort())
+            if !sysProxyActive { lastError = "系统代理写入失败，请在网络设置中检查" }
+            lock.unlock()
+        }
+        syncNodeAndModeFromCore()
+        refreshExitIp(force: true)
+        publishFlags(lastErr: lastErrorSnapshot())
+        refreshUIFlags()
+    }
+
+    func disconnectInternal(clearPreference: Bool) {
+        if clearPreference {
+            _ = updateSettings(["nativeConnected": false])
+            lock.lock(); wantConnected = false; guardRunning = false; lock.unlock()
+        }
+        setBusy("正在断开…")
+        defer { setBusy("") }
+        // 1. 先停内核再还原系统代理（与原版一致的断开顺序），系统代理先指向已停的内核窗口极短，随后立即还原
+        let s = settings()
+        let tunOn = ((s["tun"] as? [String: Any])?["enable"] as? Bool) ?? false
+        if tunOn || HelperBridge.status().coreAlive {
+            _ = HelperBridge.command("STOP", timeout: 10)
+        }
+        stopDirectChild()
+        // 2. 还原系统代理（外部后来开启的代理不覆盖）
+        let port = mixedPort()
+        let restored = SysProxyManager.shared.restore(currentPort: port)
+        // 3. 清理断网保护 pf 锚点（若曾启用 killswitch）
+        if HelperBridge.status().ksEnabled {
+            _ = HelperBridge.command("KILLSWITCH 0", timeout: 6)
+        }
+        lock.lock()
+        coreRunning = false
+        corePid = 0
+        coreVersion = ""
+        sysProxyActive = SysProxyManager.shared.ownProxyActive(port)
+        tunActive = false
+        lastAction = "disconnected"
+        if !restored && sysProxyActive { lastError = "系统代理还原异常" }
+        lock.unlock()
+        savePid(0)
+        _ = updateSettings(["sysProxyOn": false])
+        lock.lock(); sysProxyOn = false; lock.unlock()
+        publishFlags(lastErr: restored ? "" : "系统代理还原异常")
+        refreshUIFlags()
+        notifyUI {
+            self.uiSysProxyOn = false
+            self.uiSysProxyActive = false
+        }
+        AppLog.log("disconnected restored=\(restored)")
+    }
+
+    private func setBusy(_ text: String) {
+        lock.lock(); busyLabel = text; lock.unlock()
+        notifyUI { self.uiBusy = text }
+    }
+
+    private func refreshUIFlags() {
+        lock.lock()
+        let cr = coreRunning, cp = Int(corePid), cv = coreVersion, m = mode, nd = currentNode, g = groupNow
+        let sp = sysProxyOn, sa = sysProxyActive, te = tunEnabled, ta = tunActive, er = lastError, la = lastAction
+        lock.unlock()
+        let k = kernelKind()
+        let ex = self.exitIp
+        notifyUI {
+            self.uiCoreRunning = cr
+            self.uiCorePid = cp
+            self.uiCoreVersion = cv
+            self.uiMode = m
+            self.uiCurrentNode = nd
+            self.uiGroupNow = g
+            self.uiKernel = k
+            self.uiSysProxyOn = sp
+            self.uiSysProxyActive = sa
+            self.uiTunEnabled = te
+            self.uiTunActive = ta
+            self.uiExitIp = ex
+            self.uiLastError = er
+            self.uiLastAction = la
+            self.uiConnected = (cr && (sp ? sa : true)) || (cr && ta)
+        }
+    }
+
+    private func publishFlags(lastErr: String) {
+        lock.lock()
+        if !lastErr.isEmpty { lastError = lastErr }
+        lock.unlock()
+        refreshUIFlags()
+    }
+
+    private func updateSysProxyAndCoreFlags() {
+        refreshUIFlags()
+    }
+
+    // MARK: - 内核进程托管（直接子进程 或 特权 helper TUN）
+
+    private func startCoreDirect() -> Bool {
+        let bin = coreBinPath()
+        let cfg = configFilePath()
+        let home = userData
+        guard FileManager.default.fileExists(atPath: bin) else {
+            lock.lock(); lastError = "内核二进制不存在：" + bin; lock.unlock()
+            return false
+        }
+        let logPath = userData + "/core-native.log"
+        let fm = FileManager.default
+        if let attrs = try? fm.attributesOfItem(atPath: logPath), let sz = attrs[.size] as? Int, sz > 5 * 1024 * 1024 {
+            try? fm.removeItem(atPath: logPath)
+        }
+        if !fm.fileExists(atPath: logPath) {
+            fm.createFile(atPath: logPath, contents: nil, attributes: [.posixPermissions: 0o600])
+        }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: bin)
+        if kernelKind() == "sing-box" {
+            p.arguments = ["-D", home, "-c", cfg, "run"]
+        } else {
+            p.arguments = ["-d", home, "-f", cfg]
+        }
+        // 内存优化：给 Go 内核设置软性堆上限与积极 GC（软上限不会中断服务，仅促使回收临时对象，防止长时间运行堆翻倍膨胀）
+        var env = ProcessInfo.processInfo.environment
+        env["GOMEMLIMIT"] = env["GOMEMLIMIT"] ?? "64MiB"
+        env["GOGC"] = env["GOGC"] ?? "50"
+        p.environment = env
+        if let fh = FileHandle(forWritingAtPath: logPath) {
+            p.standardOutput = fh
+            p.standardError = fh
+        }
+        p.terminationHandler = { [weak self] proc in
+            guard let self = self else { return }
+            self.queue.async {
+                if self.childProc === proc {
+                    self.childProc = nil
+                    self.lock.lock()
+                    self.coreRunning = false
+                    self.corePid = 0
+                    self.lock.unlock()
+                    try? FileManager.default.removeItem(atPath: self.pidFilePath)
+                    self.refreshUIFlags()
+                }
+            }
+        }
+        do {
+            try p.run()
+            childProc = p
+            corePid = p.processIdentifier
+            lock.lock(); corePid = p.processIdentifier; lock.unlock()
+            savePid(p.processIdentifier)
+            return true
+        } catch {
+            lock.lock(); lastError = "启动内核失败：" + String(describing: error); lock.unlock()
+            return false
+        }
+    }
+
+    /// 本机是否还有 TCP 端口在监听（用于确认旧内核让出端口后再拉新内核）
+    private func isTcpPortBusy(_ port: Int) -> Bool {
+        guard port > 0 && port < 65536 else { return false }
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        if fd < 0 { return false }
+        defer { close(fd) }
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = in_port_t(UInt16(port).bigEndian)
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let rc = withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
+        return rc == 0
+    }
+
+    /// 精确回收本应用 userData 目录的旧 mihomo/sing-box 进程（含脱离句柄的残留进程），再等待 mixed/controller 端口释放。
+    /// 只匹配命令行同时包含本应用 userData 与 config.yaml / config.json 的进程，绝不误伤其他实例或其它应用的内核。
+    private func stopStaleCoreProcesses() {
+        let markerA = userData + "/config.yaml"
+        let markerB = userData + "/config.json"
+        let ps = Shell.run("/bin/ps", ["-axo", "pid=,command="], timeout: 5).stdout
+        var killed: [Int32] = []
+        for raw in ps.components(separatedBy: "\n") {
+            let t = raw.trimmingCharacters(in: .whitespaces)
+            guard let firstSpace = t.firstIndex(of: " "), let pid = Int32(t[..<firstSpace].trimmingCharacters(in: .whitespaces)) else { continue }
+            if pid == getpid() { continue }
+            let cmd = String(t[firstSpace...])
+            let isCore = cmd.contains("mihomo") || cmd.contains("sing-box")
+            guard isCore, (cmd.contains(markerA) || cmd.contains(markerB)) else { continue }
+            kill(pid, SIGTERM)
+            killed.append(pid)
+        }
+        if !killed.isEmpty {
+            let deadline = Date().addingTimeInterval(1.5)
+            while Date() < deadline && killed.contains(where: { pidAlive($0) }) { Thread.sleep(forTimeInterval: 0.05) }
+            for pid in killed where pidAlive(pid) { kill(pid, SIGKILL) }
+        }
+    }
+
+    private func stopDirectChild() {
+        if let p = childProc, p.isRunning {
+            let pid = p.processIdentifier
+            p.terminate()
+            let deadline = Date().addingTimeInterval(4)
+            while p.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+            if p.isRunning { kill(pid, SIGKILL) }
+            childProc = nil
+        } else {
+            // 接管的外部进程或脱离句柄：按 pid 文件精确回收（确认命令行含本应用配置路径）
+            let saved = readSavedPid()
+            if saved > 0 {
+                let out = Shell.run("/bin/ps", ["-p", String(saved), "-o", "command="], timeout: 3).stdout
+                if out.contains(configFilePath()) || out.contains(coreBinPath()) {
+                    kill(saved, SIGTERM)
+                    Thread.sleep(forTimeInterval: 0.4)
+                    if pidAlive(saved) { kill(saved, SIGKILL) }
+                }
+            }
+        }
+        // 彻底停净：旧版本切换内核残留/外部复制的同 userData 内核进程也要回收，否则占住 mixed/controller 端口会让新内核起不来
+        stopStaleCoreProcesses()
+        // 等端口真正释放（最多 5 秒）
+        let ports = [mixedPort(), ControllerHTTP.controllerPort]
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline && ports.contains(where: { isTcpPortBusy($0) }) { Thread.sleep(forTimeInterval: 0.1) }
+        savePid(0)
+    }
+
+    private func startCoreViaHelper() -> Bool {
+        // 确保 helper 已安装且绑定当前内核 bin/home
+        var hs = HelperBridge.status()
+        if !hs.ok || hs.corePid < 0 {
+            // helper 未运行则尝试通过持久化助手安装（首次需要管理员密码弹窗）
+            if runWorker(["install-helper"], timeout: 240) {
+                Thread.sleep(forTimeInterval: 0.8)
+            }
+            hs = HelperBridge.status()
+        }
+        if !HelperBridge.alive() {
+            lock.lock(); lastError = "特权助手未就绪，TUN 无法启动（可在高级工具箱中完成安装）"; lock.unlock()
+            publishFlags(lastErr: lastErrorSnapshot())
+            return false
+        }
+        let pid = Int(getpid())
+        guard let r = HelperBridge.command("START \(pid)", timeout: 15), r.first == "OK" else {
+            lock.lock(); lastError = "助手启动 TUN 内核被拒绝"; lock.unlock()
+            publishFlags(lastErr: lastErrorSnapshot())
+            return false
+        }
+        // 等 helper 拉起 core 子进程
+        let deadline = Date().addingTimeInterval(12)
+        while Date() < deadline {
+            let st = HelperBridge.status()
+            if st.coreAlive && st.corePid > 0 {
+                lock.lock(); corePid = Int32(st.corePid); lock.unlock()
+                return true
+            }
+            Thread.sleep(forTimeInterval: 0.3)
+        }
+        return false
+    }
+
+    private func helperCorePid() -> Int32 {
+        let st = HelperBridge.status()
+        return st.coreAlive ? Int32(st.corePid) : 0
+    }
+
+    private func coreCommandName() -> String {
+        let p = corePid > 0 ? corePid : readSavedPid()
+        if p <= 0 { return "" }
+        return Shell.run("/bin/ps", ["-p", String(p), "-o", "comm="], timeout: 3).stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func waitForCore(timeout: Double) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            let r = ControllerHTTP.request("GET", "/version", timeout: 2.5)
+            if r.status == 200 { return true }
+            Thread.sleep(forTimeInterval: 0.4)
+        }
+        return false
+    }
+
+    private func hotReloadOrRestart() -> Bool {
+        if kernelKind() == "sing-box" {
+            if HelperBridge.status().coreAlive {
+                // root 提权内核不可由普通用户直接 SIGHUP（EPERM），走 helper STOP + START 重启
+                return restartCoreInternal()
+            }
+            if corePid > 0 { kill(corePid, SIGHUP) }
+            Thread.sleep(forTimeInterval: 0.8)
+            return waitForCore(timeout: 10)
+        }
+        // mihomo PUT /configs?force=true
+        let cfg = configFilePath()
+        let body = "{\"path\":\"\(cfg)\"}"
+        let r = ControllerHTTP.request("PUT", "/configs?force=true", body: body, contentType: "application/json", timeout: 20)
+        if r.status == 204 || r.status == 200 { return true }
+        // 回退重启（原生壳控制，非 Studio 子进程）
+        _ = restartCoreInternal()
+        return waitForCore(timeout: 15)
+    }
+
+    private func restartCoreInternal() -> Bool {
+        lastCoreRestartAt = Date().timeIntervalSince1970
+        let wasConnected = wantConnected
+        _ = wasConnected
+        let s = settings()
+        let tunOn = ((s["tun"] as? [String: Any])?["enable"] as? Bool) ?? false
+        if tunOn || HelperBridge.status().coreAlive { _ = HelperBridge.command("STOP", timeout: 10) }
+        stopDirectChild()
+        corePid = 0
+        let started = tunOn ? startCoreViaHelper() : startCoreDirect()
+        if !started { return false }
+        let ok = waitForCore(timeout: 20)
+        if ok {
+            if tunOn { corePid = helperCorePid() } else if corePid <= 0 { corePid = findCorePid() }
+            savePid(corePid)
+            let ks = kernelKind()
+            _ = ks
+            if !tunOn {
+                let spOn = (settings()["sysProxyOn"] as? Bool) ?? true
+                if spOn { _ = SysProxyManager.shared.apply(port: sysProxyApplyPort()) }
+            }
+            syncNodeAndModeFromCore()
+            publishFlags(lastErr: "")
+        }
+        return ok
+    }
+
+    func restartCore(completion: ((Bool) -> Void)? = nil) {
+        queue.async {
+            self.setBusy("正在重启内核…")
+            let ok = self.restartCoreInternal()
+            self.setBusy("")
+            DispatchQueue.main.async { completion?(ok) }
+        }
+    }
+
+    // MARK: - 控制器同步（模式 / 当前节点 / 出口 IP）
+
+    private func selectorGroupName(proxies: [String: Any]?) -> String {
+        let dict = proxies ?? [:]
+        if let p = dict["PROXY"] as? [String: Any], let t = p["type"] as? String, t == "Selector" { return "PROXY" }
+        for (k, v) in dict {
+            if let obj = v as? [String: Any], obj["type"] as? String == "Selector", k != "GLOBAL" { return k }
+        }
+        return "PROXY"
+    }
+
+    private func resolveNodeChain(_ proxies: [String: Any], group: String, now: String) -> (leaf: String, path: [String]) {
+        var path: [String] = []
+        var cur = now
+        for _ in 0..<8 {
+            if cur.isEmpty { break }
+            path.append(cur)
+            guard let obj = proxies[cur] as? [String: Any], obj["type"] as? String == "Selector" || obj["type"] as? String == "URLTest" || obj["type"] as? String == "Fallback" || obj["type"] as? String == "LoadBalance" else { break }
+            let next = (obj["now"] as? String) ?? ""
+            if next.isEmpty || next == cur { break }
+            cur = next
+        }
+        let leaf = path.last ?? now
+        _ = group
+        return (leaf, path.isEmpty ? (now.isEmpty ? [] : [now]) : path)
+    }
+
+    private func syncNodeAndModeFromCore() {
+        guard coreRunning || ControllerHTTP.request("GET", "/version", timeout: 2).status == 200 else { return }
+        if let cfg = ControllerHTTP.jsonObject("GET", "/configs", timeout: 4), let m = cfg["mode"] as? String, !m.isEmpty {
+            lock.lock(); mode = m; lock.unlock()
+            _ = updateSettings(["mode": m])
+        }
+        if let p = ControllerHTTP.jsonObject("GET", "/proxies", timeout: 6) {
+            let dict = p["proxies"] as? [String: Any] ?? [:]
+            let gName = selectorGroupName(proxies: dict)
+            let grp = dict[gName] as? [String: Any] ?? [:]
+            let now = (grp["now"] as? String) ?? ""
+            let resolved = resolveNodeChain(dict, group: gName, now: now)
+            lock.lock()
+            groupNow = gName
+            currentNode = resolved.leaf
+            lock.unlock()
+        }
+        lock.lock()
+        coreRunning = true
+        if corePid <= 0 { corePid = readSavedPid() }
+        lock.unlock()
+        refreshUIFlags()
+    }
+
+    private func refreshCoreState() {
+        let port = mixedPort()
+        let spActive = SysProxyManager.shared.ownProxyActive(port)
+        let tunOn = ((settings()["tun"] as? [String: Any])?["enable"] as? Bool) ?? false
+        let tunAct = checkTunActive()
+        lock.lock()
+        sysProxyActive = spActive
+        tunEnabled = tunOn
+        tunActive = tunAct
+        lock.unlock()
+        let v = ControllerHTTP.jsonObject("GET", "/version", timeout: 2.5)
+        lock.lock()
+        if let v = v {
+            coreRunning = true
+            coreVersion = ((v["version"] as? String) ?? "")
+            if corePid <= 0 { corePid = readSavedPid() > 0 ? readSavedPid() : findCorePid() }
+        } else {
+            coreRunning = false
+            corePid = 0
+        }
+        lock.unlock()
+        if coreRunning { syncNodeAndModeFromCore() }
+        refreshUIFlags()
+    }
+
+    private func checkTunActive() -> Bool {
+        let st = HelperBridge.status()
+        guard st.coreAlive else { return false }
+        // mihomo 在 macOS 上以 1/2/4…/128/1 二分路由注入 TUN（default 路由仍留在物理网卡 en* 上），
+        // 原先查 `route get default` 含 utun 导致 TUN 实际生效也误判为 false。
+        let r = Shell.run("/usr/sbin/netstat", ["-rn", "-f", "inet"], timeout: 4)
+        if r.status == 0 {
+            for raw in r.stdout.components(separatedBy: "\n") {
+                let cols = raw.split(separator: " ").map(String.init)
+                guard cols.count >= 4 else { continue }
+                let gw = cols[1]
+                let iface = cols.first(where: { $0.hasPrefix("utun") }) ?? ""
+                if !iface.isEmpty && (gw.hasPrefix("198.18.") || gw.hasPrefix("198.19.")) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private func refreshExitIp(force: Bool = false) {
+        guard coreRunning || wantConnected else { lock.lock(); exitIp = ""; exitProbing = false; lock.unlock(); return }
+        let now = Date().timeIntervalSince1970
+        lock.lock()
+        let shouldProbe = force || (now - lastExitProbeAt > 60)
+        if shouldProbe { exitProbing = true; lastExitProbeAt = now }
+        lock.unlock()
+        guard shouldProbe else { return }
+        // 出口 IP 探测走外网、节点故障时单次最长 10s，绝不在引擎串行控制队列上同步阻塞（否则拖慢 TUN/开关机响应）
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self = self else { return }
+            let ip = self.fetchExitIpViaProxy()
+            self.lock.lock()
+            self.exitIp = ip
+            self.exitProbing = false
+            self.lock.unlock()
+            self.refreshUIFlags()
+        }
+    }
+
+    private func fetchExitIpViaProxy() -> String {
+        let cfg = URLSessionConfiguration.ephemeral
+        let port = mixedPort()
+        cfg.connectionProxyDictionary = [
+            kCFNetworkProxiesHTTPEnable as String: 1,
+            kCFNetworkProxiesHTTPProxy as String: "127.0.0.1",
+            kCFNetworkProxiesHTTPPort as String: port,
+            kCFNetworkProxiesHTTPSEnable as String: 1,
+            kCFNetworkProxiesHTTPSProxy as String: "127.0.0.1",
+            kCFNetworkProxiesHTTPSPort as String: port
+        ]
+        cfg.timeoutIntervalForRequest = 8
+        cfg.timeoutIntervalForResource = 10
+        let session = URLSession(configuration: cfg)
+        defer { session.finishTasksAndInvalidate() }
+        let sem = DispatchSemaphore(value: 0)
+        let box = ExitBox()
+        let task = session.dataTask(with: URLRequest(url: URL(string: "https://api.ipify.org")!)) { data, _, _ in
+            box.ip = data.flatMap { String(data: $0, encoding: .utf8) }?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            sem.signal()
+        }
+        task.resume()
+        _ = sem.wait(timeout: .now() + 11)
+        return box.ip.count <= 45 ? box.ip : ""
+    }
+
+    final class ExitBox: @unchecked Sendable { var ip = "" }
+
+    // MARK: - 30 秒健康自愈看门狗
+
+    private func guardTick() {
+        RemoteLinkManager.shared.syncFromSettings(settings())
+        lock.lock()
+        let active = wantConnected
+        ticks += 1
+        let tickNum = ticks
+        lock.unlock()
+        guard active else {
+            // 未连接时只做低频状态对账（不打扰外部代理），每 2 分钟核对一次
+            if tickNum % 4 == 0 { refreshCoreState() }
+            return
+        }
+        lastCheckAt = nowMs()
+        lock.lock(); lastCheckAt = nowMs(); lock.unlock()
+
+        // 1. 内核进程存活与控制器探活（进程仍存活时须连续两轮失败才重启，并加 120s 冷却防抖动重启风暴）
+        let versionResp = ControllerHTTP.request("GET", "/version", timeout: 4)
+        if versionResp.status != 200 {
+            let hs = HelperBridge.status()
+            let childAlive = childProc?.isRunning == true
+            let coreProcessAlive = childAlive || (hs.ok && hs.coreAlive)
+            let nowSec = Date().timeIntervalSince1970
+            let sinceRestart = nowSec - lastCoreRestartAt
+            let minCooldown: Double = coreProcessAlive ? 120 : 30
+            let confirmedDeadOrFailed = !coreProcessAlive || lastProbeFailed
+            let shouldRestart = confirmedDeadOrFailed && sinceRestart >= minCooldown
+            AppLog.log("guard: /version status=\(versionResp.status) processAlive=\(coreProcessAlive) lastFailed=\(lastProbeFailed) sinceRestart=\(Int(sinceRestart))s -> \(shouldRestart ? "restart" : "observe")")
+            if shouldRestart {
+                lastProbeFailed = false
+                lastCoreRestartAt = nowSec
+                lock.lock()
+                coreRestarts += 1
+                lastAction = "restart-core"
+                lastError = "内核无响应，已自动重启"
+                lock.unlock()
+                AppLog.log("guard: restarting core")
+                _ = restartCoreInternal()
+                refreshUIFlags()
+                return
+            } else {
+                lastProbeFailed = true
+                lock.lock(); lastError = "控制器探测超时，下轮复核"; lock.unlock()
+            }
+            return
+        }
+        lastProbeFailed = false
+
+        // 2. 系统代理接管核验（切网/关 Wi-Fi 后自动重开）
+        let tunOn = ((settings()["tun"] as? [String: Any])?["enable"] as? Bool) ?? false
+        lock.lock(); tunEnabled = tunOn; lock.unlock()
+        if !tunOn && ((settings()["sysProxyOn"] as? Bool) ?? true) {
+            let ownAny = SysProxyManager.shared.ownProxyActive(sysProxyApplyPort())
+            let ownActiveSvc = SysProxyManager.shared.ownProxyOnActiveService(mixedPort())
+            lock.lock(); sysProxyActive = ownAny; lock.unlock()
+            if !ownActiveSvc {
+                let ok = SysProxyManager.shared.apply(port: sysProxyApplyPort())
+                lock.lock()
+                proxyReapplies += 1
+                proxyRestores += 1
+                sysProxyActive = ok || SysProxyManager.shared.ownProxyActive(sysProxyApplyPort())
+                lastAction = "reapply-proxy"
+                lastError = ""
+                lock.unlock()
+                AppLog.log("guard: re-applied system proxy")
+            }
+        }
+
+        // 3. 当前节点延迟探测与自动切换（每 30s 一次小请求；冷却 90s 防频繁抖动）
+        if tickNum % 2 == 1 || currentNodeNameSnapshot().isEmpty {
+            syncNodeAndModeFromCore()
+            if !currentNodeNameSnapshot().isEmpty {
+                probeQueue.async { [weak self] in self?.probeCurrentNodeAndSwitchIfDead() }
+            }
+        }
+
+        // 4. TUN 状态对齐
+        if tunOn {
+            let ta = checkTunActive()
+            lock.lock(); tunActive = ta; lock.unlock()
+        }
+        refreshExitIp()
+        refreshUIFlags()
+        notifyUI { self.uiLastAction = self.lastActionSnapshot() }
+    }
+
+    private func currentNodeNameSnapshot() -> String {
+        lock.lock(); defer { lock.unlock() }
+        return currentNode
+    }
+
+    private func lastActionSnapshot() -> String {
+        lock.lock(); defer { lock.unlock() }
+        return lastAction
+    }
+
+    private func nowMs() -> Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
+
+    private func delayOf(_ name: String, timeoutMs: Int = 4000) -> Int {
+        let u = "https://www.gstatic.com/generate_204"
+        let path = "/proxies/\(ControllerHTTP.urlEncode(name))/delay?url=\(ControllerHTTP.urlEncode(u))&timeout=\(timeoutMs)"
+        let r = ControllerHTTP.request("GET", path, timeout: Double(timeoutMs) / 1000.0 + 1.5)
+        guard r.status == 200, let obj = (try? JSONSerialization.jsonObject(with: r.data)) as? [String: Any], let d = (obj["delay"] as? Int) ?? (obj["delay"] as? NSNumber)?.intValue else { return -1 }
+        return d > 0 ? d : -1
+    }
+
+    private func probeCurrentNodeAndSwitchIfDead() {
+        let cur = currentNodeNameSnapshot()
+        let d = delayOf(cur, timeoutMs: 3500)
+        if d > 0 { return }
+        let now = Date().timeIntervalSince1970
+        if now - lastSwitchAt < 90 { return }
+        lastSwitchAt = now
+        // 当前节点不可用：测速策略组前若干节点，选延迟最低者切换
+        guard let p = ControllerHTTP.jsonObject("GET", "/proxies", timeout: 5) else { return }
+        let dict = p["proxies"] as? [String: Any] ?? [:]
+        let gName = selectorGroupName(proxies: dict)
+        guard let grp = dict[gName] as? [String: Any], let all = grp["all"] as? [String] else { return }
+        let groupTypes: Set<String> = ["Selector", "URLTest", "Fallback", "LoadBalance", "Relay"]
+        let special: Set<String> = ["DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE", "GLOBAL"]
+        var candidates: [String] = []
+        for n in all {
+            if special.contains(n) { continue }
+            let t = (dict[n] as? [String: Any])?["type"] as? String ?? ""
+            if groupTypes.contains(t) { continue }
+            candidates.append(n)
+            if candidates.count >= 24 { break }
+        }
+        guard !candidates.isEmpty else { return }
+        let results = parallelDelays(candidates, concurrency: 8, timeoutMs: 3000)
+        guard let best = results.min(by: { $0.value < $1.value }), best.value > 0 else { return }
+        let bodyObj: [String: Any] = ["name": best.key]
+        if let bodyData = try? JSONSerialization.data(withJSONObject: bodyObj), let body = String(data: bodyData, encoding: .utf8) {
+            let r = ControllerHTTP.request("PUT", "/proxies/\(ControllerHTTP.urlEncode(gName))", body: body, timeout: 8)
+            if r.status == 204 || r.status == 200 {
+                lock.lock()
+                nodeSwitches += 1
+                currentNode = best.key
+                lastAction = "switch-node"
+                lastError = ""
+                lock.unlock()
+                AppLog.log("guard: switched \(cur) -> \(best.key) (\(best.value)ms)")
+                notifyUI { self.uiCurrentNode = best.key }
+            }
+        }
+    }
+
+    private func parallelDelays(_ names: [String], concurrency: Int, timeoutMs: Int) -> [String: Int] {
+        guard !names.isEmpty else { return [:] }
+        let q = DispatchQueue(label: "imrocket.delay.pool", attributes: .concurrent)
+        let resultLock = NSLock()
+        var out: [String: Int] = [:]
+        var nextIdx = 0
+        let group = DispatchGroup()
+        let workerCount = max(1, min(concurrency, names.count))
+        let stopDeadline = DispatchTime.now() + .milliseconds(Int(timeoutMs) + 4000)
+        for _ in 0..<workerCount {
+            group.enter()
+            q.async {
+                while true {
+                    if DispatchTime.now() >= stopDeadline { break }
+                    resultLock.lock()
+                    if nextIdx >= names.count {
+                        resultLock.unlock()
+                        break
+                    }
+                    let name = names[nextIdx]
+                    nextIdx += 1
+                    resultLock.unlock()
+                    let d = self.delayOf(name, timeoutMs: timeoutMs)
+                    resultLock.lock()
+                    if d > 0 { out[name] = d }
+                    resultLock.unlock()
+                }
+                group.leave()
+            }
+        }
+        _ = group.wait(timeout: .now() + .milliseconds(Int(timeoutMs) + 6000))
+        return out
+    }
+
+    // MARK: - 连接页：实时连接列表 / 断开
+
+    /// 拉一次 /connections，把明细映射成 UI 行（在主线程发布）
+    func fetchConnections() {
+        queue.async {
+            guard self.coreRunning else { DispatchQueue.main.async { self.uiConnectionRows = [] }; return }
+            guard let obj = ControllerHTTP.jsonObject("GET", "/connections", timeout: 3),
+                  let list = obj["connections"] as? [[String: Any]] else { return }
+            var rows: [ConnectionRow] = []
+            for c in list {
+                let id = (c["id"] as? String) ?? UUID().uuidString
+                let meta = (c["metadata"] as? [String: Any]) ?? [:]
+                let host = (meta["host"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (meta["destinationIP"] as? String) ?? ""
+                let port = String(describing: meta["destinationPort"] ?? "")
+                let chains = (c["chains"] as? [String]) ?? []
+                let chain = chains.joined(separator: " → ")
+                let rule = (c["rule"] as? String) ?? ""
+                let payload = (c["rulePayload"] as? String) ?? ""
+                let ruleText = payload.isEmpty ? rule : (rule + " " + payload)
+                let network = (c["network"] as? String) ?? ""
+                let process = (meta["process"] as? String) ?? ""
+                let up = (c["upload"] as? Int) ?? (c["upload"] as? NSNumber)?.intValue ?? 0
+                let down = (c["download"] as? Int) ?? (c["download"] as? NSNumber)?.intValue ?? 0
+                rows.append(ConnectionRow(id: id, host: host, port: port, rule: ruleText, chain: chain, network: network, process: process, upload: up, download: down))
+            }
+            DispatchQueue.main.async { self.uiConnectionRows = rows }
+        }
+    }
+
+    /// 断开一条连接（mihomo: DELETE /connections/{id}；sing-box 的 clash api 同样支持）
+    func closeConnection(_ id: String, completion: ((Bool) -> Void)? = nil) {
+        queue.async {
+            let path = "/connections/" + id.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
+            let r = ControllerHTTP.request("DELETE", path, timeout: 4)
+            let ok = r.status == 200 || r.status == 204
+            if ok { self.fetchConnectionsOnQueue() }
+            DispatchQueue.main.async { completion?(ok) }
+        }
+    }
+
+    /// 断开全部连接
+    func closeAllConnections(completion: ((Bool) -> Void)? = nil) {
+        queue.async {
+            let r = ControllerHTTP.request("DELETE", "/connections", timeout: 4)
+            let ok = r.status == 200 || r.status == 204
+            if ok { DispatchQueue.main.async { self.uiConnectionRows = [] } }
+            DispatchQueue.main.async { completion?(ok) }
+        }
+    }
+
+    /// 从连接一键生成规则：把 host 加入 customRules（DOMAIN-SUFFIX），重建并热载，立即生效
+    func addCustomRule(forHost host: String, target: String = "PROXY", completion: ((Bool, String) -> Void)? = nil) {
+        let h = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !h.isEmpty else { DispatchQueue.main.async { completion?(false, "无主机名") }; return }
+        queue.async {
+            var s = JSONFile.readDict(self.settingsPath)
+            var rules = (s["customRules"] as? [String]) ?? []
+            let isIp = h.range(of: "^[0-9.]+$", options: .regularExpression) != nil
+            let rule = (isIp ? "IP-CIDR," + h + "/32," : "DOMAIN-SUFFIX," + h + ",") + target
+            if rules.contains(where: { $0.replacingOccurrences(of: " ", with: "").lowercased() == rule.lowercased() }) {
+                DispatchQueue.main.async { completion?(true, "规则已存在") }
+                return
+            }
+            rules.insert(rule, at: 0)
+            s["customRules"] = rules
+            _ = JSONFile.write(self.settingsPath, s, permissions: 0o600)
+            let built = self.runWorkerRaw(["rebuild"], timeout: 90)
+            guard built.ok else {
+                // 回滚：还原原规则表，避免半成品
+                var back = JSONFile.readDict(self.settingsPath)
+                back["customRules"] = rules.filter { $0 != rule }
+                _ = JSONFile.write(self.settingsPath, back, permissions: 0o600)
+                let msg = self.lastErrorSnapshot()
+                DispatchQueue.main.async { completion?(false, msg.isEmpty ? "配置无效，已回滚" : msg) }
+                return
+            }
+            let applied = self.coreRunning ? self.hotReloadOrRestart() : true
+            self.refreshCoreState()
+            DispatchQueue.main.async {
+                self.dataRevision += 1
+                completion?(applied, applied ? "已添加规则：" + rule : "规则已保存但热载失败")
+            }
+        }
+    }
+
+    /// 在已在引擎队列中的上下文里直接拉取连接列表（不发 queue.async，避免嵌套排队）
+    private func fetchConnectionsOnQueue() {
+        guard let obj = ControllerHTTP.jsonObject("GET", "/connections", timeout: 3),
+              let list = obj["connections"] as? [[String: Any]] else { return }
+        var rows: [ConnectionRow] = []
+        for c in list {
+            let id = (c["id"] as? String) ?? UUID().uuidString
+            let meta = (c["metadata"] as? [String: Any]) ?? [:]
+            let host = (meta["host"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (meta["destinationIP"] as? String) ?? ""
+            let port = String(describing: meta["destinationPort"] ?? "")
+            let chain = ((c["chains"] as? [String]) ?? []).joined(separator: " → ")
+            let rule = (c["rule"] as? String) ?? ""
+            let payload = (c["rulePayload"] as? String) ?? ""
+            let ruleText = payload.isEmpty ? rule : (rule + " " + payload)
+            let network = (c["network"] as? String) ?? ""
+            let process = (meta["process"] as? String) ?? ""
+            let up = (c["upload"] as? Int) ?? (c["upload"] as? NSNumber)?.intValue ?? 0
+            let down = (c["download"] as? Int) ?? (c["download"] as? NSNumber)?.intValue ?? 0
+            rows.append(ConnectionRow(id: id, host: host, port: port, rule: ruleText, chain: chain, network: network, process: process, upload: up, download: down))
+        }
+        DispatchQueue.main.async { self.uiConnectionRows = rows }
+    }
+
+    // MARK: - 实时速率（仅窗口/Popover 可见时拉 /connections）
+
+    private func ratesTick() {
+        lock.lock()
+        let vis = visibleCount
+        let running = coreRunning
+        lock.unlock()
+        guard vis > 0 && running else { return }
+        let r = ControllerHTTP.request("GET", "/connections", timeout: 3)
+        guard r.status == 200, let obj = (try? JSONSerialization.jsonObject(with: r.data)) as? [String: Any] else { return }
+        let up = (obj["uploadTotal"] as? NSNumber)?.intValue ?? 0
+        let down = (obj["downloadTotal"] as? NSNumber)?.intValue ?? 0
+        let count = (obj["connections"] as? [Any])?.count ?? 0
+        let now = Date().timeIntervalSince1970
+        var upRate = 0, downRate = 0
+        if prevRateAt > 0, now > prevRateAt {
+            let dt = now - prevRateAt
+            upRate = Int(max(0, Double(up - prevUpload) / dt))
+            downRate = Int(max(0, Double(down - prevDownload) / dt))
+        }
+        prevUpload = up; prevDownload = down; prevRateAt = now
+        notifyUI {
+            self.uiUpRate = upRate
+            self.uiDownRate = downRate
+            self.uiConnections = count
+            var hist = self.uiRateHistory
+            hist.append(max(0, downRate))
+            if hist.count > 40 { hist.removeFirst(hist.count - 40) }
+            self.uiRateHistory = hist
+        }
+    }
+
+    // MARK: - 一次性 worker 调用（跑完即退，绝不常驻）
+
+    private func runWorker(_ args: [String], timeout: Double) -> Bool {
+        let res = runWorkerRaw(args, timeout: timeout)
+        return res.ok
+    }
+
+    private func runWorkerRaw(_ args: [String], timeout: Double) -> (ok: Bool, obj: [String: Any]?) {
+        let electron = EnvPaths.workerElectron
+        let script = EnvPaths.workerPath
+        let preload = EnvPaths.workerPreload
+        guard FileManager.default.fileExists(atPath: electron), FileManager.default.fileExists(atPath: script) else {
+            lock.lock(); lastError = "一次性 worker 未找到，请重新安装 iMrocket"; lock.unlock()
+            return (false, nil)
+        }
+        var fullArgs: [String] = []
+        if FileManager.default.fileExists(atPath: preload) { fullArgs += ["-r", preload] }
+        fullArgs.append(script)
+        fullArgs.append(contentsOf: args)
+        // 透传 IMROCKET_* 隔离/覆盖环境（如 IMROCKET_HELPER_SOCKET / IMROCKET_NETWORKSETUP），避免子 worker 逃逸到线上配置
+        var env = ProcessInfo.processInfo.environment.filter { $0.key.hasPrefix("IMROCKET_") }.mapValues { $0 }
+        env["ELECTRON_RUN_AS_NODE"] = "1"
+        env["IMROCKET_USER_DATA"] = userData
+        env["IMROCKET_RESOURCES_DIR"] = EnvPaths.resourcesDir
+        env["IMROCKET_WORKER"] = "1"
+        let r = Shell.run(electron, fullArgs, timeout: timeout, env: env)
+        var found: [String: Any]? = nil
+        for line in r.stdout.components(separatedBy: .newlines) where line.hasPrefix("__WORKER_JSON__") {
+            let payload = String(line.dropFirst("__WORKER_JSON__".count))
+            if let d = payload.data(using: .utf8), let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+                found = obj
+            }
+        }
+        let ok = r.status == 0 && (found?["ok"] as? Bool ?? true) && !r.timedOut
+        if !ok {
+            let rawMsg = (found?["error"] as? String) ?? (found?["message"] as? String) ?? r.stderr
+            let msg = rawMsg.replacingOccurrences(of: "\u{001B}\\[[0-9;]*m", with: "", options: .regularExpression)
+            lock.lock()
+            lastError = msg.isEmpty ? "后台任务执行失败" : String(msg.suffix(300))
+            lock.unlock()
+        }
+        return (ok, found)
+    }
+
+    private func reloadAfterWorkerChange() -> Bool {
+        var ok = true
+        if coreRunning {
+            ok = hotReloadOrRestart()
+            // 热重载后复核控制器可达：确保新配置确实已经生效进运行中的内核，而不是只改了磁盘文件
+            if ok { ok = ControllerHTTP.request("GET", "/version", timeout: 4).status == 200 }
+        } else if wantConnected {
+            ok = connectInternal()
+        }
+        refreshCoreState()
+        DispatchQueue.main.async { self.dataRevision += 1 }
+        return ok
+    }
+
+    // MARK: - 自动订阅更新（Swift 预检查，无到期订阅不唤醒 worker）
+
+    private func autoUpdateCheck() {
+        lock.lock(); if autoUpdateBusy { lock.unlock(); return }; lock.unlock()
+        let s = settings()
+        let minMin = (s["autoUpdateMin"] as? Int) ?? ((s["autoUpdateMin"] as? NSNumber)?.intValue ?? 0)
+        guard minMin >= 5 else { return }
+        let subs = JSONFile.readArray(userData + "/subscriptions.json")
+        let now = Date().timeIntervalSince1970 * 1000
+        let interval = Double(minMin) * 60 * 1000
+        var anyDue = false
+        for sub in subs {
+            if (sub["enabled"] as? Bool) == false { continue }
+            guard let url = sub["url"] as? String, !url.isEmpty else { continue }
+            let updatedMs: Double
+            if let ts = sub["lastCheckedAt"] as? String, let d = ISO8601DateFormatter().date(from: ts) {
+                updatedMs = d.timeIntervalSince1970 * 1000
+            } else if let s = sub["updatedAt"] as? String, let d = ISO8601DateFormatter().date(from: s) {
+                updatedMs = d.timeIntervalSince1970 * 1000
+            } else {
+                updatedMs = (sub["updatedAt"] as? NSNumber)?.doubleValue ?? (sub["updatedAt"] as? Double) ?? 0
+            }
+            if updatedMs <= 0 || now - updatedMs >= interval { anyDue = true; break }
+        }
+        guard anyDue else { return }
+        autoUpdateBusy = true
+        defer { autoUpdateBusy = false }
+        let res = runWorkerRaw(["update-subs", "--due-only", "1", "--via", "auto", "--core-running", coreRunning ? "1" : "0"], timeout: 240)
+        if res.ok, let o = res.obj, ((o["updated"] as? Int) ?? 0) > 0 {
+            lock.lock(); lastAction = "auto-update-subs"; lock.unlock()
+            reloadAfterWorkerChange()
+        }
+    }
+
+    // MARK: - 面向 UI 的公开异步方法
+
+    func switchMode(_ newMode: String, completion: ((Bool, String) -> Void)? = nil) {
+        queue.async {
+            let normalized = newMode.lowercased()
+            if ["rule", "global", "direct"].contains(normalized) && self.kernelKind() == "mihomo" {
+                let r = ControllerHTTP.request("PATCH", "/configs", body: "{\"mode\":\"\(normalized)\"}", timeout: 8)
+                if r.status == 204 || r.status == 200 {
+                    self.mode = normalized
+                    _ = self.updateSettings(["mode": normalized])
+                    self.refreshUIFlags()
+                    DispatchQueue.main.async { completion?(true, "") }
+                    return
+                }
+            }
+            // sing-box 或 scene 模式：更新设置后走 worker 全量重建 + 热重载/重启
+            _ = self.updateSettings(["mode": normalized])
+            if self.runWorker(["rebuild"], timeout: 120) {
+                if self.coreRunning { _ = self.hotReloadOrRestart() }
+                self.mode = normalized
+                self.refreshCoreState()
+                self.syncNodeAndModeFromCore()
+                DispatchQueue.main.async { completion?(true, "") }
+            } else {
+                let err = self.lastErrorSnapshot()
+                DispatchQueue.main.async { completion?(false, err) }
+            }
+        }
+    }
+
+    func setSystemProxy(_ on: Bool, completion: ((Bool, String) -> Void)? = nil) {
+        queue.async {
+            _ = self.updateSettings(["sysProxyOn": on])
+            if on {
+                if !self.coreRunning { _ = self.connectInternal() }
+                else {
+                    let ok = SysProxyManager.shared.apply(port: self.mixedPort())
+                    self.sysProxyOn = true
+                    self.sysProxyActive = ok || SysProxyManager.shared.ownProxyActive(self.mixedPort())
+                }
+            } else {
+                _ = SysProxyManager.shared.restore(currentPort: self.mixedPort())
+                self.sysProxyOn = false
+                self.sysProxyActive = SysProxyManager.shared.ownProxyActive(self.mixedPort())
+            }
+            self.refreshUIFlags()
+            let err = self.lastErrorSnapshot()
+            DispatchQueue.main.async { completion?(self.sysProxyActive == on || !on, err) }
+        }
+    }
+
+    func setTun(_ on: Bool, completion: ((Bool, String) -> Void)? = nil) {
+        queue.async {
+            self.setBusy(on ? "正在开启 TUN…" : "正在关闭 TUN…")
+            defer { self.setBusy("") }
+            let ok = self.setTunSync(on)
+            let err = self.lastErrorSnapshot()
+            DispatchQueue.main.async { completion?(ok, err) }
+        }
+    }
+
+    /// 必须在控制串行 queue 上调用（handleControlSync / setTun 内）
+    /// 检查系统是否被非本机 TUN/代理软件占用接管路由（fail-closed 前先确保 netstat 可执行成功）
+    private func externalTunOccupancyMessage() -> String? {
+        let r = Shell.run("/usr/sbin/netstat", ["-rn", "-f", "inet"], timeout: 5)
+        guard r.status == 0 else {
+            return "无法确认系统路由状态（netstat 探测失败），为安全起见暂不开 TUN"
+        }
+        let myPort = self.mixedPort()
+        _ = myPort
+        for raw in r.stdout.components(separatedBy: "\n") {
+            let cols = raw.split(separator: " ").map(String.init)
+            guard cols.count >= 4 else { continue }
+            let dest = cols[0]
+            let gw = cols[1]
+            // mihomo / Clash TUN 的接管路由：网关为 198.18.x.x / 198.19.x.x 或目的为 default/1/128.0/1 且落在 utun 上
+            let isFakeGateway = gw.hasPrefix("198.18.") || gw.hasPrefix("198.19.") || gw.hasPrefix("172.19.")
+            let isCatchAll = dest == "default" || dest == "0/0" || dest == "0.0.0.0/0" || dest == "1" || dest == "0/1" || dest == "0.0.0.0/1" || dest == "128.0/1" || dest == "128.0.0.0/1"
+            let iface = cols.first(where: { $0.hasPrefix("utun") || $0.hasPrefix("tun") || $0.hasPrefix("wg") }) ?? ""
+            if !iface.isEmpty && (isFakeGateway || isCatchAll) {
+                // 若已有本机 TUN 内核在跑（网关是 198.18.x.x 且 helper coreAlive），属于本机已有 TUN，不算外部冲突
+                if isFakeGateway && HelperBridge.status().coreAlive { continue }
+                return "系统路由已被其他代理或 VPN 接管（接口 \(iface)，目的 \(dest)，网关 \(gw)），请先关闭其它代理/VPN 后再开启 TUN"
+            }
+        }
+        return nil
+    }
+
+    private func tunStatusEnableFromCore() -> Bool? {
+        guard let cfg = ControllerHTTP.jsonObject("GET", "/configs", timeout: 3),
+              let tun = cfg["tun"] as? [String: Any] else { return nil }
+        return (tun["enable"] as? Bool) ?? ((tun["enable"] as? NSNumber)?.boolValue)
+    }
+
+    private func setTunSync(_ on: Bool, stack: String? = nil) -> Bool {
+        let prevTun = (self.settings()["tun"] as? [String: Any]) ?? [:]
+        let prevEnabled = (prevTun["enable"] as? Bool) ?? false
+        var tunDict = prevTun
+        tunDict["enable"] = on
+        if let st = stack, ["mixed", "system", "gvisor"].contains(st) { tunDict["stack"] = st }
+
+        if on {
+            // 1. 安全检查：无可用节点或未通过外部 TUN 占用检查时不开启（配置都没写、代理都没关）
+            if let occ = externalTunOccupancyMessage() {
+                lock.lock(); lastError = occ; lock.unlock()
+                publishFlags(lastErr: occ)
+                return false
+            }
+            // 2. 先落盘设置并重建 config.yaml（这是此前根因：只改 settings 不 rebuild，内核读的还是无 tun 段的旧配置）
+            _ = self.updateSettings(["tun": tunDict])
+            guard runWorker(["rebuild"], timeout: 60) else {
+                _ = self.updateSettings(["tun": prevTun])
+                let msg = lastErrorSnapshot()
+                lock.lock(); lastError = msg.isEmpty ? "TUN 配置生成或预校验失败" : msg; lock.unlock()
+                publishFlags(lastErr: lastErrorSnapshot())
+                return false
+            }
+        } else {
+            _ = self.updateSettings(["tun": tunDict])
+            guard runWorker(["rebuild"], timeout: 120) else {
+                // 关闭 TUN 时即便 rebuild 失败也优先还原系统代理保证不断网
+                _ = self.updateSettings(["tun": ["enable": false, "stack": tunDict["stack"] ?? "mixed"]])
+                return restoreSystemProxyAfterTunClose()
+            }
+        }
+
+        self.lock.lock(); self.tunEnabled = on; self.lock.unlock()
+
+        // 3. 仅当「root helper 内核已在跑且目标也是开 TUN」时尝试 PUT 热重载（切 stack/参数不重启进程）。
+        //    注意 mihomo 的 utun 生命周期绑定进程，关闭 TUN 靠热载不会销毁路由，必须停 root 内核换普通内核。
+        let hs = HelperBridge.status()
+        let directAlive = self.coreRunning && (self.corePid > 0 && self.pidAlive(self.corePid)) && !hs.coreAlive
+        if hs.coreAlive && on {
+            let body = "{\"path\":\"\(configFilePath())\"}"
+            let r = ControllerHTTP.request("PUT", "/configs?force=true", body: body, contentType: "application/json", timeout: 25)
+            if r.status == 200 || r.status == 204 {
+                Thread.sleep(forTimeInterval: 1.2)
+                if on {
+                    _ = self.updateSettings(["sysProxyOn": false, "nativeConnected": true])
+                    if SysProxyManager.shared.ownProxyActive(sysProxyApplyPort()) {
+                        _ = SysProxyManager.shared.restore(currentPort: mixedPort())
+                    }
+                    self.lock.lock()
+                    self.wantConnected = true; self.coreRunning = true; self.sysProxyOn = false; self.sysProxyActive = false
+                    self.tunActive = checkTunActive()
+                    let ok = self.tunActive
+                    if !ok { self.lastError = "TUN 配置已加载但系统路由尚未生效，请稍候查看状态" }
+                    self.lock.unlock()
+                    self.refreshUIFlags()
+                    return ok
+                } else {
+                    return restoreSystemProxyAfterTunClose()
+                }
+            }
+            // 热载失败继续走重启路径（热重载仅 best-effort，重启兜底保证配置生效）
+        }
+
+        if on {
+            _ = self.updateSettings(["sysProxyOn": false])
+            if directAlive {
+                // 从普通用户内核切到 TUN：先优雅停普通内核，再由 helper 拉 root 内核
+                stopDirectChild()
+            } else {
+                stopDirectChild()
+                _ = HelperBridge.command("STOP", timeout: 10)
+            }
+            _ = SysProxyManager.shared.restore(currentPort: mixedPort())
+            lock.lock(); corePid = 0; self.sysProxyActive = false; self.sysProxyOn = false; lock.unlock()
+            let started = startCoreViaHelper() && waitForCore(timeout: 22)
+            if started {
+                corePid = helperCorePid()
+                savePid(corePid)
+                lock.lock(); coreRunning = true; wantConnected = true; lock.unlock()
+                Thread.sleep(forTimeInterval: 1.2)
+                let ta = checkTunActive() || tunStatusEnableFromCore() == true
+                lock.lock(); tunActive = ta; lock.unlock()
+                applyPostCoreConnectedState(loadSettingsAfter(), tunOn: true)
+                lock.lock()
+                let ok = tunActive
+                if !ok { lastError = "TUN 内核已启动但未检测到系统接管路由，已回退系统代理" }
+                lock.unlock()
+                if ok { publishFlags(lastErr: ""); return true }
+            }
+            // 失败回滚：停掉未生效的 TUN 内核、还原 settings 并回退到普通内核 + 系统代理（绝不把用户留在断网态）
+            _ = HelperBridge.command("STOP", timeout: 10)
+            stopDirectChild()
+            tunDict["enable"] = false
+            _ = self.updateSettings(["tun": tunDict, "sysProxyOn": true, "nativeConnected": true])
+            lock.lock(); tunEnabled = false; wantConnected = true; lock.unlock()
+            let rebuildBack = runWorker(["rebuild"], timeout: 60)
+            let restoredCore = rebuildBack && (startCoreDirect() && waitForCore(timeout: 15))
+            if restoredCore {
+                corePid = findCorePid()
+                savePid(corePid)
+                lock.lock(); coreRunning = true; lock.unlock()
+            }
+            let proxyOk = SysProxyManager.shared.apply(port: sysProxyApplyPort())
+            lock.lock()
+            sysProxyOn = true; sysProxyActive = proxyOk; tunActive = false
+            let errMsg = lastError.isEmpty ? "TUN 启动失败，已自动回退到系统代理并恢复网络" : (lastError + "（已自动回退系统代理）")
+            lastError = errMsg
+            lock.unlock()
+            refreshUIFlags()
+            return false
+        } else {
+            // 关闭 TUN：先停掉持有 utun 的 helper 内核并确认路由释放，再拉起普通内核并恢复系统代理
+            if hs.coreAlive {
+                _ = HelperBridge.command("STOP", timeout: 12)
+                Thread.sleep(forTimeInterval: 0.8)
+            }
+            lock.lock(); coreRunning = false; corePid = 0; tunActive = false; lock.unlock()
+            _ = prevEnabled
+            return restoreSystemProxyAfterTunClose()
+        }
+    }
+
+    private func restoreSystemProxyAfterTunClose() -> Bool {
+        if !wantConnected && !((settings()["nativeConnected"] as? Bool) ?? false) {
+            _ = SysProxyManager.shared.restore(currentPort: mixedPort())
+            _ = updateSettings(["sysProxyOn": false])
+            lock.lock(); sysProxyOn = false; sysProxyActive = false; tunActive = false; coreRunning = false; corePid = 0; lock.unlock()
+            refreshUIFlags()
+            return true
+        }
+        // 确保非提权内核在跑（root 内核退出后普通直连内核接管系统代理）
+        if !coreRunning || corePid <= 0 || !pidAlive(corePid) {
+            if startCoreDirect() && waitForCore(timeout: 12) {
+                corePid = findCorePid() > 0 ? findCorePid() : corePid
+                savePid(corePid)
+                lock.lock(); coreRunning = true; lock.unlock()
+            }
+        }
+        let ok = SysProxyManager.shared.apply(port: sysProxyApplyPort())
+        _ = updateSettings(["sysProxyOn": true, "nativeConnected": true])
+        lock.lock()
+        sysProxyOn = true; sysProxyActive = ok || SysProxyManager.shared.ownProxyActive(sysProxyApplyPort())
+        tunActive = false; wantConnected = true
+        lock.unlock()
+        refreshUIFlags()
+        // 关闭 TUN 成功的主标准是 TUN 路由已撤除且配置已回退；网络接口名查询偶发失败不应让关闭操作整体报错
+        return true
+    }
+
+    /// Studio 保存设置后委托原生壳应用：统一由原生壳重建配置并热载/重启/切 TUN，Studio 绝不直接操作内核进程与系统代理。
+    private func applyExternalSettingsSync(restart: Bool) -> (Bool, String) {
+        let s = settings()
+        let newMode = ((s["mode"] as? String) ?? "rule").lowercased()
+        if ["rule", "global", "direct", "scene"].contains(newMode) {
+            lock.lock(); mode = newMode; lock.unlock()
+        }
+        DispatchQueue.main.async { [weak self] in self?.onSettingsChanged?() }
+        let built = runWorkerRaw(["rebuild"], timeout: 100)
+        guard built.ok else {
+            let msg = lastErrorSnapshot()
+            return (false, msg.isEmpty ? "配置构建失败" : msg)
+        }
+        let tunWant = ((s["tun"] as? [String: Any])?["enable"] as? Bool) ?? false
+        if tunWant != tunEnabled || tunWant != tunActive {
+            let ok = setTunSync(tunWant)
+            return (ok, ok ? "" : lastErrorSnapshot())
+        }
+        if !coreRunning {
+            if restart || wantConnected || ((s["nativeConnected"] as? Bool) ?? false) {
+                let ok = connectInternal()
+                return (ok, ok ? "" : lastErrorSnapshot())
+            }
+            return (true, "")
+        }
+        let ok = restart ? restartCoreInternal() : hotReloadOrRestart()
+        refreshUIFlags()
+        return (ok, ok ? "" : lastErrorSnapshot())
+    }
+
+    func setLaunchAtLogin(_ enabled: Bool) {
+        let label = "com.imengichao.imrocket"
+        let dir = NSHomeDirectory() + "/Library/LaunchAgents"
+        let plistPath = dir + "/" + label + ".plist"
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let uid = String(getuid())
+        if enabled {
+            let exe = Bundle.main.bundlePath + "/Contents/MacOS/iMrocketNative"
+            let plist: [String: Any] = [
+                "Label": label,
+                "ProgramArguments": [exe, "--menubar"],
+                "RunAtLoad": true,
+                "ProcessType": "Background"
+            ]
+            if let data = try? PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0) {
+                try? data.write(to: URL(fileURLWithPath: plistPath), options: .atomic)
+                _ = Shell.run("/bin/launchctl", ["bootout", "gui/\(uid)/\(label)"], timeout: 5)
+                _ = Shell.run("/bin/launchctl", ["bootstrap", "gui/\(uid)", plistPath], timeout: 5)
+            }
+        } else {
+            _ = Shell.run("/bin/launchctl", ["bootout", "gui/\(uid)/\(label)"], timeout: 5)
+            try? FileManager.default.removeItem(atPath: plistPath)
+        }
+    }
+
+    func isLaunchAtLoginEnabled() -> Bool {
+        FileManager.default.fileExists(atPath: NSHomeDirectory() + "/Library/LaunchAgents/com.imengichao.imrocket.plist")
+    }
+
+    func fetchNodes(completion: @escaping ([NodeItem], String, String) -> Void) {
+        queue.async {
+            var items: [NodeItem] = []
+            var groupName = self.groupNowName()
+            var current = self.currentNodeNameSnapshot()
+            if self.coreRunning, let p = ControllerHTTP.jsonObject("GET", "/proxies", timeout: 6) {
+                let dict = p["proxies"] as? [String: Any] ?? [:]
+                groupName = self.selectorGroupName(proxies: dict)
+                let grp = dict[groupName] as? [String: Any] ?? [:]
+                current = (grp["now"] as? String) ?? current
+                let all = grp["all"] as? [String] ?? []
+                let groupTypes: Set<String> = ["Selector", "URLTest", "Fallback", "LoadBalance", "Relay"]
+                for n in all {
+                    let t = (dict[n] as? [String: Any])?["type"] as? String ?? ""
+                    if groupTypes.contains(t) { continue }
+                    let histArr = (dict[n] as? [String: Any])?["history"] as? [[String: Any]] ?? []
+                    let lastDelay = histArr.last.flatMap { ($0["delay"] as? Int) ?? ($0["delay"] as? NSNumber)?.intValue }
+                    items.append(NodeItem(id: n, name: n, type: t, delay: (lastDelay ?? 0) > 0 ? lastDelay : nil, isCurrent: n == current))
+                }
+            }
+            DispatchQueue.main.async { completion(items, groupName, current) }
+        }
+    }
+
+    /// 单个节点测速（供节点详情、长按预览或点击延迟胶囊即时刷新）
+    func testSingleDelay(_ name: String, completion: @escaping (Int) -> Void) {
+        queue.async {
+            let d = self.delayOf(name, timeoutMs: 4000)
+            DispatchQueue.main.async { completion(d) }
+        }
+    }
+
+    private func groupNowName() -> String {
+        lock.lock(); defer { lock.unlock() }
+        return groupNow
+    }
+
+    func selectNode(_ name: String, group: String? = nil, completion: ((Bool) -> Void)? = nil) {
+        queue.async {
+            let g = group ?? self.groupNowName()
+            guard let bodyData = try? JSONSerialization.data(withJSONObject: ["name": name]),
+                  let body = String(data: bodyData, encoding: .utf8) else {
+                DispatchQueue.main.async { completion?(false) }
+                return
+            }
+            let r = ControllerHTTP.request("PUT", "/proxies/\(ControllerHTTP.urlEncode(g))", body: body, timeout: 10)
+            let ok = r.status == 204 || r.status == 200
+            if ok {
+                self.lock.lock(); self.currentNode = name; self.lock.unlock()
+                self.refreshUIFlags()
+                self.notifyUI { self.uiCurrentNode = name }
+            }
+            DispatchQueue.main.async { completion?(ok) }
+        }
+    }
+
+    func testDelays(_ names: [String], completion: @escaping ([String: Int]) -> Void) {
+        queue.async {
+            // 单测调用或后台批量：并发上限 10
+            let map = self.parallelDelays(names, concurrency: 10, timeoutMs: 5000)
+            DispatchQueue.main.async { completion(map) }
+        }
+    }
+
+    func pickFastest(completion: ((Bool, String, Int) -> Void)? = nil) {
+        queue.async {
+            let (ok, name, d) = self.pickFastestSync()
+            DispatchQueue.main.async { completion?(ok, name, d) }
+        }
+    }
+
+    private func pickFastestSync() -> (Bool, String, Int) {
+        guard coreRunning, let p = ControllerHTTP.jsonObject("GET", "/proxies", timeout: 6) else { return (false, "", -1) }
+        let dict = p["proxies"] as? [String: Any] ?? [:]
+        let gName = selectorGroupName(proxies: dict)
+        guard let grp = dict[gName] as? [String: Any], let all = grp["all"] as? [String] else { return (false, "", -1) }
+        let groupTypes: Set<String> = ["Selector", "URLTest", "Fallback", "LoadBalance", "Relay"]
+        let special: Set<String> = ["DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE", "GLOBAL"]
+        var candidates: [String] = []
+        for n in all {
+            if special.contains(n) { continue }
+            let t = (dict[n] as? [String: Any])?["type"] as? String ?? ""
+            if groupTypes.contains(t) { continue }
+            candidates.append(n)
+        }
+        if candidates.isEmpty { return (false, "", -1) }
+        var delays: [String: Int] = [:]
+        // 优先用内核原生分组并发测速接口（几秒内测完全组）
+        let gr = ControllerHTTP.request("GET", "/group/\(ControllerHTTP.urlEncode(gName))/delay?url=\(ControllerHTTP.urlEncode("https://www.gstatic.com/generate_204"))&timeout=4000", timeout: 45)
+        if gr.status == 200, let obj = (try? JSONSerialization.jsonObject(with: gr.data)) as? [String: Any] {
+            for (k, v) in obj where v is NSNumber {
+                let d = (v as? NSNumber)?.intValue ?? 0
+                if d > 0 { delays[k] = d }
+            }
+        }
+        if delays.isEmpty {
+            delays = parallelDelays(Array(candidates.prefix(80)), concurrency: 12, timeoutMs: 4000)
+        }
+        guard let best = delays.min(by: { $0.value < $1.value }) else { return (false, "", -1) }
+        let bodyData = try? JSONSerialization.data(withJSONObject: ["name": best.key])
+        let body = bodyData.flatMap { String(data: $0, encoding: .utf8) } ?? "{\"name\":\"DIRECT\"}"
+        let r = ControllerHTTP.request("PUT", "/proxies/\(ControllerHTTP.urlEncode(gName))", body: body, timeout: 10)
+        if r.status == 204 || r.status == 200 {
+            lock.lock(); currentNode = best.key; lock.unlock()
+            notifyUI { self.uiCurrentNode = best.key }
+            return (true, best.key, best.value)
+        }
+        return (false, "", -1)
+    }
+
+    func testHealth(limit: Int) -> [String: Any] {
+        guard coreRunning, let p = ControllerHTTP.jsonObject("GET", "/proxies", timeout: 6) else {
+            return ["ok": false, "tested": 0, "alive": 0, "dead": 0, "total": 0, "available": 0, "top": [], "message": "内核未运行或控制器不可达"]
+        }
+        let dict = p["proxies"] as? [String: Any] ?? [:]
+        let gName = selectorGroupName(proxies: dict)
+        let grp = dict[gName] as? [String: Any] ?? [:]
+        let all = grp["all"] as? [String] ?? []
+        let groupTypes: Set<String> = ["Selector", "URLTest", "Fallback", "LoadBalance", "Relay"]
+        let special: Set<String> = ["DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE", "GLOBAL"]
+        var candidates: [String] = []
+        for n in all {
+            if special.contains(n) { continue }
+            let t = (dict[n] as? [String: Any])?["type"] as? String ?? ""
+            if groupTypes.contains(t) { continue }
+            candidates.append(n)
+            if candidates.count >= 50 { break }
+        }
+        let delays = parallelDelays(candidates, concurrency: 10, timeoutMs: 4000)
+        let sorted = delays.sorted { $0.value < $1.value }
+        let topN = Array(sorted.prefix(max(1, min(limit > 0 ? limit : 10, 50)))).map { ["name": $0.key, "delay": $0.value] as [String: Any] }
+        let cur = currentNodeNameSnapshot()
+        let curDelay = delays[cur] ?? 0
+        var out: [String: Any] = [
+            "ok": true,
+            "tested": candidates.count,
+            "alive": delays.count,
+            "dead": max(0, candidates.count - delays.count),
+            "total": candidates.count,
+            "available": delays.count,
+            "current": cur,
+            "currentDelay": curDelay,
+            "top": topN
+        ]
+        if let first = topN.first { out["fastest"] = first }
+        return out
+    }
+
+    func autoHeal() -> [String: Any] {
+        let t0 = Date()
+        func msElapsed() -> Int { max(0, Int(Date().timeIntervalSince(t0) * 1000)) }
+        func trafficCaptured(_ st: [String: Any]) -> Bool {
+            if (st["tunActive"] as? Bool) == true { return true }
+            if (st["sysProxyOn"] as? Bool) != true { return false }
+            return (st["sysProxyActive"] as? Bool) == true
+        }
+        func remainingIssues(_ st: [String: Any]) -> [String] {
+            var out: [String] = []
+            let cr = (st["coreRunning"] as? Bool) ?? false
+            let direct = (st["mode"] as? String) == "direct"
+            if !cr { out.append("内核未运行") }
+            if cr && !direct && !trafficCaptured(st) { out.append("流量未被系统代理或 TUN 接管") }
+            if cr && !direct && (st["sysProxyOn"] as? Bool ?? true) && (st["tunActive"] as? Bool) != true && (st["sysProxyActive"] as? Bool) == false {
+                out.append("系统代理未生效")
+            }
+            if cr && !direct && (st["node"] as? String ?? "").trimmingCharacters(in: .whitespaces).isEmpty {
+                out.append("没有可用节点")
+            }
+            return out
+        }
+        func step(_ action: String, _ ok: Bool, _ detail: String) -> [String: Any] {
+            return ["action": action, "ok": ok, "detail": detail]
+        }
+
+        let before = statusDict()
+        var steps: [[String: Any]] = []
+
+        if (before["mode"] as? String) == "direct" {
+            return ["ok": true, "repaired": true, "changed": false, "summary": "当前为直连模式，无需自愈", "steps": steps, "before": before, "after": before, "remaining": [], "durationMs": msElapsed()]
+        }
+
+        var after = before
+        let needConnect = (before["coreRunning"] as? Bool) != true || !trafficCaptured(before) || ((before["sysProxyOn"] as? Bool ?? true) && (before["sysProxyActive"] as? Bool) == false && (before["tunActive"] as? Bool) != true)
+        if needConnect {
+            let ok = connectInternal()
+            steps.append(step("connect", ok, ok ? "已开启连接" : (lastErrorSnapshot().isEmpty ? "开启连接失败" : lastErrorSnapshot())))
+            after = statusDict()
+        }
+
+        if (after["coreRunning"] as? Bool) != true {
+            let rem = remainingIssues(after)
+            return ["ok": true, "repaired": false, "changed": steps.contains { ($0["ok"] as? Bool) == true }, "summary": "内核未能启动，需要人工检查内核日志或管理员授权", "steps": steps, "before": before, "after": after, "remaining": rem, "durationMs": msElapsed()]
+        }
+
+        let nodeName = (after["node"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+        var needFastest = nodeName.isEmpty
+        if !needFastest {
+            let d = delayOf(nodeName, timeoutMs: 4000)
+            if d <= 0 { needFastest = true }
+        }
+
+        if needFastest {
+            let (ok, name, d) = pickFastestSync()
+            if ok {
+                steps.append(step("pick_fastest", true, "已切换到最低延迟节点：\(name)（\(d)ms）"))
+            } else {
+                steps.append(step("pick_fastest", false, "没有可用节点"))
+                disconnectInternal(clearPreference: true)
+                steps.append(step("disconnect", true, "全部节点不可用，已断开代理并还原直连"))
+            }
+            after = statusDict()
+        }
+
+        let disconnectedFallback = steps.contains { ($0["action"] as? String) == "disconnect" && ($0["ok"] as? Bool) == true }
+        let rem = disconnectedFallback ? ["全部节点不可用，已还原直连"] : remainingIssues(after)
+        var summary = "网络已恢复正常"
+        if disconnectedFallback { summary = "全部节点不可用，已断开代理并还原直连" }
+        else if steps.isEmpty { summary = "连接状态正常，无需修复" }
+        else if !rem.isEmpty { summary = "已完成部分修复，仍有待处理项：" + rem.joined(separator: "；") }
+        else if steps.contains(where: { ($0["action"] as? String) == "pick_fastest" && ($0["ok"] as? Bool) == true }) { summary = "已自动切换到可用节点" }
+
+        return [
+            "ok": true,
+            "repaired": !disconnectedFallback && rem.isEmpty,
+            "changed": steps.contains { ($0["ok"] as? Bool) == true },
+            "summary": summary,
+            "steps": steps,
+            "before": before,
+            "after": after,
+            "remaining": rem,
+            "durationMs": msElapsed()
+        ]
+    }
+
+    private func refreshUIFlagsSync() {
+        let cr = coreRunning
+        notifyUI { self.uiCoreRunning = cr }
+    }
+
+    // MARK: - 控制 Socket 路由（与 MCP / CLI / URL Scheme 完全兼容）
+
+    func dispatchControl(method: String, path: String, params: [String: String]) -> (Int, [String: Any]) {
+        let p = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let segs = p.components(separatedBy: "/").filter { !$0.isEmpty }
+        let head = segs.first ?? ""
+
+        // 简单快路径直接读锁内快照
+        if method == "GET" {
+            if head == "ping" {
+                return (200, ["ok": true, "service": "imrocket", "pid": Int(getpid())])
+            }
+            if head == "status" {
+                return (200, statusDict())
+            }
+            if head == "kernel-update-status" {
+                return (200, ["ok": true, "status": kernelUpdateStatusSnapshot()])
+            }
+            if head == "guard" {
+                return (200, guardDict())
+            }
+        }
+        if head == "show" {
+            // 唤醒窗口不排引擎串行网络队列，避免测速/自愈进行中唤醒卡顿或客户端超时断开
+            DispatchQueue.main.async { [weak self] in self?.onShowMainWindow?() }
+            return (200, ["ok": true])
+        }
+        if head == "quit" || head == "exit" {
+            // 彻底退出：走 NSApp.terminate → applicationShouldTerminate → shutdownForQuit 的完整清理链
+            // （停内核、还原系统代理、停断网保护、通知 Studio 退出并兜底回收、释放单实例锁）
+            DispatchQueue.main.async { NSApp.terminate(nil) }
+            return (200, ["ok": true, "message": "正在彻底退出 iMrocket"])
+        }
+        if head == "remotelink" {
+            // RemoteLink 启停与查询走独立控制队列，带排队/等待上限，绝不占用 imrocket.engine 串行队列
+            let enqueuedAt = Date()
+            let sem = DispatchSemaphore(value: 0)
+            let box = ResultBox()
+            rlControlQueue.async { [self] in
+                defer { sem.signal() }
+                if Date().timeIntervalSince(enqueuedAt) > 8 {
+                    box.result = (408, ["ok": false, "error": "remotelink 排队超时已丢弃", "dropped": true])
+                    return
+                }
+                RemoteLinkManager.shared.syncNow(self.settings())
+                box.result = (200, RemoteLinkManager.shared.info())
+            }
+            if sem.wait(timeout: .now() + 12) == .timedOut {
+                return (504, ["ok": false, "error": "remotelink 响应超时"])
+            }
+            return box.result
+        }
+
+        // 只读测速巡检走独立队列 + 过期排队丢弃，绝不占用引擎串行控制队列（防连接/模式/唤醒被慢测速拖死）
+        if head == "health" {
+            let lim = Int(params["limit"] ?? "10") ?? 10
+            healthCacheLock.lock()
+            if let c = healthCache, c.limit == lim, Date().timeIntervalSince(c.at) < 8 {
+                healthCacheLock.unlock()
+                return (200, c.result)
+            }
+            healthCacheLock.unlock()
+            let enqueuedAt = Date()
+            let sem = DispatchSemaphore(value: 0)
+            let box = ResultBox()
+            healthQueue.async { [self] in
+                defer { sem.signal() }
+                if Date().timeIntervalSince(enqueuedAt) > 6 {
+                    box.result = (408, ["ok": false, "error": "health 排队超时已丢弃", "dropped": true])
+                    return
+                }
+                let r = handleControlSync(method: method, head: head, segs: segs, params: params)
+                box.result = r
+                if r.0 == 200, (r.1["ok"] as? Bool) != false {
+                    healthCacheLock.lock(); healthCache = (lim, Date(), r.1); healthCacheLock.unlock()
+                }
+            }
+            if sem.wait(timeout: .now() + 30) == .timedOut {
+                return (504, ["ok": false, "error": "health 超时"])
+            }
+            return box.result
+        }
+        if head == "delay" {
+            let enqueuedAt = Date()
+            let sem = DispatchSemaphore(value: 0)
+            let box = ResultBox()
+            probeQueue.async { [self] in
+                defer { sem.signal() }
+                if Date().timeIntervalSince(enqueuedAt) > 8 {
+                    box.result = (408, ["ok": false, "error": "delay 排队超时已丢弃", "dropped": true])
+                    return
+                }
+                box.result = handleControlSync(method: method, head: head, segs: segs, params: params)
+            }
+            if sem.wait(timeout: .now() + 20) == .timedOut {
+                return (504, ["ok": false, "error": "delay 超时"])
+            }
+            return box.result
+        }
+
+        // 其余操作排入引擎串行队列；只读/非关键请求超时排队丢弃，但「开关连接 / 开关 TUN / 开关系统代理」等用户主动操作永不丢弃！
+        let enqueuedAt = Date()
+        let isCriticalControl = ["on", "off", "tun", "sysproxy", "kernel", "restart", "apply-settings", "rebuild"].contains(head)
+        let maxQueueWait: Double = isCriticalControl ? 9999 : (["best", "autoheal"].contains(head) ? 30.0 : 20.0)
+        let sem = DispatchSemaphore(value: 0)
+        let box = ResultBox()
+        queue.async { [self] in
+            if Date().timeIntervalSince(enqueuedAt) > maxQueueWait {
+                box.result = (408, ["ok": false, "error": "控制队列繁忙，过期请求已丢弃", "dropped": true])
+                sem.signal()
+                return
+            }
+            box.result = self.handleControlSync(method: method, head: head, segs: segs, params: params)
+            sem.signal()
+        }
+        let w = sem.wait(timeout: .now() + (isCriticalControl ? 240 : 200))
+        if w == .timedOut {
+            return (504, ["ok": false, "error": "操作超时"])
+        }
+        return box.result
+    }
+
+    final class ResultBox: @unchecked Sendable { var result: (Int, [String: Any]) = (500, ["ok": false, "error": "internal"]) }
+
+    private func statusDict() -> [String: Any] {
+        lock.lock()
+        let cr = coreRunning, cp = Int(corePid), cv = coreVersion, m = mode, nd = currentNode, g = groupNow
+        let spOn = sysProxyOn, spAct = sysProxyActive, tOn = tunEnabled, tAct = tunActive, ex = exitIp, exP = exitProbing
+        lock.unlock()
+        let k = kernelKind()
+        return [
+            "ok": true,
+            "app": "iMrocket",
+            "version": (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.5.0",
+            "pid": Int(getpid()),
+            "coreRunning": cr,
+            "corePid": cp,
+            "coreVersion": cv,
+            "mode": m,
+            "node": nd,
+            "groupNow": g,
+            "nodePath": nd.isEmpty ? [] : [nd],
+            "kernel": k,
+            "sysProxyOn": spOn,
+            "sysProxyActive": spAct,
+            "tunEnabled": tOn,
+            "tunActive": tAct,
+            "exitIp": ex,
+            "exitProbing": exP,
+            "timestamp": nowMs()
+        ]
+    }
+
+    private func guardDict() -> [String: Any] {
+        lock.lock()
+        defer { lock.unlock() }
+        return [
+            "ok": true,
+            "running": guardRunning,
+            "ticks": ticks,
+            "coreRestarts": coreRestarts,
+            "nodeSwitches": nodeSwitches,
+            "proxyRestores": proxyRestores,
+            "proxyReapplies": proxyReapplies,
+            "lastCheckAt": lastCheckAt,
+            "lastAction": lastAction,
+            "lastError": lastError
+        ]
+    }
+
+    private func handleControlSync(method: String, head: String, segs: [String], params: [String: String]) -> (Int, [String: Any]) {
+        let writeAction = (method == "POST" || method == "GET")
+        if writeAction {
+            switch head {
+            case "on":
+                let ok = connectInternal()
+                return (ok ? 200 : 500, ["ok": ok, "status": ok ? "connected" : "failed"])
+            case "off":
+                disconnectInternal(clearPreference: true)
+                return (200, ["ok": true, "status": "disconnected"])
+            case "kernel-update":
+                let r = startKernelUpdate()
+                return (r.0 ? 200 : 500, ["ok": r.0, "message": r.1])
+            case "kernel":
+                let rawK = (params["value"] ?? params["kernel"] ?? (segs.count > 1 ? segs[1] : "mihomo")).lowercased()
+                let kr = setKernelOnQueue(rawK.contains("sing") ? "sing-box" : "mihomo")
+                return (kr.0 ? 200 : 500, ["ok": kr.0, "message": kr.1])
+            case "restart":
+                let ok = restartCoreInternal()
+                return (ok ? 200 : 500, ["ok": ok])
+            case "rebuild":
+                let ok = runWorker(["rebuild"], timeout: 120)
+                let applied = ok ? (coreRunning ? hotReloadOrRestart() : true) : false
+                return (applied ? 200 : 500, ["ok": applied, "message": applied ? "" : lastErrorSnapshot()])
+            case "apply-settings":
+                let r = applyExternalSettingsSync(restart: params["restart"] == "1" || params["restart"] == "true")
+                return (r.0 ? 200 : 500, ["ok": r.0, "message": r.1])
+            case "tun":
+                let raw = (params["enable"] ?? params["value"] ?? (segs.count > 1 ? segs[1] : "0")).lowercased()
+                let on = (raw == "1" || raw == "true" || raw == "on")
+                let stack = params["stack"]
+                let ok = setTunSync(on, stack: stack)
+                return (ok ? 200 : 500, ["ok": ok, "tun": tunActive, "message": ok ? "" : lastErrorSnapshot()])
+            case "mode":
+                let raw = params["value"] ?? params["mode"] ?? (segs.count > 1 ? segs[1] : "rule")
+                let val = raw.lowercased()
+                guard ["rule", "global", "direct", "scene"].contains(val) else {
+                    return (400, ["ok": false, "message": "用法：imrocket mode <rule|global|direct|scene>"])
+                }
+                let r = modeSync(val)
+                return (r.0 ? 200 : 500, ["ok": r.0, "mode": val, "message": r.1])
+            case "node":
+                let name = params["name"] ?? (segs.count > 1 ? segs[1] : "")
+                if name.isEmpty { return (400, ["ok": false, "message": "用法：imrocket node <节点名>"]) }
+                let (ok, msg) = switchNodeSync(name)
+                return (ok ? 200 : 500, ["ok": ok, "node": name, "message": msg])
+            case "autoheal":
+                return (200, autoHeal())
+            default:
+                break
+            }
+        }
+        switch head {
+        case "nodes" where method == "GET":
+            if !coreRunning { return (200, ["ok": true, "group": groupNowName(), "current": "", "currentNode": "", "nodes": []]) }
+            let p = ControllerHTTP.jsonObject("GET", "/proxies", timeout: 6) ?? [:]
+            let dict = p["proxies"] as? [String: Any] ?? [:]
+            let gName = selectorGroupName(proxies: dict)
+            let grp = dict[gName] as? [String: Any] ?? [:]
+            let all = (grp["all"] as? [String]) ?? []
+            let cur = (grp["now"] as? String) ?? currentNodeNameSnapshot()
+            return (200, ["ok": true, "group": gName, "current": cur, "currentNode": currentNodeNameSnapshot(), "nodes": all])
+        case "delay" where writeAction:
+            let name = params["name"] ?? params["node"] ?? (segs.count > 1 ? segs[1] : "")
+            guard !name.isEmpty else { return (400, ["ok": false, "message": "用法：imrocket delay <节点名>"]) }
+            let d = delayOf(name, timeoutMs: 6000)
+            return (200, d > 0 ? ["ok": true, "name": name, "delay": d] : ["ok": false, "name": name, "delay": 0])
+        case "best" where writeAction:
+            let (ok, name, d) = pickFastestSync()
+            return (200, ok ? ["ok": true, "name": name, "delay": d] : ["ok": false, "error": "未找到可用节点"])
+        case "health" where writeAction:
+            let lim = Int(params["limit"] ?? "10") ?? 10
+            return (200, testHealth(limit: lim))
+        default:
+            break
+        }
+        return (404, ["ok": false, "error": "未知路由 \(method) /\(head)"])
+    }
+
+    private func modeSync(_ newMode: String) -> (Bool, String) {
+        let normalized = newMode.lowercased()
+        if ["rule", "global", "direct"].contains(normalized) && kernelKind() == "mihomo" {
+            let r = ControllerHTTP.request("PATCH", "/configs", body: "{\"mode\":\"\(normalized)\"}", timeout: 8)
+            if r.status == 204 || r.status == 200 {
+                lock.lock(); mode = normalized; lock.unlock()
+                _ = updateSettings(["mode": normalized])
+                refreshUIFlags()
+                return (true, "")
+            }
+        }
+        _ = updateSettings(["mode": normalized])
+        if runWorker(["rebuild"], timeout: 60) {
+            if coreRunning && !hotReloadOrRestart() {
+                return (false, "模式配置已写入，但应用到内核失败：" + lastErrorSnapshot())
+            }
+            lock.lock(); mode = normalized; lock.unlock()
+            refreshCoreState()
+            syncNodeAndModeFromCore()
+            return (true, coreRunning ? "" : "模式已保存，开启连接后生效")
+        }
+        return (false, lastErrorSnapshot())
+    }
+
+    private func switchNodeSync(_ name: String) -> (Bool, String) {
+        let g = groupNowName()
+        let bodyData = try? JSONSerialization.data(withJSONObject: ["name": name])
+        guard let body = bodyData.flatMap({ String(data: $0, encoding: .utf8) }) else { return (false, "编码失败") }
+        let r = ControllerHTTP.request("PUT", "/proxies/\(ControllerHTTP.urlEncode(g))", body: body, timeout: 10)
+        let ok = r.status == 204 || r.status == 200
+        if ok {
+            lock.lock(); currentNode = name; lock.unlock()
+            refreshUIFlags()
+            notifyUI { self.uiCurrentNode = name }
+        }
+        return (ok, ok ? "" : "控制器切换失败，节点名可能不存在")
+    }
+
+    // MARK: - URL Scheme（imrocket://、shadowrocket://、sub://）
+
+    func handleScheme(_ urlStr: String) {
+        guard let comps = URLComponents(string: urlStr) else { return }
+        let host = (comps.host ?? "").lowercased()
+        let q = URLQueryItem.values(from: comps.queryItems ?? [])
+        if host == "connect" {
+            setConnected(true)
+            if q["autoclose"] != "true" { onShowMainWindow?() }
+        } else if host == "disconnect" {
+            setConnected(false)
+        } else if host == "mode", let m = q["mode"] ?? comps.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).split(separator: "/").first.map(String.init), !m.isEmpty {
+            let mapped = m == "proxy" ? "global" : (m == "config" ? "rule" : m)
+            switchMode(mapped)
+        } else if host == "route" {
+            let seg = comps.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).split(separator: "/").first.map(String.init) ?? ""
+            let mapped: String = seg == "proxy" || seg == "global" ? "global" : (seg == "direct" ? "direct" : (seg == "scene" ? "scene" : "rule"))
+            switchMode(mapped)
+        } else if host == "select", let n = q["s"] ?? q["name"], !n.isEmpty {
+            selectNode(n)
+        } else if host == "node", let n = q["name"] ?? q["s"], !n.isEmpty {
+            selectNode(n)
+        } else if host == "autoheal" {
+            queue.async { _ = self.autoHeal() }
+        } else if host == "show" || host == "main" {
+            onShowMainWindow?()
+        } else {
+            // 复杂配置/模块/脚本链接交给按需 Studio 处理，处理完关闭 Studio 不影响内核
+            presentStudio(extraArgs: [urlStr])
+        }
+    }
+
+    // MARK: - 高级工具箱（按需拉起，作为主窗口的高级形态切入；关闭不影响原生网络）
+
+    private var studioProcess: Process?
+    private var studioLaunching = false
+    private var studioExitHandler: (() -> Void)?
+    /// 由 AppDelegate 注入：把工具台作为「同一个应用窗口的另一种形态」打开（隐藏主窗口、退出时恢复）
+    var openStudioPresenter: (([String]) -> Void)?
+
+    func presentStudio(extraArgs: [String] = []) {
+        // 可能由控制 Socket / 后台队列触发（如 URL Scheme），窗口切换必须回到主线程
+        let run = { [weak self] in
+            guard let self else { return }
+            if let p = self.openStudioPresenter { p(extraArgs) } else { self.openStudio(extraArgs: extraArgs) }
+        }
+        if Thread.isMainThread { run() } else { DispatchQueue.main.async(execute: run) }
+    }
+
+    func openStudio(extraArgs: [String] = [], frame: NSRect? = nil, onExit: (() -> Void)? = nil) {
+        let bin = EnvPaths.studioBinary
+        guard FileManager.default.fileExists(atPath: bin) else {
+            notifyUI { self.uiLastError = "未找到高级工具箱组件，请重新安装 iMrocket" }
+            onExit?()
+            return
+        }
+        // 防多开与即时唤醒：若已有 Studio 在跑（本壳拉起的句柄在跑，或磁盘上已有 studio.sock 可连），直接发 SHOW 唤醒原窗口，绝不新起 Electron 进程
+        let studioSock = userData + "/studio.sock"
+        if studioProcess?.isRunning == true || FileManager.default.fileExists(atPath: studioSock) {
+            DispatchQueue.global(qos: .userInitiated).async {
+                if self.sendSimpleCommand(socketPath: studioSock, line: "SHOW", timeout: 1.5) {
+                    DispatchQueue.main.async { self.onStudioShown?() }
+                    return
+                }
+                // 旧版本 Studio 没有 studio.sock 时才回退原有机制
+                DispatchQueue.main.async { self.openStudioFallback(bin: bin, extraArgs: extraArgs, frame: frame, onExit: onExit) }
+            }
+            return
+        }
+        openStudioFallback(bin: bin, extraArgs: extraArgs, frame: frame, onExit: onExit)
+    }
+
+    var onStudioShown: (() -> Void)?
+
+    private func sendSimpleCommand(socketPath: String, line: String, timeout: Double) -> Bool {
+        let fd = socket(AF_UNIX, Int32(SOCK_STREAM), 0)
+        if fd < 0 { return false }
+        defer { close(fd) }
+        var tv = timeval(tv_sec: 1, tv_usec: 500000)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let maxLen = MemoryLayout.size(ofValue: addr.sun_path) - 1
+        guard socketPath.utf8.count <= maxLen else { return false }
+        withUnsafeMutablePointer(to: &addr.sun_path) { dst in
+            _ = dst.withMemoryRebound(to: CChar.self, capacity: maxLen + 1) { p in strncpy(p, socketPath, maxLen) }
+        }
+        let ok = withUnsafePointer(to: &addr) { ptr -> Bool in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in connect(fd, sa, socklen_t(MemoryLayout<sockaddr_un>.size)) == 0 }
+        }
+        guard ok else { return false }
+        let payload = Array((line + "\n").utf8)
+        guard payload.withUnsafeBytes({ Darwin.send(fd, $0.baseAddress, $0.count, Int32(MSG_NOSIGNAL)) }) == payload.count else { return false }
+        var buf = [UInt8](repeating: 0, count: 16)
+        let n = recv(fd, &buf, buf.count, 0)
+        return n > 0
+    }
+
+    private func openStudioFallback(bin: String, extraArgs: [String], frame: NSRect?, onExit: (() -> Void)?) {
+        if studioLaunching { return }
+        let already = studioProcess?.isRunning ?? false
+        if already {
+            if let onExit { studioExitHandler = onExit }
+        } else {
+            studioExitHandler = onExit
+            studioLaunching = true
+        }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: bin)
+        p.arguments = ["--studio"] + extraArgs
+        var env = ProcessInfo.processInfo.environment
+        env["IMROCKET_STUDIO"] = "1"
+        env["IMROCKET_USER_DATA"] = userData
+        env["IMROCKET_RESOURCES_DIR"] = EnvPaths.resourcesDir
+        if !already, let frame, let screenH = NSScreen.screens.first?.frame.height {
+            // NSWindow.frame 原点在左下；Electron bounds 原点在左上
+            let topY = screenH - frame.maxY
+            env["IMROCKET_STUDIO_FRAME"] = "\(Int(frame.origin.x)),\(Int(topY)),\(Int(frame.size.width)),\(Int(frame.size.height))"
+        }
+        p.environment = env
+        if already {
+            // 仅用于把现有工具箱窗口拉到前台（新实例被 Electron 单实例锁立刻退出），绝不能挂恢复主窗口的回调
+            p.terminationHandler = { _ in AppLog.log("Studio activate helper exited") }
+        } else {
+            p.terminationHandler = { [weak self] _ in
+                DispatchQueue.main.async {
+                    AppLog.log("Studio exited")
+                    let cb = self?.studioExitHandler
+                    self?.studioExitHandler = nil
+                    self?.studioProcess = nil
+                    cb?()
+                }
+            }
+            studioProcess = p
+        }
+        do {
+            try p.run()
+            studioLaunching = false
+            if !already { AppLog.log("Studio launched pid=\(p.processIdentifier)") }
+        } catch {
+            AppLog.log("Studio launch failed: \(error)")
+            if !already {
+                studioExitHandler = nil
+                studioProcess = nil
+                onExit?()
+            }
+        }
+    }
+
+
+    // MARK: - 订阅与内核设置（供原生 UI 调用，全部后台串行执行）
+
+    func readSubscriptions() -> (subs: [[String: Any]], autoUpdateMin: Int) {
+        let subs = JSONFile.readArray(userData + "/subscriptions.json")
+        let m = (settings()["autoUpdateMin"] as? Int) ?? (settings()["autoUpdateMin"] as? NSNumber)?.intValue ?? 0
+        return (subs, m)
+    }
+
+    func addSubscription(url: String, name: String, completion: ((Bool, String) -> Void)? = nil) {
+        queue.async {
+            self.setBusy("正在拉取订阅…")
+            var args = ["import-sub", "--url", url, "--core-running", self.coreRunning ? "1" : "0"]
+            if !name.isEmpty { args += ["--name", name] }
+            let r = self.runWorkerRaw(args, timeout: 120)
+            let applyOk = r.ok ? self.reloadAfterWorkerChange() : false
+            self.setBusy("")
+            let msg = r.ok ? (applyOk ? "订阅已导入并同步到节点组" : "订阅已下载，但应用到内核失败：" + self.lastErrorSnapshot()) : self.lastErrorSnapshot()
+            DispatchQueue.main.async { completion?(r.ok && applyOk, msg) }
+        }
+    }
+
+    func refreshSubscription(id: String, completion: ((Bool, String) -> Void)? = nil) {
+        queue.async {
+            self.setBusy("正在检查订阅更新…")
+            let r = self.runWorkerRaw(["refresh-sub", "--id", id, "--core-running", self.coreRunning ? "1" : "0"], timeout: 120)
+            var ok = r.ok
+            var msg = ""
+            if let o = r.obj {
+                let name = String(describing: o["name"] ?? "订阅")
+                let n = (o["nodeCount"] as? Int) ?? (o["nodeCount"] as? NSNumber)?.intValue ?? 0
+                let delta = (o["nodeDelta"] as? Int) ?? (o["nodeDelta"] as? NSNumber)?.intValue ?? 0
+                let changed = (o["changed"] as? Bool) ?? false
+                let cfgChanged = (o["configChanged"] as? Bool) ?? false
+                let applyOk: Bool
+                if cfgChanged { applyOk = self.reloadAfterWorkerChange() } else { DispatchQueue.main.async { self.dataRevision += 1 }; applyOk = true }
+                if !applyOk {
+                    ok = false
+                    msg = "「\(name)」订阅已下载，但应用到运行内核失败：\(self.lastErrorSnapshot())"
+                } else if changed {
+                    let sign = delta >= 0 ? "+\(delta)" : "\(delta)"
+                    msg = "「\(name)」已更新为 \(n) 个节点（变化 \(sign)）\(cfgChanged ? "，已同步到内核" : "")"
+                } else {
+                    msg = "「\(name)」已检查：内容无变化（当前 \(n) 个节点，已是最新）"
+                }
+            } else {
+                msg = "更新失败：" + self.lastErrorSnapshot()
+            }
+            self.setBusy("")
+            if !ok { self.lock.lock(); self.lastError = msg; self.lock.unlock(); self.publishFlags(lastErr: msg) }
+            DispatchQueue.main.async { completion?(ok, msg) }
+        }
+    }
+
+    func updateAllSubscriptions(completion: ((Bool, String) -> Void)? = nil) {
+        queue.async {
+            self.setBusy("正在检查全部订阅更新…")
+            let r = self.runWorkerRaw(["update-subs", "--via", "auto", "--core-running", self.coreRunning ? "1" : "0"], timeout: 240)
+            var ok = r.ok
+            var msg = ""
+            if let o = r.obj {
+                func intVal(_ k: String) -> Int { (o[k] as? Int) ?? (o[k] as? NSNumber)?.intValue ?? 0 }
+                let okCount = intVal("okCount"), failCount = intVal("failCount"), contentChanged = intVal("contentChanged"), totalNodes = intVal("totalNodes"), deltaTotal = intVal("nodeDeltaTotal")
+                let cfgChanged = (o["configChanged"] as? Bool) ?? false
+                if contentChanged > 0 || cfgChanged {
+                    if !self.reloadAfterWorkerChange() {
+                        ok = false
+                        msg = "订阅已拉取，但同步到内核失败：\(self.lastErrorSnapshot())"
+                    }
+                } else {
+                    DispatchQueue.main.async { self.dataRevision += 1 }
+                }
+                if ok {
+                    let sign = deltaTotal >= 0 ? "+\(deltaTotal)" : "\(deltaTotal)"
+                    if contentChanged > 0 {
+                        msg = "已更新 \(contentChanged) 个订阅（共 \(totalNodes) 节点，净变化 \(sign)），已同步到节点组"
+                    } else if okCount > 0 && failCount == 0 {
+                        msg = "已检查 \(okCount) 个订阅：内容均无变化，已是最新（共 \(totalNodes) 节点）"
+                    } else if okCount == 0 && failCount == 0 {
+                        msg = "没有需要联网更新的远程订阅（本地订阅已重新加载）"
+                    } else {
+                        msg = "部分订阅已检查：\(okCount) 个正常，\(failCount) 个失败"
+                    }
+                    if failCount > 0, let failures = o["failures"] as? [[String: Any]], let f0 = failures.first {
+                        let fname = String(describing: f0["name"] ?? "订阅")
+                        let ferr = String(describing: f0["error"] ?? "失败").prefix(60)
+                        msg += "（\(fname)：\(ferr)）"
+                    }
+                } else {
+                    let fList = o["failures"] as? [[String: Any]] ?? []
+                    if let f0 = fList.first {
+                        msg = "订阅更新失败（\(fList.count) 个）：\(String(describing: f0["name"] ?? "")) · \(String(describing: f0["error"] ?? "网络错误").prefix(80))"
+                    } else {
+                        msg = "订阅更新失败：" + self.lastErrorSnapshot()
+                    }
+                }
+            } else {
+                msg = "更新失败：" + self.lastErrorSnapshot()
+            }
+            self.setBusy("")
+            if !ok { self.lock.lock(); self.lastError = msg; self.lock.unlock(); self.publishFlags(lastErr: msg) }
+            DispatchQueue.main.async { completion?(ok, msg) }
+        }
+    }
+
+    func removeSubscription(id: String, completion: ((Bool, String) -> Void)? = nil) {
+        queue.async {
+            self.setBusy("正在移除订阅…")
+            let r = self.runWorkerRaw(["remove-sub", "--id", id], timeout: 60)
+            if r.ok { _ = self.reloadAfterWorkerChange() } else { DispatchQueue.main.async { self.dataRevision += 1 } }
+            self.setBusy("")
+            DispatchQueue.main.async { completion?(r.ok, r.ok ? "" : self.lastErrorSnapshot()) }
+        }
+    }
+
+    /// 免费节点池采集（复用一次性 worker 的 free-pool 子命令，与 Electron 工具箱同一实现）
+    func refreshFreePool(maxDelayMs: Int = 0, completion: ((Bool, String, Int) -> Void)? = nil) {
+        queue.async {
+            self.setBusy("正在采集免费节点…")
+            let r = self.runWorkerRaw(["free-pool", "--max-delay", String(max(0, maxDelayMs)), "--core-running", self.coreRunning ? "1" : "0"], timeout: 300)
+            if r.ok { self.reloadAfterWorkerChange() }
+            self.setBusy("")
+            let count = (r.obj?["count"] as? Int) ?? (r.obj?["count"] as? NSNumber)?.intValue ?? 0
+            let err = self.lastErrorSnapshot()
+            DispatchQueue.main.async { completion?(r.ok, r.ok ? "" : err, count) }
+        }
+    }
+
+    func setAutoUpdateMin(_ minutes: Int) {
+        _ = updateSettings(["autoUpdateMin": max(0, minutes)])
+    }
+
+    func setKernel(_ kind: String, completion: ((Bool, String) -> Void)? = nil) {
+        queue.async {
+            let r = self.setKernelOnQueue(kind)
+            DispatchQueue.main.async { completion?(r.0, r.1) }
+        }
+    }
+
+    private func setKernelOnQueue(_ kind: String) -> (Bool, String) {
+        var result: (Bool, String) = (false, "")
+        func setResult(_ ok: Bool, _ msg: String) { result = (ok, msg) }
+
+            let k = (kind.lowercased().contains("sing")) ? "sing-box" : "mihomo"
+            let kSetting = k == "sing-box" ? "singbox" : "mihomo" // 标准 TS KernelKind 写法，不带连字符
+            let prevKernelKind = self.kernelKind()
+            let prevSetting = prevKernelKind == "sing-box" ? "singbox" : "mihomo"
+            if k == prevKernelKind {
+                setResult(true, "当前已是 " + (k == "sing-box" ? "sing-box" : "mihomo") + " 内核")
+                return result
+            }
+            self.setBusy("正在切换到 " + (k == "sing-box" ? "sing-box" : "mihomo") + "…")
+            defer { self.setBusy("") }
+            // 1. 先把目标内核写入 settings 并生成/预校验目标配置；若配置校验失败则立即恢复原内核设置且不动现有内核进程
+            _ = self.updateSettings(["kernel": kSetting])
+            let built = self.runWorkerRaw(["rebuild"], timeout: 90)
+            if !built.ok {
+                _ = self.updateSettings(["kernel": prevSetting])
+                _ = self.runWorkerRaw(["rebuild"], timeout: 90)
+                self.refreshCoreState()
+                DispatchQueue.main.async { self.dataRevision += 1 }
+                let reason = self.lastErrorSnapshot()
+                self.publishFlags(lastErr: "切换内核失败，已保留原内核：" + (reason.isEmpty ? "目标配置未通过内核校验" : reason))
+                setResult(false, self.lastErrorSnapshot())
+                return result
+            }
+            // 2. 停掉旧内核并拉起新内核（重启前旧内核必须让出 mixed/controller 端口，restartCoreInternal 已按 tun 状态处理 helper）
+            let needRun = self.wantConnected || self.coreRunning || ((self.settings()["nativeConnected"] as? Bool) ?? false)
+            if needRun {
+                self.lock.lock(); self.wantConnected = true; self.lock.unlock()
+                let restarted = self.restartCoreInternal() && self.waitForCore(timeout: 20)
+                if restarted {
+                    self.applyPostCoreConnectedState(self.loadSettingsAfter(), tunOn: ((self.settings()["tun"] as? [String: Any])?["enable"] as? Bool) ?? false)
+                    DispatchQueue.main.async { self.dataRevision += 1 }
+                    self.publishFlags(lastErr: "")
+                    setResult(true, "已切换到 " + (k == "sing-box" ? "sing-box" : "mihomo") + " 内核")
+                    return result
+                }
+                // 3. 新内核启动失败：回滚原内核设置并重建原配置、重启恢复原网络
+                _ = self.updateSettings(["kernel": prevSetting, "nativeConnected": needRun ? true : false])
+                _ = self.runWorkerRaw(["rebuild"], timeout: 90)
+                self.lock.lock(); self.wantConnected = true; self.lock.unlock()
+                _ = self.restartCoreInternal()
+                self.applyPostCoreConnectedState(self.loadSettingsAfter(), tunOn: ((self.settings()["tun"] as? [String: Any])?["enable"] as? Bool) ?? false)
+                DispatchQueue.main.async { self.dataRevision += 1 }
+                self.publishFlags(lastErr: "新内核启动验证未通过，已自动切回原内核并恢复网络")
+                setResult(false, self.lastErrorSnapshot())
+                return result
+            }
+            self.refreshCoreState()
+            DispatchQueue.main.async { self.dataRevision += 1 }
+            setResult(true, k == "sing-box" ? "已切换到 sing-box 内核（开启连接后生效）" : "已切换到 mihomo 内核（开启连接后生效）")
+        return result
+    }
+
+    // MARK: - 后台内核下载与更新（由原生壳常驻引擎全权负责，关窗口/切窗口不中断）
+
+    private func publishKernelUpdate(_ patch: [String: Any]) {
+        DispatchQueue.main.async {
+            var s = self.kernelUpdateStatus
+            for (k, v) in patch { s[k] = v }
+            s["updatedAt"] = Date().timeIntervalSince1970
+            self.kernelUpdateStatus = s
+        }
+    }
+
+    func kernelUpdateStatusSnapshot() -> [String: Any] {
+        var r = kernelUpdateStatus
+        if Thread.isMainThread { return kernelUpdateStatus }
+        // 非主线程安全读取主线程快照
+        DispatchQueue.main.sync { r = self.kernelUpdateStatus }
+        return r
+    }
+
+    func startKernelUpdate() -> (Bool, String) {
+        lock.lock()
+        if kernelUpdateBusy { lock.unlock(); return (true, "内核正在更新中") }
+        kernelUpdateBusy = true
+        lock.unlock()
+        DispatchQueue.main.async { self.kernelUpdateStatus = ["phase": "checking", "percent": 0, "kernel": self.kernelKind()] }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else { return }
+            defer {
+                self.lock.lock(); self.kernelUpdateBusy = false; self.lock.unlock()
+            }
+            let electron = EnvPaths.workerElectron
+            let preload = EnvPaths.workerPreload
+            let script = EnvPaths.workerPath
+            guard FileManager.default.fileExists(atPath: electron), FileManager.default.fileExists(atPath: script) else {
+                self.publishKernelUpdate(["phase": "error", "reason": "更新组件缺失"])
+                return
+            }
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: electron)
+            var args: [String] = []
+            if FileManager.default.fileExists(atPath: preload) { args += ["-r", preload] }
+            args += [script, "core-update-download", "--core-running", self.coreRunning ? "1" : "0"]
+            p.arguments = args
+            var env = ProcessInfo.processInfo.environment.filter { $0.key.hasPrefix("IMROCKET_") }.mapValues { $0 }
+            env["ELECTRON_RUN_AS_NODE"] = "1"
+            env["IMROCKET_USER_DATA"] = self.userData
+            env["IMROCKET_RESOURCES_DIR"] = EnvPaths.resourcesDir
+            p.environment = env
+            let outPipe = Pipe()
+            p.standardOutput = outPipe
+            p.standardError = outPipe
+            let lineGroup = DispatchGroup()
+            let resultLock = NSLock()
+            let pendingLock = NSLock()
+            var finalObj: [String: Any]? = nil
+            var pending = ""
+            let handleLine: (String) -> Void = { raw in
+                if raw.hasPrefix("__CORE_STAGE__") {
+                    let st = String(raw.dropFirst("__CORE_STAGE__".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if st.hasPrefix("downloading:") {
+                        let ver = String(st.dropFirst("downloading:".count))
+                        self.publishKernelUpdate(["phase": "downloading", "version": ver, "percent": 0])
+                    } else if st == "verifying" || st == "verified" {
+                        self.publishKernelUpdate(["phase": "verifying", "percent": 100])
+                    }
+                } else if raw.hasPrefix("__CORE_PROGRESS__") {
+                    if let d = String(raw.dropFirst("__CORE_PROGRESS__".count)).data(using: .utf8), let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+                        self.publishKernelUpdate(["phase": "downloading", "percent": j["percent"] ?? 0, "received": j["received"] ?? 0, "total": j["total"] ?? 0])
+                    }
+                } else if raw.hasPrefix("__WORKER_JSON__") {
+                    if let d = String(raw.dropFirst("__WORKER_JSON__".count)).data(using: .utf8), let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+                        resultLock.lock(); finalObj = j; resultLock.unlock()
+                    }
+                }
+            }
+            lineGroup.enter()
+            outPipe.fileHandleForReading.readabilityHandler = { fh in
+                let data = fh.availableData
+                if data.isEmpty {
+                    outPipe.fileHandleForReading.readabilityHandler = nil
+                    pendingLock.lock(); let rest = pending; pending = ""; pendingLock.unlock()
+                    if !rest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { handleLine(rest) }
+                    lineGroup.leave()
+                    return
+                }
+                guard let text = String(data: data, encoding: .utf8) else { return }
+                pendingLock.lock()
+                pending += text
+                let parts = pending.components(separatedBy: "\n")
+                pending = parts.last ?? ""
+                pendingLock.unlock()
+                for raw in parts.dropLast() { handleLine(raw) }
+            }
+            do { try p.run() } catch {
+                self.publishKernelUpdate(["phase": "error", "reason": "无法启动下载任务：" + error.localizedDescription])
+                return
+            }
+            lock.lock(); self.kernelUpdateTask = p; lock.unlock()
+            // 等待下载子进程完成（最长 12 分钟），下载在原生壳子进程中运行，不受窗口开关影响
+            let deadline = Date().addingTimeInterval(720)
+            while p.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.5) }
+            if p.isRunning { p.terminate(); Thread.sleep(forTimeInterval: 1); if p.isRunning { kill(p.processIdentifier, SIGKILL) } }
+            lock.lock(); self.kernelUpdateTask = nil; lock.unlock()
+            _ = lineGroup.wait(timeout: .now() + 3)
+
+            resultLock.lock(); let obj = finalObj; resultLock.unlock()
+            guard let o = obj, (o["ok"] as? Bool) == true, let src = o["file"] as? String, FileManager.default.fileExists(atPath: src), let version = o["version"] as? String else {
+                let reason = (obj?["error"] as? String) ?? "下载失败或超时"
+                // 若只是当前版本已是最新，由版本比较前置拦截，这里如实报错误原因
+                self.publishKernelUpdate(["phase": "error", "reason": reason])
+                return
+            }
+            // 检查是否比当前运行版本新（统一去掉前缀 v 后再比较，避免 v1.19.35 != 1.19.35 反复重复下载已是最新的内核）
+            self.lock.lock(); let runningVer = self.coreVersion; self.lock.unlock()
+            func normalizeCoreVer(_ s: String) -> String {
+                return s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().replacingOccurrences(of: "^v", with: "", options: .regularExpression)
+            }
+            let curNorm = normalizeCoreVer(runningVer)
+            let newNorm = normalizeCoreVer(version)
+            if !curNorm.isEmpty && curNorm == newNorm {
+                // 已是最新：清掉刚下载的临时文件，不再重复安装/重启
+                try? FileManager.default.removeItem(atPath: src)
+                self.publishKernelUpdate(["phase": "done", "version": version, "percent": 100, "message": "当前内核已是最新版本 " + version])
+                return
+            }
+            // 安装到用户目录（无需管理员密码、绝不修改 .app 内签名文件）
+            self.publishKernelUpdate(["phase": "installing", "version": version, "percent": 100])
+            let kName = self.kernelKind() == "sing-box" ? "sing-box" : "mihomo"
+            let arch = self.isArm64() ? "arm64" : "x64"
+            let installDir = self.userData + "/kernels/bin"
+            try? FileManager.default.createDirectory(atPath: installDir, withIntermediateDirectories: true)
+            let dest = installDir + "/" + kName + "-" + arch + "-" + version
+            try? FileManager.default.removeItem(atPath: dest)
+            let prevPointerPath = self.userData + (kName == "sing-box" ? "/kernel-bin-singbox.path" : "/kernel-bin-mihomo.path")
+            let prevPointer = try? String(contentsOfFile: prevPointerPath, encoding: .utf8)
+            do {
+                try FileManager.default.copyItem(atPath: src, toPath: dest)
+                try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dest)
+            } catch {
+                self.publishKernelUpdate(["phase": "error", "reason": "安装内核文件失败：" + error.localizedDescription])
+                return
+            }
+            // 写新内核指针并重启托管内核验证
+            try? dest.write(toFile: prevPointerPath, atomically: true, encoding: .utf8)
+            self.publishKernelUpdate(["phase": "restarting", "version": version])
+            // 把换核重启排入引擎串行队列执行，确保并发安全（当前在 global 队列，信号量等待不会死锁）
+            let sem = DispatchSemaphore(value: 0)
+            let box = NSLock()
+            var restartOk = false
+            var wasConnectedCopy = false
+            self.queue.async {
+                self.lock.lock(); let wasConnected = self.wantConnected || self.coreRunning; self.lock.unlock()
+                box.lock(); wasConnectedCopy = wasConnected; box.unlock()
+                var ok = false
+                if wasConnected {
+                    _ = self.updateSettings(["nativeConnected": true, "sysProxyOn": self.settings()["tun"] != nil ? false : ((self.settings()["sysProxyOn"] as? Bool) ?? true)])
+                    ok = self.restartCoreInternal() && self.waitForCore(timeout: 18)
+                } else {
+                    let r = Shell.run(dest, ["-v"], timeout: 10)
+                    ok = r.status == 0
+                }
+                box.lock(); restartOk = ok; box.unlock()
+                sem.signal()
+            }
+            _ = sem.wait(timeout: .now() + 90)
+            box.lock(); let success = restartOk; box.unlock()
+            box.lock(); let wasConnected = wasConnectedCopy; box.unlock()
+            if success {
+                self.publishKernelUpdate(["phase": "done", "version": version, "percent": 100, "message": "内核已升级至 " + version])
+                self.refreshCoreState()
+            } else {
+                // 启动失败自动回滚旧指针并恢复连接
+                if let prev = prevPointer, !prev.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    try? prev.write(toFile: prevPointerPath, atomically: true, encoding: .utf8)
+                } else {
+                    try? FileManager.default.removeItem(atPath: prevPointerPath)
+                }
+                if wasConnected { _ = self.restartCoreInternal() }
+                self.refreshCoreState()
+                self.publishKernelUpdate(["phase": "error", "reason": "新内核启动验证未通过，已自动回滚到原内核"])
+            }
+        }
+        return (true, "已开始后台下载并安装内核更新")
+    }
+
+    func checkForAppUpdate(completion: @escaping (String) -> Void) {
+        guard let url = URL(string: "https://api.github.com/repos/iMENGiCHAO/imRocket/releases/latest") else {
+            DispatchQueue.main.async { completion("更新地址无效") }
+            return
+        }
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 15
+        var req = URLRequest(url: url)
+        req.setValue("iMrocket", forHTTPHeaderField: "User-Agent")
+        URLSession(configuration: cfg).dataTask(with: req) { data, _, err in
+            var msg = "检查更新失败，请检查网络或稍后重试"
+            var openURL: String? = nil
+            if err == nil, let data = data, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let tag = obj["tag_name"] as? String, !tag.isEmpty {
+                let cur = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.5.0"
+                let cleanTag = tag.hasPrefix("v") || tag.hasPrefix("V") ? String(tag.dropFirst()) : tag
+                if Self.isNewerVersion(cleanTag, than: cur) {
+                    msg = "发现新版本 \(tag)，已打开下载页"
+                    openURL = (obj["html_url"] as? String) ?? "https://github.com/iMENGiCHAO/imRocket/releases/latest"
+                } else {
+                    msg = "已是最新版本（当前 v\(cur)）"
+                }
+            }
+            DispatchQueue.main.async {
+                completion(msg)
+                if let u = openURL { _ = Shell.run("/usr/bin/open", [u], timeout: 8) }
+            }
+        }.resume()
+    }
+
+    static func isNewerVersion(_ latest: String, than current: String) -> Bool {
+        let a = latest.split(separator: ".").map { Int($0.prefix(while: { $0.isNumber })) ?? 0 }
+        let b = current.split(separator: ".").map { Int($0.prefix(while: { $0.isNumber })) ?? 0 }
+        let n = max(a.count, b.count)
+        for i in 0..<n {
+            let x = i < a.count ? a[i] : 0
+            let y = i < b.count ? b[i] : 0
+            if x != y { return x > y }
+        }
+        return false
+    }
+}
+
+private extension URLQueryItem {
+    static func values(from items: [URLQueryItem]) -> [String: String] {
+        var out: [String: String] = [:]
+        for i in items where i.value != nil { out[i.name] = i.value }
+        return out
+    }
+}

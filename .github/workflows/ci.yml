@@ -1,0 +1,161 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      gate_only:
+        description: '仅运行桌面门禁（跳过 iOS）'
+        type: boolean
+        default: true
+
+jobs:
+  gate:
+    # arm64 macos-latest 存在容量排队（15 分钟未分配会被 GitHub 取消）；桌面门禁在 Intel 池更稳，且与本地测试一致
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - name: Lint（ESLint flat config）
+        run: npm run lint
+      - name: 类型检查（主进程 tsc + 渲染层 vue-tsc）
+        run: npm run typecheck
+      - name: 泄密门禁
+        run: bash scripts/check-no-secrets.sh
+      - name: 全量测试门禁
+        run: bash tests/run-all.sh
+      - name: 生产构建
+        run: npm run build
+      - name: 性能基线采样（共享 runner 非阻断，上传 JSON 供对比）
+        continue-on-error: true
+        run: |
+          node scripts/bench-startup.cjs --runs=3 --out=docs/benchmarks/ci-startup-bench.json
+          node scripts/check-perf.cjs --file=docs/benchmarks/ci-startup-bench.json
+      - name: 上传性能基线
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: startup-bench-${{ github.sha }}
+          path: docs/benchmarks/ci-startup-bench.json
+          if-no-files-found: ignore
+      - name: E2E 冒烟（真实 Electron，隔离 userData 与内核端口）
+        run: npm run e2e
+      - name: 打包冒烟（未签名目录包）
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          # CI 无本地 build/electron-cache；直接复用 npm 安装的 Electron.app 作为 unpacked electronDist（避免联网下载）
+          npm run build
+          npx electron-builder --mac dir -c.electronDist=node_modules/electron/dist
+          APP=$(find dist -maxdepth 3 -name '*.app' -print -quit)
+          echo "packaged app: $APP"
+          test -n "$APP"
+          test -d "$APP/Contents/Resources/bin"
+          test -f "$APP/Contents/Resources/licenses/THIRD-PARTY-NOTICES.md"
+          ls -la "$APP/Contents/Resources/bin"
+  ios:
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.gate_only }}
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 安装 XcodeGen
+        run: brew install xcodegen
+      - name: 生成 Xcode 工程
+        run: |
+          mkdir -p ios-artifacts docs/images
+          cd ios && xcodegen generate
+      - name: 选择可用的 iPhone 模拟器
+        id: sim
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, subprocess
+          data = json.loads(subprocess.check_output(['xcrun', 'simctl', 'list', 'devices', 'available', '-j']))
+          picked = None
+          for runtime in sorted(data.get('devices', {}).keys(), reverse=True):
+              if 'iOS' not in runtime:
+                  continue
+              for d in data['devices'][runtime]:
+                  if d.get('isAvailable') and 'iPhone' in d.get('name', ''):
+                      picked = d
+                      break
+              if picked:
+                  break
+          if not picked:
+              raise SystemExit('no available iPhone simulator')
+          print('udid=' + picked['udid'])
+          print('name=' + picked['name'])
+          PY
+      - name: iOS 模拟器编译与单元测试
+        run: |
+          set -o pipefail
+          xcodebuild -project ios/iMrocketLink.xcodeproj -scheme iMrocketLink \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+            -derivedDataPath ios/build CODE_SIGNING_ALLOWED=NO test \
+            | tee ios-artifacts/ios-test.log
+      - name: 模拟器启动演示模式并截图
+        run: |
+          set -e
+          UDID="${{ steps.sim.outputs.udid }}"
+          APP="ios/build/Build/Products/Debug-iphonesimulator/iMrocketLink.app"
+          test -d "$APP"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl install "$UDID" "$APP"
+          # 1) 未配对状态（Keychain 干净）：扫码 / 粘贴链接配对页
+          xcrun simctl launch "$UDID" com.imengichao.imrocket.link
+          sleep 4
+          xcrun simctl io "$UDID" screenshot docs/images/ios-pairing.png
+          xcrun simctl terminate "$UDID" com.imengichao.imrocket.link || true
+          # 2) 状态页（演示数据）
+          xcrun simctl launch "$UDID" com.imengichao.imrocket.link --demo
+          sleep 5
+          xcrun simctl io "$UDID" screenshot docs/images/ios-status.png
+          xcrun simctl terminate "$UDID" com.imengichao.imrocket.link || true
+          # 3) 节点页
+          xcrun simctl launch "$UDID" com.imengichao.imrocket.link --demo --demo-tab nodes
+          sleep 4
+          xcrun simctl io "$UDID" screenshot docs/images/ios-nodes.png
+          xcrun simctl terminate "$UDID" com.imengichao.imrocket.link || true
+          # 4) 设置页
+          xcrun simctl launch "$UDID" com.imengichao.imrocket.link --demo --demo-tab settings
+          sleep 4
+          xcrun simctl io "$UDID" screenshot docs/images/ios-settings.png
+          xcrun simctl terminate "$UDID" com.imengichao.imrocket.link || true
+          ls -la docs/images/ios-*.png
+      - name: 构建未签名真机包（iphoneos）
+        run: |
+          set -o pipefail
+          xcodebuild -project ios/iMrocketLink.xcodeproj -scheme iMrocketLink \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath ios/build-device \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO DEVELOPMENT_TEAM= build \
+            | tee ios-artifacts/ios-device-build.log
+      - name: 打包 iOS 产物
+        run: |
+          set -e
+          SIM_APP="ios/build/Build/Products/Debug-iphonesimulator/iMrocketLink.app"
+          DEV_APP="ios/build-device/Build/Products/Release-iphoneos/iMrocketLink.app"
+          test -d "$SIM_APP"
+          test -d "$DEV_APP"
+          VER=$(node -p "require('./package.json').version")
+          ditto -c -k --keepParent "$SIM_APP" "ios-artifacts/iMrocketLink-${VER}-ios-simulator.zip"
+          ditto -c -k --keepParent "$DEV_APP" "ios-artifacts/iMrocketLink-${VER}-ios-device-unsigned.zip"
+          ls -la ios-artifacts
+      - name: 上传 iOS 产物与日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-build-${{ github.sha }}
+          path: |
+            ios-artifacts/**
+            docs/images/ios-*.png
+          if-no-files-found: warn
