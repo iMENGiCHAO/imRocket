@@ -9,7 +9,7 @@
 | mihomo 内核 | ✅ | `src/main/kernel.ts`、`config-build.ts` | 默认内核，YAML 配置，预校验 `-t` 通过才落盘 |
 | sing-box 第二内核 | ✅ | `src/main/kernel.ts`、`src/main/core-updater.ts` | JSON 配置，`check` 预校验；设置里一键切换，失败回滚 |
 | 内核独立升级 | ✅ | `src/main/core-updater.ts` | 从上游 GitHub Releases 按架构挑包，SHA-256 校验，失败回滚 |
-| TUN 模式 | ✅ | `native/helperd.c`、`src/main/persistent-helper.ts` | 持久化 root 特权助手（一次授权后免密启停），pf 断网保护 |
+| TUN 模式 | ✅ | `native/helperd.c`、`src/main/persistent-helper.ts`、`native/shell/Engine.swift` | 持久化 root 特权助手（一次授权后免密启停），pf 断网保护；mihomo 支持 mixed / mips / gVisor / system 四种 TUN 网络栈，原生设置页与工具箱设置页均可切换，TUN 开启时热载生效 |
 | 系统代理防漂移 | ✅ | `native/shell/Support.swift`、`Engine.swift` | 快照/还原/外部覆盖保护，异常退出自动还原网络 |
 | 订阅更新与筛选 | ✅ | `src/main/subscription.ts`、`src/main/streams.ts` | 代理优先抓取、失败回退直连、退避重试、正则筛选、节点排序 |
 | 单节点详情与编辑 | ✅ | `native/shell/AppUI.swift`、`native/shell/Engine.swift`、`src/worker/index.ts`（node-detail / node-update）、`src/main/node-edit.ts` | 原生详情卡片随侧边栏展开/收起自适应居中或底部形态；可编辑名称、服务器、端口、UUID/密码/用户名/加密/flow/传输、SNI、TLS、跳过证书校验、UDP；写回订阅并热重载，改名同步引用；仅保留底部关闭入口 |

@@ -487,12 +487,13 @@ test('规则集 UI 接入 RulesView', () => {
 })
 test('MATCH 必须最后兜底（否则吃掉规则集）', () => {
   const c = fs.readFileSync(path.join(SRC, 'main/subscription.ts'), 'utf-8')
-  const m = c.match(/cfg\.rules\s*=\s*\[\.\.\.custom,[^\]]*?(MATCH[^\]]*)\]/)
-  ok(m, '未找到最终 cfg.rules 组装')
+  const m = c.match(/cfg\.rules\s*=\s*Array\.from\(new Set\(\[\.\.\.custom,[^\]]*?(finalMatch[^\]]*)\]\)\)/)
+  ok(m, '未找到最终 cfg.rules 组装（去重 + MATCH 最后）')
   const tail = m[1]
-  ok(/MATCH/.test(tail), '最终规则链没有 MATCH 兜底')
+  ok(/finalMatch/.test(tail), '最终规则链没有 MATCH 兜底')
   ok(!/^RULE-SET/.test(tail.trim()), 'MATCH 之前不该插 RULE-SET')
-  ok(c.includes("sceneMatch || explicitMatch || 'MATCH,PROXY'"), 'MATCH 兜底来源不正确')
+  ok(c.includes("sceneMatch || explicitMatch || subMatch || 'MATCH,PROXY'"), 'MATCH 兜底来源不正确')
+  ok(c.includes("Array.from(new Set([...custom, ...subNative, ...smartProxy, 'GEOIP,CN,DIRECT', finalMatch]))"), '规则去重后 MATCH 仍固定在最后')
 })
 test('规则集拉取必须走 DIRECT（防被 MATCH,PROXY 打进代理）', () => {
   const c = fs.readFileSync(path.join(SRC, 'main/subscription.ts'), 'utf-8')

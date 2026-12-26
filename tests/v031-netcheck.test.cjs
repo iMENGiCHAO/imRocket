@@ -211,6 +211,12 @@ function startConnectProxy() {
       ok(cfg.rules.some((r) => r === 'DOMAIN-SUFFIX,alidns.com,DIRECT') && cfg.rules.some((r) => r === 'DOMAIN-SUFFIX,doh.pub,DIRECT'), '国内 DoH 域名应直连')
     })
 
+    await test('mips TUN 网络栈写入 mihomo 配置', () => {
+      const cfg = yaml.load(sub.buildConfig([], [], { mixedPort: 7897, controllerPort: 9090, mode: 'rule', dns: sub.DNS_PRESETS.encrypted, tun: { enable: true, stack: 'mips' } }))
+      ok(cfg.tun && cfg.tun.enable === true, '缺少 tun.enable')
+      eq(cfg.tun.stack, 'mips', 'mihomo TUN stack')
+    })
+
     await test('生成的加密 DNS + sniffer 配置通过真实 mihomo -t 校验', () => {
       const binName = process.arch === 'arm64' ? 'mihomo-arm64' : 'mihomo-x64'
       const bin = path.join(base, 'resources/bin', binName)

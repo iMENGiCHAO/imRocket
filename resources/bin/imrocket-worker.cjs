@@ -6565,7 +6565,7 @@ function buildConfig(allProxies, subRules, settings, importedGroups = []) {
   if (settings.tun && settings.tun.enable) {
     cfg.tun = {
       enable: true,
-      stack: ["mixed", "system", "gvisor"].includes(settings.tun.stack) ? settings.tun.stack : "mixed",
+      stack: ["mixed", "system", "gvisor", "mips"].includes(settings.tun.stack) ? settings.tun.stack : "mixed",
       "auto-route": true,
       "auto-detect-interface": true,
       "dns-hijack": ["any:53", "tcp://any:53"]

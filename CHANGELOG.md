@@ -4,6 +4,22 @@
 
 ## [2.0.1] - 2026-12-26（紧凑底栏滚动收缩修复 · 手册对照）
 
+### 增补（2026-12-26 夜·第五轮）：mihomo MIPS TUN 网络栈
+
+#### Added
+
+- **TUN 网络栈可选**：mihomo 支持 `mixed` / `mips` / `gVisor` / `system` 四种栈。`src/main/store.ts`、`src/main/backup.ts`、`src/main/index.ts`、`src/main/subscription.ts`、`native/shell/Engine.swift` 均接入 `mips` 白名单；sing-box 内核配置仍安全回退 `mixed`。
+- **原生设置页与工具箱设置页**：设置 →「TUN 网络栈」分段选择器（原生）/ 下拉选择器（Studio）；TUN 开启时调用热载切换，不中断现有连接；关闭时仅落盘。
+- 文档同步：`README.md`、`docs/FEATURE-MATRIX.md`、`docs/USER-GUIDE.md`。
+
+#### Verified
+
+- `tests/tun-pipeline.test.cjs`：**19/0**（新增 mips 白名单、原生切换入口、设置页选择器断言）。
+- 配置生成实测：`stack=mips` 输出 `tun.stack: mips`，`mixed/gvisor/system` 原样透传。
+- `npm run typecheck`、`npm run lint`、`tests/i18n-full.test.cjs`（7/0）、`tests/source-invariants.test.cjs`（77/0）。
+- 真机热切换：控制接口 `POST /tun enable=1&stack=mips` 返回 `ok:true`，`config.yaml` 落盘 `stack: mips`，内核 PID 保持 `51265`、TUN 保持 active，出口 IP `23.108.41.72`；经混合端口百度 200 / 0.15s、Google 200 / 2.49s。
+
+
 ### 增补（2026-12-26 晚·第四轮）：智能分流默认规则 · 规则去重修复
 
 #### Added

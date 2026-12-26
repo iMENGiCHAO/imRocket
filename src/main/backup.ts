@@ -244,7 +244,7 @@ export function sanitizeRestoredSettings(settings: Record<string, any>): Record<
   next.sysProxyOn = false
   if (!['auto', 'clear', 'keep'].includes(next.sysProxyMode)) next.sysProxyMode = 'auto'
   const tun = isPlainObject(next.tun) ? next.tun : {}
-  next.tun = { ...tun, enable: false, stack: ['mixed', 'system', 'gvisor'].includes(tun.stack) ? tun.stack : 'mixed' }
+  next.tun = { ...tun, enable: false, stack: ['mixed', 'system', 'gvisor', 'mips'].includes(tun.stack) ? tun.stack : 'mixed' }
   const mitm = isPlainObject(next.mitm) ? next.mitm : {}
   next.mitm = { ...mitm, enable: false }
   // 第三方备份不可信：不恢复自定义更新源，防止被引导到非官方更新地址

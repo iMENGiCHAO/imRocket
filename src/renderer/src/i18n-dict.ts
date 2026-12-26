@@ -2213,5 +2213,11 @@ export const EN_DICT: Record<string, string> = {
   "账本命中": "Ledger hits",
   "条 /": "items /",
   "规则体检清理": "Rule audit cleanup",
-  "快照回滚": "Snapshot rollback"
+  "快照回滚": "Snapshot rollback",
+  "TUN 网络栈": "TUN Network Stack",
+  "混合（mixed）性能均衡；MIPS 为 mihomo 1.19.32+ 第二用户态网络栈；gVisor / 系统栈用于兼容旧场景。切换会热载内核，TUN 开启时立即生效": "Mixed offers balanced performance; MIPS is the second userspace network stack in mihomo 1.19.32+; gVisor / System are kept for legacy compatibility. Switching hot-reloads the core and takes effect immediately when TUN is on.",
+  "混合": "Mixed",
+  "TUN 网络栈已切换：": "TUN network stack switched to: ",
+  "切换 TUN 网络栈失败：": "Failed to switch TUN network stack: ",
+  "TUN 网络栈已设为：": "TUN network stack set to: ",
 }

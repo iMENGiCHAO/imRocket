@@ -49,6 +49,26 @@ watch(() => S.settings?.tun?.enable, () => { void loadTunStatus(); void refreshH
 async function onToggleTun() {
   await toggleTun()
 }
+async function setTunStackChoice(v: string) {
+  if (S.tunBusy) return
+  const next = v === 'mips' || v === 'system' || v === 'gvisor' ? v : 'mixed'
+  const cur = { ...(S.settings?.tun || { enable: false, stack: 'mixed' }), stack: next }
+  if (S.settings?.tun?.enable) {
+    S.tunBusy = true
+    try {
+      const r = await window.api.setTun(true, next)
+      S.settings.tun = r
+      await loadCore()
+      toast('TUN 网络栈已切换：' + next, { kind: 'success' })
+    } catch (e: any) {
+      toast('切换 TUN 网络栈失败：' + (e?.message || e), true)
+      try { await Promise.all([loadSettings(), loadCore()]) } catch { /* 忽略刷新失败 */ }
+    } finally { S.tunBusy = false }
+  } else {
+    await patch({ tun: cur })
+    toast('TUN 网络栈已设为：' + next)
+  }
+}
 async function onToggleSysProxy() {
   await toggleSysProxy()
   await loadTunStatus()
@@ -682,6 +702,18 @@ async function toggleMenubar() {
           </template>
         </div>
         <button class="ios-switch" :class="{ on: S.settings?.tun?.enable, busy: S.tunBusy }" :disabled="S.tunBusy" :aria-busy="S.tunBusy ? 'true' : 'false'" @click="onToggleTun" aria-label="TUN 模式开关"></button>
+      </div>
+      <div class="row no-icon" v-if="!kernelIsSingbox">
+        <div class="row-main">
+          <div class="row-title">TUN 网络栈</div>
+          <div class="row-sub">混合（mixed）性能均衡；MIPS 为 mihomo 1.19.32+ 第二用户态网络栈；gVisor / 系统栈用于兼容旧场景。切换会热载内核，TUN 开启时立即生效</div>
+        </div>
+        <IosSelect :model-value="S.settings?.tun?.stack || 'mixed'" label="TUN 网络栈" inline :disabled="S.tunBusy" @update:model-value="setTunStackChoice">
+          <option value="mixed">混合</option>
+          <option value="mips">MIPS</option>
+          <option value="gvisor">gVisor</option>
+          <option value="system">系统</option>
+        </IosSelect>
       </div>
       <div class="row no-icon">
         <div class="row-main">

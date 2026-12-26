@@ -41,7 +41,7 @@ export interface FrontProxySettings {
 
 export interface TunSettings {
   enable: boolean
-  stack: 'mixed' | 'system' | 'gvisor'
+  stack: 'mixed' | 'system' | 'gvisor' | 'mips'
 }
 
 export interface ProxyGroup {

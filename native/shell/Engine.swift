@@ -63,6 +63,7 @@ final class NativeEngine: NSObject, ObservableObject {
     @Published var uiSysProxyActive = false
     @Published var uiTunEnabled = false
     @Published var uiTunActive = false
+    @Published var uiTunStack = "mixed"
     @Published var uiExitIp = ""
     @Published var uiUpRate = 0
     @Published var uiDownRate = 0
@@ -643,6 +644,7 @@ final class NativeEngine: NSObject, ObservableObject {
             self.uiSysProxyActive = sa
             self.uiTunEnabled = te
             self.uiTunActive = ta
+            self.uiTunStack = ((self.settings()["tun"] as? [String: Any])?["stack"] as? String) ?? "mixed"
             self.uiExitIp = ex
             self.uiLastError = er
             self.uiLastAction = la
@@ -1520,6 +1522,25 @@ final class NativeEngine: NSObject, ObservableObject {
         }
     }
 
+    /// 切换 TUN 网络栈（mixed / mips / gvisor / system）。TUN 开启时热载配置，关闭时仅落盘。
+    func setTunStack(_ stack: String) {
+        guard ["mixed", "mips", "gvisor", "system"].contains(stack) else { return }
+        queue.async {
+            self.setBusy("正在切换 TUN 网络栈…")
+            defer { self.setBusy("") }
+            let on = ((self.settings()["tun"] as? [String: Any])?["enable"] as? Bool) ?? false
+            if on {
+                _ = self.setTunSync(true, stack: stack)
+            } else {
+                var tun = (self.settings()["tun"] as? [String: Any]) ?? ["enable": false, "stack": "mixed"]
+                tun["enable"] = false
+                tun["stack"] = stack
+                _ = self.updateSettings(["tun": tun])
+            }
+            self.refreshUIFlags()
+        }
+    }
+
     /// 必须在控制串行 queue 上调用（handleControlSync / setTun 内）
     /// 检查系统是否被非本机 TUN/代理软件占用接管路由（fail-closed 前先确保 netstat 可执行成功）
     private func externalTunOccupancyMessage() -> String? {
@@ -1558,7 +1579,7 @@ final class NativeEngine: NSObject, ObservableObject {
         let prevEnabled = (prevTun["enable"] as? Bool) ?? false
         var tunDict = prevTun
         tunDict["enable"] = on
-        if let st = stack, ["mixed", "system", "gvisor"].contains(st) { tunDict["stack"] = st }
+        if let st = stack, ["mixed", "system", "gvisor", "mips"].contains(st) { tunDict["stack"] = st }
 
         if on {
             // 1. 安全检查：无可用节点或未通过外部 TUN 占用检查时不开启（配置都没写、代理都没关）

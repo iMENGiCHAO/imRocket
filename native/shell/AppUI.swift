@@ -2469,6 +2469,23 @@ struct SettingsTabView: View {
                         .toggleStyle(.switch).tint(XTheme.blue).labelsHidden()
                     }
                     divider
+                    if engine.uiKernel == "mihomo" {
+                        row(icon: "network", color: .teal) {
+                            Text("TUN 网络栈")
+                            Spacer()
+                            Picker("TUN 网络栈", selection: Binding(
+                                get: { engine.uiTunStack },
+                                set: { v in engine.setTunStack(v) }
+                            )) {
+                                Text("混合").tag("mixed")
+                                Text("MIPS").tag("mips")
+                                Text("gVisor").tag("gvisor")
+                                Text("系统").tag("system")
+                            }
+                            .pickerStyle(.segmented).labelsHidden().frame(width: 220)
+                        }
+                        divider
+                    }
                     row(icon: "cpu", color: .indigo) {
                         Text("内核")
                         Spacer()

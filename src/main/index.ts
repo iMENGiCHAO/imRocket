@@ -1494,7 +1494,7 @@ async function takeoverSystemProxyByUser(): Promise<{ ok: boolean; service?: str
 /** 设置 TUN 开关（设置页 IPC / 托盘 / 切系统代理共用）：互斥处理系统代理、热切换、失败回滚 */
 async function setTunSetting(enable: boolean, stack?: string, opts?: { skipAutoProxy?: boolean }): Promise<any> {
   if (isStudio) {
-    const st: { stack?: 'system' | 'gvisor' | 'mixed' } = (stack === 'system' || stack === 'gvisor' || stack === 'mixed') ? { stack } : {}
+    const st: { stack?: 'system' | 'gvisor' | 'mixed' | 'mips' } = (stack === 'system' || stack === 'gvisor' || stack === 'mixed' || stack === 'mips') ? { stack } : {}
     const params: Record<string, string> = { enable: enable ? '1' : '0' }
     if (st.stack) params.stack = st.stack
     // 单一写者原则：settings.json 的 tun/sysProxyOn 由原生壳统一写入并在失败时自动回滚，
@@ -1527,7 +1527,7 @@ async function setTunSetting(enable: boolean, stack?: string, opts?: { skipAutoP
         throw new Error(msg)
       }
     }
-    const st = (stack === 'system' || stack === 'gvisor' || stack === 'mixed' ? stack : undefined) as 'system' | 'gvisor' | 'mixed' | undefined
+    const st = (stack === 'system' || stack === 'gvisor' || stack === 'mixed' || stack === 'mips' ? stack : undefined) as 'system' | 'gvisor' | 'mixed' | 'mips' | undefined
     const next = { ...s.tun, enable, ...(st ? { stack: st } : {}) }
     // TUN 与系统代理互斥：开启 TUN 时先还原系统代理，避免两套接管叠加报错
     if (enable && s.sysProxyOn) {
