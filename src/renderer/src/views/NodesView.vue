@@ -208,6 +208,7 @@ type NodeEditForm = {
   uuid: string; password: string; hadPassword: boolean; username: string; cipher: string; alterId: number
   sni: string; sniKey: 'sni' | 'servername' | ''
   sniWarning: string; suggestedSni: string
+  network: string; transport: string; portRange: string
   tls: boolean; skipCertVerify: boolean; udp: boolean
   flags: { uuid: boolean; password: boolean; username: boolean; cipher: boolean; alterId: boolean; sni: boolean; tls: boolean; skipCertVerify: boolean; udp: boolean }
 }
@@ -360,13 +361,16 @@ async function openNodeEdit(n: any) {
     sniKey,
     sniWarning,
     suggestedSni,
+    network: typeof p.network === 'string' ? p.network : '',
+    transport: typeof p.transport === 'string' ? p.transport.toUpperCase() : '',
+    portRange: typeof p['port-range'] === 'string' ? p['port-range'] : '',
     tls: !!p.tls,
     skipCertVerify: !!p['skip-cert-verify'],
     udp: !!p.udp,
     flags: {
       uuid: typeof p.uuid === 'string' || ['vmess', 'vless'].includes(type),
-      password: typeof p.password === 'string' || ['trojan', 'ss', 'ssr', 'hysteria', 'hysteria2', 'tuic', 'snell', 'anytls', 'socks5', 'http'].includes(type),
-      username: typeof p.username === 'string' || ['socks5', 'http'].includes(type),
+      password: typeof p.password === 'string' || ['trojan', 'ss', 'ssr', 'hysteria', 'hysteria2', 'tuic', 'snell', 'anytls', 'socks5', 'http', 'mieru'].includes(type),
+      username: typeof p.username === 'string' || ['socks5', 'http', 'mieru'].includes(type),
       cipher: typeof p.cipher === 'string' || ['ss', 'ssr', 'vmess'].includes(type),
       alterId: p.alterId !== undefined || type === 'vmess',
       sni: !!sniKey || !!sniWarning,
@@ -395,20 +399,44 @@ async function saveEdit() {
   if (!f) return
   editError.value = ''
   if (!f.name.trim()) { editError.value = '节点名称不能为空'; return }
-  if (!f.server.trim()) { editError.value = '服务器地址不能为空'; return }
-  const port = Number(f.port)
-  if (!Number.isInteger(port) || port < 1 || port > 65535) { editError.value = '端口必须在 1-65535 之间'; return }
-  const patch: Record<string, any> = { name: f.name.trim(), server: f.server.trim(), port }
+  const isZeroTier = f.type === 'zerotier'
+  const patch: Record<string, any> = { name: f.name.trim() }
+  if (isZeroTier) {
+    const net = f.network.trim().toLowerCase()
+    if (!/^[0-9a-f]{16}$/.test(net)) { editError.value = 'ZeroTier Network ID 必须是 16 位十六进制'; return }
+    patch.network = net
+  } else {
+    if (!f.server.trim()) { editError.value = '服务器地址不能为空'; return }
+    patch.server = f.server.trim()
+    const pr = f.portRange.trim()
+    if (f.type === 'mieru' && pr) {
+      const m = pr.match(/^(\d{1,5})\s*[-:]\s*(\d{1,5})$/)
+      if (!m || Number(m[1]) < 1 || Number(m[2]) > 65535 || Number(m[1]) > Number(m[2])) { editError.value = 'Mieru 端口范围格式应为 起始-结束（1-65535）'; return }
+      patch['port-range'] = pr.replace(/\s+/g, '').replace(':', '-')
+    } else {
+      const port = Number(f.port)
+      if (!Number.isInteger(port) || port < 1 || port > 65535) { editError.value = '端口必须在 1-65535 之间'; return }
+      patch.port = port
+    }
+  }
   if (f.flags.uuid) {
     if (!f.uuid.trim()) { editError.value = 'UUID 不能为空'; return }
     patch.uuid = f.uuid.trim()
   }
   if (f.flags.password) {
-    const mustPassword = ['trojan', 'ss', 'ssr', 'hysteria', 'hysteria2', 'tuic', 'snell', 'anytls'].includes(f.type)
-    if (mustPassword && !f.password.trim()) { editError.value = '密码不能为空'; return }
+    const mustPassword = ['trojan', 'ss', 'ssr', 'hysteria', 'hysteria2', 'tuic', 'snell', 'anytls', 'mieru'].includes(f.type)
+    if (mustPassword && !f.password.trim()) { editError.value = f.type === 'mieru' ? 'Mieru 密码不能为空' : '密码不能为空'; return }
     if (f.hadPassword || f.password.trim()) patch.password = f.password.trim()
   }
-  if (f.flags.username) patch.username = f.username.trim()
+  if (f.flags.username) {
+    if (f.type === 'mieru' && !f.username.trim()) { editError.value = 'Mieru 用户名不能为空'; return }
+    patch.username = f.username.trim()
+  }
+  if (f.type === 'mieru') {
+    const tr = f.transport.trim().toUpperCase()
+    if (tr !== 'TCP' && tr !== 'UDP') { editError.value = 'Mieru 传输方式必须是 TCP 或 UDP'; return }
+    patch.transport = tr
+  }
   if (f.flags.cipher && f.cipher.trim()) patch.cipher = f.cipher.trim()
   if (f.flags.alterId) {
     const a = Number(f.alterId)
@@ -703,13 +731,14 @@ onMounted(async () => {
     <div class="edit-block">
       <div class="edit-block-title">基础信息</div>
       <label class="edit-field"><span>节点名称</span><input class="field" v-model="editForm.name" placeholder="节点名称" aria-label="节点名称" /></label>
-      <div class="edit-two">
+      <label v-if="editForm.type === 'zerotier'" class="edit-field"><span>Network ID</span><input class="field" v-model="editForm.network" placeholder="16 位十六进制 Network ID" aria-label="ZeroTier Network ID" autocomplete="off" spellcheck="false" /></label>
+      <div v-else class="edit-two">
         <label class="edit-field"><span>服务器地址</span><input class="field" v-model="editForm.server" placeholder="服务器地址" aria-label="服务器地址" autocomplete="off" spellcheck="false" /></label>
         <label class="edit-field edit-port"><span>端口</span><input class="field" type="number" v-model.number="editForm.port" placeholder="端口" aria-label="端口" /></label>
       </div>
     </div>
 
-    <div v-if="editForm.flags.uuid || editForm.flags.password || editForm.flags.username || editForm.flags.cipher || editForm.flags.alterId || editForm.flags.sni || editForm.flags.tls || editForm.flags.skipCertVerify || editForm.flags.udp" class="edit-block">
+    <div v-if="editForm.flags.uuid || editForm.flags.password || editForm.flags.username || editForm.flags.cipher || editForm.flags.alterId || editForm.flags.sni || editForm.flags.tls || editForm.flags.skipCertVerify || editForm.flags.udp || editForm.type === 'mieru'" class="edit-block">
       <div class="edit-block-title">协议与凭据</div>
       <label v-if="editForm.flags.uuid" class="edit-field"><span>UUID</span><input class="field" v-model="editForm.uuid" placeholder="UUID" aria-label="UUID" autocomplete="off" spellcheck="false" /></label>
       <label v-if="editForm.flags.password" class="edit-field"><span>密码</span><input class="field" v-model="editForm.password" placeholder="密码" aria-label="节点密码" autocomplete="off" spellcheck="false" /></label>
@@ -718,6 +747,13 @@ onMounted(async () => {
         <label v-if="editForm.flags.cipher" class="edit-field"><span>加密方式</span><input class="field" v-model="editForm.cipher" placeholder="加密方式" aria-label="加密方式" autocomplete="off" spellcheck="false" /></label>
         <label v-if="editForm.flags.alterId" class="edit-field edit-port"><span>alterId</span><input class="field" type="number" v-model.number="editForm.alterId" placeholder="0" aria-label="alterId" /></label>
       </div>
+      <label v-if="editForm.type === 'mieru'" class="edit-field"><span>端口范围（可选，与端口二选一）</span><input class="field" v-model="editForm.portRange" placeholder="例如 20000-30000" aria-label="Mieru 端口范围" autocomplete="off" spellcheck="false" /></label>
+      <label v-if="editForm.type === 'mieru'" class="edit-field"><span>传输协议（TCP / UDP）</span>
+        <select class="field" v-model="editForm.transport" aria-label="Mieru 传输协议">
+          <option value="TCP">TCP</option>
+          <option value="UDP">UDP</option>
+        </select>
+      </label>
       <label v-if="editForm.flags.sni && editForm.sniKey" class="edit-field"><span>SNI / 服务器名称</span><input class="field" v-model="editForm.sni" placeholder="例如 example.com" aria-label="SNI" autocomplete="off" spellcheck="false" /></label>
       <div v-if="editForm.flags.tls || editForm.flags.skipCertVerify || editForm.flags.udp" class="edit-switches">
         <label v-if="editForm.flags.tls" class="edit-switch"><input type="checkbox" v-model="editForm.tls" aria-label="启用 TLS" /><span>启用 TLS</span></label>

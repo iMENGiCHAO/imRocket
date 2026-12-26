@@ -151,22 +151,85 @@ async function doExportBackup() {
   } catch (e: any) { toast('导出失败：' + (e.message || e), true) }
   finally { backupExportBusy.value = false }
 }
+function handleBackupImportResult(r: any) {
+  if (r?.canceled) return
+  if (r?.needsPassword) {
+    pendingBackupPath.value = r.path
+    backupPassword.value = ''
+    backupPasswordError.value = ''
+    backupPasswordOpen.value = true
+    return
+  }
+  if (!r?.needsConfirm) { toast('恢复失败：' + (r?.reason || '未知错误'), true); return }
+  pendingBackupPath.value = r.path
+  pendingBackupPassword.value = ''
+  backupRestoreOpen.value = true
+}
 async function pickBackupImport() {
   try {
-    const r: any = await window.api.backupImport()
-    if (r?.canceled) return
-    if (r?.needsPassword) {
-      pendingBackupPath.value = r.path
-      backupPassword.value = ''
-      backupPasswordError.value = ''
-      backupPasswordOpen.value = true
-      return
-    }
-    if (!r?.needsConfirm) { toast('恢复失败：' + (r?.reason || '未知错误'), true); return }
-    pendingBackupPath.value = r.path
-    pendingBackupPassword.value = ''
-    backupRestoreOpen.value = true
+    handleBackupImportResult(await window.api.backupImport())
   } catch (e: any) { toast('恢复失败：' + (e.message || e), true) }
+}
+
+// ---- WebDAV 加密备份（用户自带服务器；强制加密口令）----
+const webdavOpen = ref(false)
+const webdavUrl = ref('')
+const webdavUser = ref('')
+const webdavPass = ref('')
+const webdavBackupPassword = ref('')
+const webdavBusy = ref('')
+const webdavMsg = ref('')
+const webdavErr = ref('')
+function webdavCfg() { return { url: webdavUrl.value.trim(), user: webdavUser.value.trim(), pass: webdavPass.value } }
+async function openWebdav() {
+  webdavMsg.value = ''
+  webdavErr.value = ''
+  try {
+    const c: any = await window.api.webdavConfig()
+    webdavUrl.value = c?.url || ''
+    webdavUser.value = c?.user || ''
+    webdavPass.value = c?.pass || ''
+  } catch { /* 读取失败时保留空表单 */ }
+  webdavBackupPassword.value = ''
+  webdavOpen.value = true
+}
+async function doWebdavTest() {
+  webdavMsg.value = ''
+  webdavErr.value = ''
+  webdavBusy.value = 'test'
+  try {
+    const r: any = await window.api.webdavTest(webdavCfg())
+    if (!r?.ok) { webdavErr.value = r?.reason || 'WebDAV 连接测试失败'; return }
+    await window.api.webdavSetConfig(webdavCfg())
+    webdavMsg.value = r?.reason ? '连接成功：' + r.reason : '连接成功，认证通过'
+  } catch (e: any) { webdavErr.value = '测试失败：' + (e.message || e) }
+  finally { webdavBusy.value = '' }
+}
+async function doWebdavUpload() {
+  webdavMsg.value = ''
+  webdavErr.value = ''
+  const pwd = webdavBackupPassword.value
+  if (pwd.length < 6 || !pwd.trim()) { webdavErr.value = '备份口令至少 6 位，且不能全为空格'; return }
+  webdavBusy.value = 'upload'
+  try {
+    const r: any = await window.api.webdavUpload({ ...webdavCfg(), password: pwd })
+    if (!r?.ok) { webdavErr.value = r?.reason || '上传失败'; return }
+    webdavMsg.value = '加密备份已上传：' + (r.remote || '远端备份')
+  } catch (e: any) { webdavErr.value = '上传失败：' + (e.message || e) }
+  finally { webdavBusy.value = '' }
+}
+async function doWebdavDownload() {
+  webdavMsg.value = ''
+  webdavErr.value = ''
+  webdavBusy.value = 'download'
+  try {
+    const r: any = await window.api.webdavDownload(webdavCfg())
+    if (!r?.ok) { webdavErr.value = r?.reason || '下载失败'; return }
+    webdavOpen.value = false
+    const check: any = await window.api.backupImport({ path: r.path })
+    handleBackupImportResult(check)
+  } catch (e: any) { webdavErr.value = '下载失败：' + (e.message || e) }
+  finally { webdavBusy.value = '' }
 }
 function cancelBackupPassword() {
   backupPasswordOpen.value = false
@@ -1119,6 +1182,12 @@ async function toggleMenubar() {
           <div class="row-sub">替换当前设置、订阅与配置文件，支持明文或加密备份，恢复前自动留存快照</div></div>
         <span class="chev"><Icon name="chevron-right" :size="18" /></span>
       </div>
+      <div role="button" tabindex="0" v-kb class="row clickable" @click="openWebdav" aria-label="WebDAV 加密备份">
+        <div class="icon blue"><Icon name="cloud" :size="18" /></div>
+        <div class="row-main"><div class="row-title">WebDAV 加密备份</div>
+          <div class="row-sub">连接你自己的 WebDAV（坚果云、NAS 等），先加密再上传；不经过任何第三方中转或自有云端</div></div>
+        <span class="chev"><Icon name="chevron-right" :size="18" /></span>
+      </div>
     </div>
   </div>
 
@@ -1346,6 +1415,26 @@ async function toggleMenubar() {
   <ConfirmSheet :open="rollbackConfirm" title="回滚到上一版本"
     message="将用安装更新前自动备份的应用替换当前版本并重启，设置与订阅不会丢失。"
     confirm-text="回滚" @cancel="rollbackConfirm = false" @confirm="doRollback" />
+  <AppSheet v-if="webdavOpen" @close="webdavOpen = false">
+    <div class="sr-sheet-title">WebDAV 加密备份</div>
+    <div class="section-footer" style="text-align:center;margin:6px 4px 10px">备份会先在本机加密再上传；远端只保存密文，口令不会上传也不可找回。</div>
+    <div class="group" style="margin-bottom:10px">
+      <label class="edit-field"><span>服务器地址</span><input class="field" v-model="webdavUrl" placeholder="https://dav.example.com/imrocket" aria-label="WebDAV 服务器地址" autocomplete="off" spellcheck="false" /></label>
+      <label class="edit-field"><span>用户名</span><input class="field" v-model="webdavUser" placeholder="用户名 / 应用账号" aria-label="WebDAV 用户名" autocomplete="off" spellcheck="false" /></label>
+      <label class="edit-field"><span>密码</span><input class="field" type="password" v-model="webdavPass" placeholder="应用专用密码" aria-label="WebDAV 密码" autocomplete="new-password" /></label>
+      <label class="edit-field"><span>备份口令（至少 6 位）</span><input class="field" type="password" v-model="webdavBackupPassword" placeholder="用于加密/解密远端备份，仅本机使用" aria-label="WebDAV 备份口令" autocomplete="new-password" /></label>
+    </div>
+    <div v-if="webdavMsg" class="section-footer" style="color:var(--green,#34c759);margin:0 4px 8px;text-align:center">{{ webdavMsg }}</div>
+    <div v-if="webdavErr" class="section-footer" style="color:var(--red,#ff3b30);margin:0 4px 8px;text-align:center" role="alert">{{ webdavErr }}</div>
+    <div class="sr-sheet-btns">
+      <button class="sr-sheet-btn" :disabled="!!webdavBusy" @click="doWebdavTest" aria-label="测试连接">{{ webdavBusy === 'test' ? '测试中…' : '测试连接' }}</button>
+      <button class="sr-sheet-btn" :disabled="!!webdavBusy" @click="doWebdavUpload" aria-label="上传加密备份">{{ webdavBusy === 'upload' ? '上传中…' : '上传加密备份' }}</button>
+      <button class="sr-sheet-btn primary" :disabled="!!webdavBusy" @click="doWebdavDownload" aria-label="从 WebDAV 恢复">{{ webdavBusy === 'download' ? '下载中…' : '从 WebDAV 恢复' }}</button>
+    </div>
+    <div class="sr-sheet-btns">
+      <button class="sr-sheet-btn" @click="webdavOpen = false" aria-label="关闭 WebDAV 设置">关闭</button>
+    </div>
+  </AppSheet>
   <AppSheet v-if="backupExportOpen" @close="backupExportOpen = false">
     <div class="sr-sheet-title">导出完整备份</div>
     <div class="section-footer" style="text-align:center;margin:8px 4px 4px">备份文件包含订阅链接与节点凭据，请只保存在可信位置，不要发给他人。</div>

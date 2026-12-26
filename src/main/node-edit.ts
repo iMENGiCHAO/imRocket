@@ -85,15 +85,48 @@ export function applyNodePatch(subs: any[], settings: any, oldName: string, patc
   const hit = findNodeTarget(subs, oldName)
   if (!hit) return { ok: false, message: '节点不存在：' + oldName }
   const p = patch || {}
+  const ptype = String(hit.proxy.type || '').toLowerCase()
   const newName = String(p.name ?? oldName).trim() || oldName
-  const newServer = String(p.server ?? hit.proxy.server ?? '').trim()
-  const newPort = Number(p.port ?? hit.proxy.port)
-  if (!newServer) return { ok: false, message: '服务器地址不能为空' }
-  if (!Number.isInteger(newPort) || newPort < 1 || newPort > 65535) return { ok: false, message: '端口必须在 1-65535 之间' }
   if (newName !== oldName && proxyMeta(subs)[newName]) return { ok: false, message: '节点名称已存在：' + newName }
-  const cleanPatch: Record<string, any> = { name: newName, server: newServer, port: newPort }
-  for (const k of ['uuid', 'password', 'username', 'cipher', 'flow', 'sni', 'servername', 'network']) {
-    if (typeof p[k] === 'string') cleanPatch[k] = p[k].trim()
+  let cleanPatch: Record<string, any>
+  if (ptype === 'zerotier') {
+    // ZeroTier 没有 server/port，只允许改名称与 16 位十六进制 Network ID（以及可选 identity-secret）
+    const net = String(p.network ?? hit.proxy.network ?? '').trim().toLowerCase()
+    if (!/^[0-9a-f]{16}$/.test(net)) return { ok: false, message: 'ZeroTier Network ID 必须是 16 位十六进制' }
+    cleanPatch = { name: newName, network: net }
+    if (typeof p['identity-secret'] === 'string' && p['identity-secret'].trim()) cleanPatch['identity-secret'] = p['identity-secret'].trim()
+  } else {
+    const newServer = String(p.server ?? hit.proxy.server ?? '').trim()
+    if (!newServer) return { ok: false, message: '服务器地址不能为空' }
+    cleanPatch = { name: newName, server: newServer }
+    for (const k of ['uuid', 'password', 'username', 'cipher', 'flow', 'sni', 'servername', 'network', 'handshake-mode', 'traffic-pattern']) {
+      if (typeof p[k] === 'string') cleanPatch[k] = p[k].trim()
+    }
+    if (ptype === 'mieru') {
+      const un = String(cleanPatch.username ?? hit.proxy.username ?? '').trim()
+      const pw = String(cleanPatch.password ?? hit.proxy.password ?? '')
+      const tr = String(p.transport ?? hit.proxy.transport ?? '').trim().toUpperCase()
+      if (!un) return { ok: false, message: 'Mieru 用户名不能为空' }
+      if (!pw) return { ok: false, message: 'Mieru 密码不能为空' }
+      if (tr !== 'TCP' && tr !== 'UDP') return { ok: false, message: 'Mieru 传输方式必须是 TCP 或 UDP' }
+      cleanPatch.username = un
+      cleanPatch.transport = tr
+      // 端口与端口范围二选一：显式给了 port-range 用它；否则用 port（并移除旧 port-range）
+      const prRaw = p['port-range'] !== undefined ? String(p['port-range']).trim() : ''
+      if (prRaw) {
+        const m = prRaw.match(/^(\d{1,5})\s*[-:]\s*(\d{1,5})$/)
+        if (!m || Number(m[1]) < 1 || Number(m[2]) > 65535 || Number(m[1]) > Number(m[2])) return { ok: false, message: 'Mieru 端口范围格式应为 起始-结束（1-65535）' }
+        cleanPatch['port-range'] = prRaw.replace(/\s+/g, '').replace(':', '-')
+      } else {
+        const newPort = Number(p.port ?? hit.proxy.port)
+        if (!Number.isInteger(newPort) || newPort < 1 || newPort > 65535) return { ok: false, message: '端口必须在 1-65535 之间' }
+        cleanPatch.port = newPort
+      }
+    } else {
+      const newPort = Number(p.port ?? hit.proxy.port)
+      if (!Number.isInteger(newPort) || newPort < 1 || newPort > 65535) return { ok: false, message: '端口必须在 1-65535 之间' }
+      cleanPatch.port = newPort
+    }
   }
   if (p.alterId !== undefined) {
     const a = Number(p.alterId)
@@ -104,7 +137,15 @@ export function applyNodePatch(subs: any[], settings: any, oldName: string, patc
     if (typeof p[k] === 'boolean') cleanPatch[k] = p[k]
   }
   if (typeof p.uuid === 'string' && p.uuid.trim() === '') return { ok: false, message: 'UUID 不能为空' }
-  const proxies = hit.parsed.proxies.map((x: any, i: number) => i === hit.index ? { ...x, ...cleanPatch } : x)
+  const proxies = hit.parsed.proxies.map((x: any, i: number) => {
+    if (i !== hit.index) return x
+    const merged = { ...x, ...cleanPatch }
+    if (ptype === 'mieru') {
+      if (cleanPatch['port-range']) delete merged.port
+      else if (cleanPatch.port !== undefined) delete merged['port-range']
+    }
+    return merged
+  })
   dumpSubProxies(hit.sub, hit.parsed, proxies)
   hit.sub.updatedAt = new Date().toISOString()
   if (newName !== oldName) {

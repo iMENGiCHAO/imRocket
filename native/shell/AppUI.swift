@@ -1659,6 +1659,7 @@ struct NodeDetailSheet: View {
     @State private var cipher = ""
     @State private var flow = ""
     @State private var network = ""
+    @State private var portRange = ""
     @State private var alterId = ""
     @State private var sni = ""
     @State private var tls = false
@@ -1684,6 +1685,14 @@ struct NodeDetailSheet: View {
     private var typeLabel: String {
         let t = ((proxy["type"] as? String) ?? node.type)
         return t.isEmpty ? "PROXY" : t.uppercased()
+    }
+
+    private var isZeroTier: Bool {
+        (((proxy["type"] as? String) ?? node.type).lowercased() == "zerotier")
+    }
+
+    private var typeLower: String {
+        ((proxy["type"] as? String) ?? node.type).lowercased()
     }
 
     private func closeSheet() {
@@ -1737,7 +1746,8 @@ struct NodeDetailSheet: View {
         username = (obj["username"] as? String) ?? ""
         cipher = (obj["cipher"] as? String) ?? ""
         flow = (obj["flow"] as? String) ?? ""
-        network = (obj["network"] as? String) ?? ""
+        network = (obj["network"] as? String) ?? (obj["transport"] as? String) ?? ""
+        portRange = (obj["port-range"] as? String) ?? ""
         alterId = sv("alterId")
         let sk = obj["sni"] != nil ? "sni" : (obj["servername"] != nil ? "servername" : (obj["tls"] != nil ? "sni" : ""))
         sniKey = sk.isEmpty ? "sni" : sk
@@ -1749,12 +1759,12 @@ struct NodeDetailSheet: View {
         skipCert = bv("skip-cert-verify")
         udp = bv("udp")
         hasUUID = obj["uuid"] is String || ["vmess", "vless"].contains(type)
-        mustPassword = ["trojan", "ss", "ssr", "hysteria", "hysteria2", "tuic", "snell", "anytls"].contains(type)
+        mustPassword = ["trojan", "ss", "ssr", "hysteria", "hysteria2", "tuic", "snell", "anytls", "mieru"].contains(type)
         hasPassword = obj["password"] is String || mustPassword || ["socks5", "http"].contains(type)
-        hasUsername = obj["username"] is String || ["socks5", "http"].contains(type)
+        hasUsername = obj["username"] is String || ["socks5", "http", "mieru"].contains(type)
         hasCipher = obj["cipher"] is String || ["ss", "ssr", "vmess"].contains(type)
         hasFlow = obj["flow"] is String
-        hasNetwork = obj["network"] is String
+        hasNetwork = obj["network"] is String || type == "zerotier" || type == "mieru"
         hasAlterId = obj["alterId"] != nil || type == "vmess"
         hasTLS = obj["tls"] != nil || !sk.isEmpty
         hasSkipCert = obj["skip-cert-verify"] != nil
@@ -1800,13 +1810,35 @@ struct NodeDetailSheet: View {
     private func saveEdit() {
         detailError = ""
         let newName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let newServer = server.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !newName.isEmpty else { detailError = "节点名称不能为空"; return }
-        guard !newServer.isEmpty else { detailError = "服务器地址不能为空"; return }
-        guard let p = Int(port.trimmingCharacters(in: .whitespacesAndNewlines)), p >= 1, p <= 65535 else {
-            detailError = "端口必须在 1-65535 之间"; return
+        var patch: [String: Any] = ["name": newName]
+        if isZeroTier {
+            let net = network.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard net.range(of: "^[0-9a-f]{16}$", options: .regularExpression) != nil else {
+                detailError = "ZeroTier Network ID 必须是 16 位十六进制"; return
+            }
+            patch["network"] = net
+        } else {
+            let newServer = server.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !newServer.isEmpty else { detailError = "服务器地址不能为空"; return }
+            patch["server"] = newServer
+            let pr = portRange.trimmingCharacters(in: .whitespacesAndNewlines)
+            if typeLower == "mieru" && !pr.isEmpty {
+                guard pr.range(of: "^\\d{1,5}\\s*[-:]\\s*\\d{1,5}$", options: .regularExpression) != nil else {
+                    detailError = "Mieru 端口范围格式应为 起始-结束（1-65535）"; return
+                }
+                let nums = pr.replacingOccurrences(of: ":", with: "-").split(separator: "-").compactMap { Int(String($0).trimmingCharacters(in: .whitespaces)) }
+                guard nums.count == 2, nums[0] >= 1, nums[1] <= 65535, nums[0] <= nums[1] else {
+                    detailError = "Mieru 端口范围格式应为 起始-结束（1-65535）"; return
+                }
+                patch["port-range"] = pr.replacingOccurrences(of: " ", with: "").replacingOccurrences(of: ":", with: "-")
+            } else {
+                guard let p = Int(port.trimmingCharacters(in: .whitespacesAndNewlines)), p >= 1, p <= 65535 else {
+                    detailError = "端口必须在 1-65535 之间"; return
+                }
+                patch["port"] = p
+            }
         }
-        var patch: [String: Any] = ["name": newName, "server": newServer, "port": p]
         if hasUUID {
             let v = uuid.trimmingCharacters(in: .whitespacesAndNewlines)
             if v.isEmpty { detailError = "UUID 不能为空"; return }
@@ -1822,7 +1854,22 @@ struct NodeDetailSheet: View {
             patch["cipher"] = cipher.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         if hasFlow { patch["flow"] = flow.trimmingCharacters(in: .whitespacesAndNewlines) }
-        if hasNetwork { patch["network"] = network.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if hasNetwork && !isZeroTier && typeLower != "mieru" {
+            let nv = network.trimmingCharacters(in: .whitespacesAndNewlines)
+            patch["network"] = typeLower == "mieru" ? nv.uppercased() : nv
+        }
+        if typeLower == "mieru" {
+            let un = username.trimmingCharacters(in: .whitespacesAndNewlines)
+            let pw = password
+            guard !un.isEmpty else { detailError = "Mieru 用户名不能为空"; return }
+            guard !pw.isEmpty else { detailError = "Mieru 密码不能为空"; return }
+            guard ["TCP", "UDP"].contains(network.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()) else {
+                detailError = "Mieru 传输方式必须是 TCP 或 UDP"; return
+            }
+            patch["username"] = un
+            patch["password"] = pw
+            patch["transport"] = network.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        }
         if hasAlterId {
             let raw = alterId.trimmingCharacters(in: .whitespacesAndNewlines)
             let a = Int(raw.isEmpty ? "0" : raw) ?? -1
@@ -1895,9 +1942,13 @@ struct NodeDetailSheet: View {
                 }
             } else {
                 VStack(alignment: .leading, spacing: 8) {
-                    infoRow("服务器", "\(server):\(port)")
+                    if isZeroTier {
+                        infoRow("Network ID", network)
+                    } else {
+                        infoRow("服务器", "\(server):\(port)")
+                    }
                     if hasSNI && !sni.isEmpty { infoRow("SNI", sni) }
-                    if !network.isEmpty { infoRow("传输", network) }
+                    if !network.isEmpty && !isZeroTier { infoRow("传输", network) }
                     if hasTLS { infoRow("TLS", tls ? "已开启" : "关闭") }
                     if hasSkipCert && skipCert { infoRow("证书校验", "已跳过") }
                     if hasUDP { infoRow("UDP", udp ? "已开启" : "关闭") }
@@ -1954,9 +2005,13 @@ struct NodeDetailSheet: View {
                 .font(.caption).foregroundStyle(.secondary)
             sniWarningBanner
             fieldBox("节点名称", text: $name, placeholder: "节点名称")
-            HStack(alignment: .top, spacing: 10) {
-                fieldBox("服务器地址", text: $server, placeholder: "例如 example.com")
-                fieldBox("端口", text: $port, placeholder: "443").frame(width: 96)
+            if isZeroTier {
+                fieldBox("Network ID", text: $network, placeholder: "16 位十六进制 Network ID")
+            } else {
+                HStack(alignment: .top, spacing: 10) {
+                    fieldBox("服务器地址", text: $server, placeholder: "例如 example.com")
+                    fieldBox("端口", text: $port, placeholder: "443").frame(width: 96)
+                }
             }
             if hasUUID { fieldBox("UUID", text: $uuid, placeholder: "UUID") }
             if hasPassword { fieldBox("密码", text: $password, placeholder: "password", secure: true) }
@@ -1968,7 +2023,14 @@ struct NodeDetailSheet: View {
                 }
             }
             if hasFlow { fieldBox("flow", text: $flow, placeholder: "例如 xtls-rprx-vision") }
-            if hasNetwork { fieldBox("传输方式", text: $network, placeholder: "例如 ws / grpc / tcp") }
+            if typeLower == "mieru" {
+                fieldBox("端口范围（可选，与端口二选一）", text: $portRange, placeholder: "例如 20000-30000")
+            }
+            if hasNetwork && !isZeroTier {
+                let nLabel = typeLower == "mieru" ? "传输协议（TCP / UDP）" : "传输方式"
+                let nPlaceholder = typeLower == "mieru" ? "TCP 或 UDP" : "例如 ws / grpc / tcp"
+                fieldBox(nLabel, text: $network, placeholder: nPlaceholder)
+            }
             if hasSNI { fieldBox(sniKey == "servername" ? "服务器名称（SNI）" : "SNI", text: $sni, placeholder: "例如 example.com") }
             if hasTLS || hasSkipCert || hasUDP {
                 VStack(alignment: .leading, spacing: 8) {

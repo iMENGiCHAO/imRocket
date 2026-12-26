@@ -20,6 +20,7 @@ import { runAutoHeal, type AutoHealResult } from './agent-workflow'
 import { startRemoteLink, makeQrSvg, type RemoteLinkHandle, type RemoteLinkInfo } from './remote-link'
 import type { ControlDeps } from './control-server'
 import { createBackupPayload, validateBackupPayload, sanitizeRestoredSettings, pruneRestoreSnapshots, BACKUP_MAX_BYTES, BACKUP_MIN_PASSWORD, isEncryptedBackup, encryptBackupPayload, decryptBackupEnvelope } from './backup'
+import { webdavTest, webdavPutBackup, webdavGetBackup, normalizeWebdavConfig } from './webdav'
 import { planResumeRecovery } from './resume-guard'
 import { updateRuleProviderFile, ruleSetPath, ruleProviderNeedsRefresh, isValidRuleProviderName } from './rule-provider'
 import { normalizeDnsPatch } from './dns-advanced'
@@ -3278,6 +3279,68 @@ function registerIpc(): void {
   ipcMain.handle('settings:apply', async () => {
     await rebuildAndRestart()
     return true
+  })
+
+  // 用户自带 WebDAV 加密备份（不需自有服务器 / Apple 账号）；配置保存在 userData/webdav.json（0600）
+  const webdavCfgPath = () => path.join(app.getPath('userData'), 'webdav.json')
+  const loadWebdavCfg = () => {
+    try { return JSON.parse(fs.readFileSync(webdavCfgPath(), 'utf8')) } catch { return { url: '', user: '', pass: '' } }
+  }
+  const saveWebdavCfg = (cfg: any) => {
+    try {
+      const f = webdavCfgPath()
+      fs.mkdirSync(path.dirname(f), { recursive: true })
+      fs.writeFileSync(f, JSON.stringify({ url: cfg.url, user: cfg.user, pass: cfg.pass }), { encoding: 'utf8', mode: 0o600 })
+      try { fs.chmodSync(f, 0o600) } catch { /* 某些卷不支持 chmod */ }
+    } catch { /* 配置保存失败不影响本次已成功的上传/下载 */ }
+  }
+  ipcMain.handle('webdav:config:get', () => {
+    const c = loadWebdavCfg()
+    return { url: String(c.url || ''), user: String(c.user || ''), pass: String(c.pass || '') }
+  })
+  ipcMain.handle('webdav:config:set', (_e, raw?: any) => {
+    const n = normalizeWebdavConfig(raw)
+    if (!n.ok) return { ok: false, reason: n.reason }
+    saveWebdavCfg(n.config)
+    return { ok: true }
+  })
+  ipcMain.handle('backup:webdav-test', async (_e, raw?: any) => webdavTest(raw))
+  ipcMain.handle('backup:webdav-upload', async (_e, req?: { url?: string; user?: string; pass?: string; password?: string }) => {
+    try {
+      const n = normalizeWebdavConfig(req)
+      if (!n.ok) return n
+      const password = typeof req?.password === 'string' ? req.password : ''
+      if (password.length < BACKUP_MIN_PASSWORD || !password.trim()) {
+        return { ok: false, reason: `WebDAV 备份必须设置至少 ${BACKUP_MIN_PASSWORD} 位的加密口令（不能全为空格），明文字段不会上传到远端` }
+      }
+      const profilesFile = path.join(app.getPath('userData'), 'profiles.json')
+      const profiles = loadProfileStore(profilesFile, fs)
+      const payload = createBackupPayload({ appVersion: app.getVersion(), settings: loadSettings() as any, subscriptions: loadSubs(), profiles })
+      const envelope = encryptBackupPayload(payload, password)
+      const text = JSON.stringify(envelope, null, 2) + '\n'
+      const up = await webdavPutBackup(n.config, text)
+      if (!up.ok) return up
+      saveWebdavCfg(n.config)
+      return { ok: true, bytes: up.data?.bytes || Buffer.byteLength(text), remote: up.data?.url, encrypted: true }
+    } catch (e: any) {
+      return { ok: false, reason: String((e && e.message) || e || 'WebDAV 上传失败') }
+    }
+  })
+  ipcMain.handle('backup:webdav-download', async (_e, req?: { url?: string; user?: string; pass?: string }) => {
+    try {
+      const n = normalizeWebdavConfig(req)
+      if (!n.ok) return n
+      const got = await webdavGetBackup(n.config, BACKUP_MAX_BYTES)
+      if (!got.ok || !got.data) return got
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+      const out = path.join(app.getPath('userData'), `webdav-restore-${stamp}.json`)
+      fs.writeFileSync(out, got.data.text, { encoding: 'utf8', mode: 0o600 })
+      try { fs.chmodSync(out, 0o600) } catch { /* ignore */ }
+      saveWebdavCfg(n.config)
+      return { ok: true, path: out, bytes: got.data.bytes, remote: got.data.url }
+    } catch (e: any) {
+      return { ok: false, reason: String((e && e.message) || e || 'WebDAV 下载失败') }
+    }
   })
 
   // 完整数据备份：设置 + 订阅（含节点凭据）+ 配置文件；导出前由界面二次确认，文件权限 0600

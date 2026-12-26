@@ -504,7 +504,7 @@ v0.1.0 起已修复，v0.2.0 沿用并加了崩溃兜底：首次授权后，提
 ### 18.1 sing-box JSON 订阅
 
 - 订阅链接返回 sing-box 完整配置（JSON 或 YAML，包含 `outbounds`）时会自动转换为 mihomo 节点与策略组，规则仍使用应用内置分流。
-- 字段补全：VMess / VLESS 的 `packet_encoding` 与 `multiplex`、VLESS REALITY 公钥校验（无效公钥自动退化为普通 TLS，避免拖垮整份配置）、Trojan `httpupgrade` / H2 / HTTP / xhttp、WebSocket 自定义请求头与 `max_early_data`、Hysteria2 `server_ports` / `ports` / `hop_interval` / `up_mbps` / `down_mbps` / `utls`、TUIC `disable_sni` / `reduce_rtt` / `udp_over_stream` / `heartbeat`、WireGuard `address` / `local_address`、单 peer `peers[]` 扁平化与 32 字节密钥校验、AmneziaWG `amnezia-wg-option`（`jc/jmin/jmax/s1~s4/h1~h4/i1~i5` 等 mihomo 字段）透传、WireGuard / AmneziaWG 分享链接导入导出（`wireguard://`、`awg://`、`amneziawg://`）、Socks5 与 HTTP 出站；TLS 服务器为 IP 且缺 SNI 时在节点详情里提示并可一键补全。
+- 字段补全：VMess / VLESS 的 `packet_encoding` 与 `multiplex`、VLESS REALITY 公钥校验（无效公钥自动退化为普通 TLS，避免拖垮整份配置）、Trojan `httpupgrade` / H2 / HTTP / xhttp、WebSocket 自定义请求头与 `max_early_data`、Hysteria2 `server_ports` / `ports` / `hop_interval` / `up_mbps` / `down_mbps` / `utls`、TUIC `disable_sni` / `reduce_rtt` / `udp_over_stream` / `heartbeat`、WireGuard `address` / `local_address`、单 peer `peers[]` 扁平化与 32 字节密钥校验、AmneziaWG `amnezia-wg-option`（`jc/jmin/jmax/s1~s4/h1~h4/i1~i5` 等 mihomo 字段）透传、WireGuard / AmneziaWG 分享链接导入导出（`wireguard://`、`awg://`、`amneziawg://`）、ZeroTier（`type: zerotier`，校验 16 位十六进制 `network`，节点编辑支持改 Network ID）、Mieru（`type: mieru`，`transport` 仅 TCP/UDP，`port` 与 `port-range` 互斥并自动规范化，节点编辑可改用户名/密码/传输/端口范围）、Socks5 与 HTTP 出站；TLS 服务器为 IP 且缺 SNI 时在节点详情里提示并可一键补全。
 - 不支持的协议或传输层（如 SOCKS4、QUIC、未知类型）只跳过该条并在订阅体检原因里说明，不影响其余节点；无效 WireGuard 密钥节点会跳过而不是让内核拒绝整份配置；AmneziaWG 节点在 sing-box 内核下会跳过并给出明确原因（请切回 mihomo）。
 - 导入后可在订阅编辑里查看节点结果；分享/导出生成的 URI 可再次导入（hy2 / tuic / vmess httpupgrade / trojan 传输层）。
 
@@ -712,3 +712,11 @@ v0.1.0 起已修复，v0.2.0 沿用并加了崩溃兜底：首次授权后，提
 - 进程名来自内核 sniff 到的 `metadata.process`，TUN 模式下对部分系统进程可能为空，此时归到「(未知进程)」。
 - 规则清理只动自定义规则；若建议的规则来自场景 / 规则集 / 内置 GEO，只展示不建议删除，需到对应页面手动处理。
 - 原生 Swift 常驻壳的控制 Socket 暂未转发 `/flow/query`、`/rules/attribution` 等新路由：MCP 新工具不依赖它（直读文件），但第三方脚本若想通过 Socket 调这些路由，需要 Electron 高级工具在运行，或等壳下次重打包。
+
+### WebDAV 加密备份（自带服务器）
+
+在「设置 → 备份与迁移 → WebDAV 加密备份」填写你自己的 WebDAV 地址（如坚果云、NAS 的 WebDAV 根目录）、用户名和应用专用密码，并设置至少 6 位备份口令。可先「测试连接」，再「上传加密备份」；恢复时点「从 WebDAV 恢复」，下载后进入与本地备份相同的口令解锁和确认恢复流程。
+
+- 备份在发送前已用口令加密（scrypt + AES-GCM），远端只保存密文 `imrocket-backup-latest.json`，不会上传口令，也不会经过任何自有云端。
+- 上传遇到远端目录不存在会自动尝试 MKCOL 创建；401/403/404、超限（32 MB）都会给出可读错误。
+- 这是「自带 WebDAV」方案，不依赖 Apple 开发者账号，也不等于 iCloud 自动同步。

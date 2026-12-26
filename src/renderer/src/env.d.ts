@@ -79,6 +79,11 @@ declare global {
       soakStats: () => Promise<any>
       backupExport: (target?: string | { path?: string; password?: string }) => Promise<any>
       backupImport: (req?: { path?: string; confirm?: boolean; password?: string }) => Promise<any>
+      webdavConfig: () => Promise<{ url: string; user: string; pass: string }>
+      webdavSetConfig: (cfg: { url?: string; user?: string; pass?: string }) => Promise<any>
+      webdavTest: (cfg: { url?: string; user?: string; pass?: string }) => Promise<any>
+      webdavUpload: (req: { url?: string; user?: string; pass?: string; password?: string }) => Promise<any>
+      webdavDownload: (cfg: { url?: string; user?: string; pass?: string }) => Promise<any>
       rollbackInfo: () => Promise<any>
       rollbackUpdate: () => Promise<any>
       onMenu: (cb: (action: string) => void) => () => void

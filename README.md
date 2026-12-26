@@ -113,11 +113,12 @@
 | ⌘K 命令面板、全局快捷键、MCP / CLI / URL Scheme | ✅ | 桌面端自动化能力 |
 | 双内核（mihomo / sing-box） | ✅ | 一键切换，失败自动回滚 |
 | 流量账本 + 规则体检 2.0 + 写操作审计 | ✅ | 按天 JSONL 账本，聚合域名/规则/订阅/节点/进程，可导出；按真实命中清理规则并可回滚 |
-| 协议覆盖（SS / VMess / VLESS / Trojan / Hysteria2 / TUIC / AnyTLS / Snell / SSH…） | ✅ 主流 + WireGuard / AmneziaWG | WireGuard `wireguard://`、`awg://`、`amneziawg://` 链接与 YAML 订阅（含 `amnezia-wg-option`）可导入导出；长尾协议（Juicity / Mieru / Brook）视内核支持逐步补齐 |
+| 协议覆盖（SS / VMess / VLESS / Trojan / Hysteria2 / TUIC / AnyTLS / Snell / SSH…） | ✅ 主流 + WireGuard / AmneziaWG / ZeroTier / Mieru | WireGuard `wireguard://`、`awg://`、`amneziawg://` 链接与 YAML 订阅（含 `amnezia-wg-option`）可导入导出；ZeroTier（Network ID）与 Mieru（TCP/UDP、端口或端口范围）在 mihomo 下可订阅识别、校验与编辑；长尾协议（Juicity / Brook）视内核支持逐步补齐 |
 | TLS 用 IP 且无 SNI 的节点告警 | ✅ | 详情/编辑面板提示握手风险，从节点名提取候选域名并支持一键补全 SNI |
 | 外观配色 | ✅ | 固定跟随系统浅色/深色外观，界面统一使用语义化色板（不提供自定义配色） |
 | 长稳采样 | ✅ | 原生常驻壳每 60 秒记录 RSS / 句柄 / 内核运行态 / 崩溃日志增量，保留 72 小时窗口，可导出长稳报告 |
-| iCloud 同步 | 🚧 未实现 | 当前不提供云同步，所有订阅与配置保存在本机；不做未兑现的宣传 |
+| 备份与 WebDAV 加密上传 | ✅ | 本地明文/口令加密备份；可连接用户自己的 WebDAV（坚果云、NAS 等）上传密文并从远端恢复，不经过任何自有云端；强制至少 6 位备份口令 |
+| iCloud 同步 | 🚧 未实现 | 需要 Apple 开发者账号与 CloudKit；当前可用 WebDAV 加密备份自行同步，不做未兑现的宣传 |
 
 ## 性能实测
 

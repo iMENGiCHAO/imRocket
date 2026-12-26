@@ -989,7 +989,7 @@ export function parseSubscriptionText(text: string): { proxies: any[]; rules: st
     const doc: any = yaml.load(t)
     if (doc && Array.isArray(doc.proxies) && doc.proxies.length) {
       const groups = Array.isArray(doc['proxy-groups']) ? doc['proxy-groups'] : []
-      return { proxies: doc.proxies.map(normalizeWireguardShape), rules: Array.isArray(doc.rules) ? doc.rules : [], groups }
+      return { proxies: doc.proxies.map(normalizeWireguardShape).map(normalizeAdvancedShape), rules: Array.isArray(doc.rules) ? doc.rules : [], groups }
     }
     // sing-box 完整配置（JSON 或 YAML）：outbounds 里混合 selector/urltest 与协议节点
     if (doc && Array.isArray(doc.outbounds) && doc.outbounds.length) {
@@ -1034,12 +1034,73 @@ export function parseSubscriptionText(text: string): { proxies: any[]; rules: st
 }
 
 /** 节点有效性：必须有 server 和 port，否则 mihomo 会因空节点拒绝整份配置 */
+
+/** ZeroTier / Mieru 长尾协议归一：小写类型、校验并规范必填字段（mihomo 原生支持） */
+export function normalizeAdvancedShape(raw: any): any {
+  if (!raw || typeof raw !== 'object') return raw
+  let t = String(raw.type || '').toLowerCase()
+  if (t === 'zero-tier' || t === 'zerotier-one') t = 'zerotier'
+  if (t !== 'zerotier' && t !== 'mieru') return raw
+  const p: any = { ...raw, type: t }
+  if (t === 'zerotier') {
+    p.network = String(p.network ?? p.networkId ?? p.network_id ?? '').trim().toLowerCase()
+    if (p['identity-secret'] === undefined) {
+      const sec = p.identity_secret ?? p.identitySecret
+      if (sec) p['identity-secret'] = String(sec)
+    }
+    delete p.networkId; delete p.network_id; delete p.identity_secret; delete p.identitySecret
+    if (!p.mtu && p.physicalMTU) p.mtu = Number(p.physicalMTU)
+    return p
+  }
+  // mieru：transport 必须大写 TCP/UDP；port 与 port-range 互斥（mihomo 校验会拒绝同时出现）
+  const tr = String(p.transport ?? '').trim().toUpperCase()
+  if (tr) p.transport = tr
+  if (p['port-range'] === undefined) {
+    const pr = p.portRange ?? p.port_range
+    if (pr !== undefined && String(pr).trim() !== '') p['port-range'] = String(pr).trim()
+  }
+  delete p.portRange; delete p.port_range
+  if (p['port-range'] !== undefined && String(p['port-range']).trim() !== '') delete p.port
+  else delete p['port-range']
+  if (!p['handshake-mode'] && p.handshakeMode) p['handshake-mode'] = String(p.handshakeMode)
+  if (!p['traffic-pattern'] && p.trafficPattern) p['traffic-pattern'] = String(p.trafficPattern)
+  delete p.handshakeMode; delete p.trafficPattern
+  delete p.portRange; delete p.port_range
+  return p
+}
+
+export function zerotierNetworkOk(net: any): boolean {
+  return /^[0-9a-f]{16}$/.test(String(net || '').trim().toLowerCase())
+}
+
+export function mieruPortRangeOk(raw: any): boolean {
+  const v = String(raw ?? '').trim()
+  if (!v) return true
+  const m = v.match(/^(\d{1,5})\s*[-:]\s*(\d{1,5})$/)
+  if (!m) return false
+  const a = Number(m[1]), b = Number(m[2])
+  return a >= 1 && a <= 65535 && b >= 1 && b <= 65535 && a <= b
+}
+
 export function isValidProxy(p: any): boolean {
   if (!p || typeof p !== 'object') return false
-  if (!p.server || typeof p.server !== 'string') return false
-  const port = Number(p.port)
+  const q = normalizeAdvancedShape(p)
+  if (!q.type) return false
+  // ZeroTier 出站没有 server/port，只认 network；必须放在通用 server/port 校验之前
+  if (q.type === 'zerotier') return zerotierNetworkOk(q.network)
+  if (!q.server || typeof q.server !== 'string') return false
+  if (q.type === 'mieru') {
+    if (!q.username || !q.password) return false
+    if (q.transport !== 'TCP' && q.transport !== 'UDP') return false
+    const pr = String(q['port-range'] ?? '').trim()
+    if (pr) return mieruPortRangeOk(pr)
+    const mp = Number(q.port)
+    if (!Number.isFinite(mp) || mp <= 0 || mp > 65535) return false
+    return true
+  }
+  const port = Number(q.port)
   if (!Number.isFinite(port) || port <= 0 || port > 65535) return false
-  if (!p.type) return false
+  p = q
   // ss 必须有 cipher 和 password
   if (p.type === 'ss' && (!p.cipher || !p.password)) return false
   // vmess 必须有 uuid
@@ -1552,7 +1613,7 @@ export function buildDnsConfig(settings: any): any {
 export function buildConfig(allProxies: any[], subRules: string[], settings: any, importedGroups: any[] = []): string {
   const seen = new Map<string, number>()
   const autoRename = settings.autoRename !== false
-  const validProxies = allProxies.map(normalizeWireguardShape).filter(isValidProxy)
+  const validProxies = allProxies.map(normalizeWireguardShape).map(normalizeAdvancedShape).filter(isValidProxy)
   /** 每条订阅最终落进 config 的节点名（含去重改名），供代理分组「订阅」开关筛范围 */
   const subNames: Record<string, string[]> = {}
   // 深拷贝后再做字段归一/去重/改写，避免修改调用方传入的节点对象（重复 buildConfig 结果稳定）
@@ -2427,6 +2488,9 @@ function sbMuxFromMihomo(p: any): any | null {
 export function mihomoProxyToSingboxOutbound(p: any, detour?: string): { outbound?: any; endpoint?: any; reason?: string } {
   const tag = String(p && p.name || '').trim()
   const type = String(p && p.type || '').toLowerCase()
+  if (type === 'zerotier') return { reason: 'ZeroTier 仅支持 mihomo 内核（sing-box 无对应出站）' }
+  if (type === 'mieru') return { reason: 'Mieru 仅支持 mihomo 内核（sing-box 无对应出站）' }
+  if (type === 'amneziawg' || type === 'awg') return { reason: 'AmneziaWG 仅支持 mihomo 内核（sing-box 无对应出站）' }
   const server = String(p && p.server || '').trim()
   const port = Number(p && p.port)
   if (!tag || !server || !Number.isFinite(port) || port <= 0 || port > 65535) return { reason: '节点缺少名称/服务器/端口' }
@@ -2565,6 +2629,9 @@ export function mihomoProxyToSingboxOutbound(p: any, detour?: string): { outboun
     }
     return { outbound: ob }
   }
+  if (type === 'zerotier') return { reason: 'ZeroTier 仅支持 mihomo 内核（sing-box 无对应出站）' }
+  if (type === 'mieru') return { reason: 'Mieru 仅支持 mihomo 内核（sing-box 无对应出站）' }
+  if (type === 'amneziawg' || type === 'awg') return { reason: 'AmneziaWG 仅支持 mihomo 内核（sing-box 无对应出站）' }
   if (type === 'wireguard') {
     if (p['amnezia-wg-option'] && typeof p['amnezia-wg-option'] === 'object') return { reason: 'AmneziaWG 仅支持 mihomo 内核（sing-box 无对应出站）' }
     if (!p['private-key'] || !p['public-key']) return { reason: 'wireguard 缺少密钥' }

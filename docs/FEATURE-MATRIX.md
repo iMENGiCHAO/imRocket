@@ -14,7 +14,7 @@
 | 订阅更新与筛选 | ✅ | `src/main/subscription.ts`、`src/main/streams.ts` | 代理优先抓取、失败回退直连、退避重试、正则筛选、节点排序 |
 | 单节点详情与编辑 | ✅ | `native/shell/AppUI.swift`、`native/shell/Engine.swift`、`src/worker/index.ts`（node-detail / node-update）、`src/main/node-edit.ts` | 原生详情卡片随侧边栏展开/收起自适应居中或底部形态；可编辑名称、服务器、端口、UUID/密码/用户名/加密/flow/传输、SNI、TLS、跳过证书校验、UDP；写回订阅并热重载，改名同步引用；仅保留底部关闭入口；TLS 走 IP 且无 SNI 时告警并支持从节点名一键补全 SNI |
 | 免费节点池 | ✅ | `src/main/free-nodes.ts` | 公开源聚合去重 → 真内核测活过滤 → 写入内置订阅 |
-| 协议覆盖 | ✅ 主流 | mihomo / sing-box | SS / SSR / VMess / VLESS / Trojan / Hysteria2 / TUIC / AnyTLS / WireGuard / AmneziaWG / Snell / SSH 等；AmneziaWG 仅 mihomo（sing-box 跳过并说明原因） |
+| 协议覆盖 | ✅ 主流 | mihomo / sing-box | SS / SSR / VMess / VLESS / Trojan / Hysteria2 / TUIC / AnyTLS / WireGuard / AmneziaWG / ZeroTier / Mieru / Snell / SSH 等；AmneziaWG / ZeroTier / Mieru 仅 mihomo（sing-box 跳过并给出原因） |
 
 ## 二、分流与规则
 
@@ -77,8 +77,9 @@
 | 多内核并行 | 🚧 评估完成，未实施 | 见 `docs/MULTI-KERNEL-FEASIBILITY.md`（结论：短期不做，先做协议能力检测与一键切换） |
 | 72 小时真实长稳样本 | 🚧 进行中 | 采样器已接入原生常驻壳，真实 72h 样本随日常运行自动积累；目前尚无连续 72h 实测结论，见 `docs/SOAK-72H-STATUS.md` |
 | 自定义外观配色 | ✅ 已收口 | 产品固定跟随系统浅/深色，不提供自定义配色；旧配色入口返回明确不支持提示，文档不再宣传 |
-| 端到端加密云同步 | 🚧 未实现 | 当前所有配置/订阅仅保存在本机，不做云同步宣传 |
-| 长尾协议（Juicity / Mieru / Brook 等） | 🚧 视内核支持 | 内核支持后按配置生成适配补齐 |
+| WebDAV 加密备份 | ✅ | `src/main/webdav.ts` + 设置页「WebDAV 加密备份」：用户自带 WebDAV 地址/账号/应用密码，强制至少 6 位备份口令，本机加密后 PUT 上传、GET 下载并复用备份恢复确认流程；`tests/webdav.test.cjs` 实测 Basic Auth / MKCOL / PUT / GET / 超限 / 加解密 |
+| 端到端加密云同步（iCloud / CloudKit） | 🚧 需 Apple 账号 | 当前不做自有云同步宣传；可用 WebDAV 加密备份自行同步 |
+| 长尾协议（Juicity / Brook 等） | 🚧 视内核支持 | ZeroTier / Mieru 已接入（订阅识别、校验、mihomo 配置实测、节点编辑）；Juicity / Brook 等继续按内核支持补齐 |
 
 ## 七、验证与质量门禁
 

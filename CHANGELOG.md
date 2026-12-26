@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-27 — ZeroTier / Mieru 长尾协议与 WebDAV 加密备份
+
+- **ZeroTier 协议**：`type: zerotier` 订阅识别与归一（类型小写、Network ID 去空白并转小写、16 位十六进制校验），无 server/port 也能进入配置；节点详情/编辑（原生壳与 Electron）支持查看与修改 Network ID，sing-box 下明确跳过并说明原因。
+- **Mieru 协议**：`type: mieru` 归一与校验（`transport` 仅 TCP/UDP 且自动转大写；`port` 与 `port-range` 互斥，带 port-range 时自动移除 port 避免 mihomo 拒绝整份配置），节点编辑支持用户名/密码/传输/端口范围；sing-box 下明确跳过并说明原因；随包 mihomo `-t` 实测生成的配置通过。
+- **WebDAV 加密备份**：设置页新增「WebDAV 加密备份」，用户填写自己的 WebDAV 地址/用户名/应用密码与至少 6 位备份口令；本机加密后 PUT 上传 `imrocket-backup-latest.json`，GET 下载后复用现有解锁与确认恢复流程（恢复前仍自动快照）；支持 PROPFIND 连接测试、自动 MKCOL、401/403/404 可读错误、32 MB 上限；配置保存在 `webdav.json`（0600）。
+- **测试**：新增 `tests/advanced-protocols.test.cjs`（6 项，含随包 mihomo 配置实测）、`tests/webdav.test.cjs`（9 项，本地 WebDAV 服务实测 Basic Auth/MKCOL/PUT/GET/超限/加解密）；`typecheck`、`lint`、`i18n-full` 通过。
+
+
 ## 2026-12-26 — 无账号能力补齐（WireGuard / AmneziaWG、TLS-IP 无 SNI 告警）
 
 - **WireGuard / AmneziaWG 分享链接**：支持 `wireguard://`、`awg://`、`amneziawg://` 解析与导出，校验 32 字节密钥、IPv4/IPv6 地址、MTU、keepalive、预共享密钥；`amnezia-wg-option` 参数透传给 mihomo（`random-trailers` / `disable-cookies` 布尔转换）。mihomo 配置校验实测通过。
