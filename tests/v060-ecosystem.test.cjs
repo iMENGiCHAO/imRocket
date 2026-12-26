@@ -518,7 +518,7 @@ async function main() {
     const mainCalls = (mainSrc.match(/resolveSubRequest\(/g) || []).length
     ok(subOpsCalls >= 3 && subOpsCalls + mainCalls >= 4, 'resolveSubRequest 调用次数不足: subOps=' + subOpsCalls + ' main=' + mainCalls)
     ok(/sub:updateMeta[\s\S]{0,200}userAgent\?: string; headers\?: Record<string, string>/.test(mainSrc))
-    ok(mainSrc.includes('normalizeSubHeaders(payload.headers)'))
+    ok(subOpsSrc.includes('normalizeSubHeaders(payload.headers)') && /sub:updateMeta[\s\S]{0,160}updateSubscriptionMetaCore\(payload\)/.test(mainSrc), '编辑订阅请求头校验与共用逻辑接线缺失')
   })
   await test('preload / env.d.ts / SettingsView / SubsView 暴露新字段与操作入口', () => {
     ok(preloadSrc.includes('userAgent?: string; headers?: Record<string, string>'))

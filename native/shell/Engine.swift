@@ -1801,6 +1801,17 @@ final class NativeEngine: NSObject, ObservableObject {
                     let lastDelay = histArr.last.flatMap { ($0["delay"] as? Int) ?? ($0["delay"] as? NSNumber)?.intValue }
                     items.append(NodeItem(id: n, name: n, type: t, delay: (lastDelay ?? 0) > 0 ? lastDelay : nil, isCurrent: n == current))
                 }
+            } else if !self.coreRunning {
+                // 离线也能浏览与预选订阅节点：读取已落盘订阅（应用过滤与重名编号规则），避免导入后看不到节点像“没添加成功”
+                let r = self.runWorkerRaw(["list-nodes"], timeout: 30)
+                if r.ok, let arr = r.obj?["nodes"] as? [[String: Any]] {
+                    current = ""
+                    items = arr.compactMap { n in
+                        guard let name = n["name"] as? String, !name.isEmpty else { return nil }
+                        let t = (n["type"] as? String) ?? ""
+                        return NodeItem(id: name, name: name, type: t, delay: nil, isCurrent: false)
+                    }
+                }
             }
             DispatchQueue.main.async { completion(items, groupName, current) }
         }
@@ -2532,8 +2543,30 @@ final class NativeEngine: NSObject, ObservableObject {
             let r = self.runWorkerRaw(args, timeout: 120)
             let applyOk = r.ok ? self.reloadAfterWorkerChange() : false
             self.setBusy("")
-            let msg = r.ok ? (applyOk ? "订阅已导入并同步到节点组" : "订阅已下载，但应用到内核失败：" + self.lastErrorSnapshot()) : self.lastErrorSnapshot()
+            // 根因修复：worker 本身失败时必须展示真实失败原因，不能误报成“已下载但应用到内核失败”
+            let msg: String
+            if !r.ok {
+                let e = self.lastErrorSnapshot()
+                msg = e.isEmpty ? "导入失败，请检查链接或网络后重试" : e
+            } else if !applyOk {
+                let e = self.lastErrorSnapshot()
+                msg = "订阅已下载，但应用到内核失败：" + (e.isEmpty ? "请稍后重试或重启应用" : e)
+            } else {
+                msg = "订阅已导入并同步到节点组"
+            }
             DispatchQueue.main.async { completion?(r.ok && applyOk, msg) }
+        }
+    }
+
+    /// 编辑已导入订阅的元信息（名称 / 链接），只落盘不改节点内容；若链接变更由界面随后触发一次刷新
+    func updateSubscriptionMeta(id: String, name: String, url: String, completion: ((Bool, String) -> Void)? = nil) {
+        queue.async {
+            self.setBusy("正在保存订阅信息…")
+            let r = self.runWorkerRaw(["update-sub-meta", "--id", id, "--name", name, "--url", url], timeout: 30)
+            self.setBusy("")
+            if r.ok { DispatchQueue.main.async { self.dataRevision += 1 } }
+            let msg = r.ok ? "" : self.lastErrorSnapshot()
+            DispatchQueue.main.async { completion?(r.ok, msg.isEmpty && !r.ok ? "保存失败，请稍后重试" : msg) }
         }
     }
 

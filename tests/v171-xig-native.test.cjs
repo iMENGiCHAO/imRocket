@@ -41,7 +41,7 @@ ok(ui.includes('enum NodeSortOrder') && ui.includes('case delay = "延迟"') && 
 ok(ui.includes('struct NodeDetailSheet') && ui.includes('struct NodeDetailHost') && ui.includes('.overlay { if let n = detailNode { NodeDetailHost('), '节点详情改为随边栏自适应卡片/底部面板（宽屏居中、收起边栏底部弹出）')
 
 // 订阅页：流量条 + 到期倒计时 + 底部 Sheet 添加 + 确认删除
-ok(ui.includes('private var usageInfo: Usage?') && ui.includes('天后到期') && ui.includes('addSheetView'), '订阅卡片流量进度/到期倒计时与底部 Sheet 添加订阅')
+ok(ui.includes('private var usageInfo: Usage?') && ui.includes('天后到期') && ui.includes('subscriptionFormView') && ui.includes('XModalHost(wideMode: wideMode, maxWidth: 440, maxHeight: 460'), '订阅卡片流量进度/到期倒计时与统一自适应弹层添加订阅')
 ok(ui.includes('struct SubCard') && ui.includes('alert("移除这个订阅？"'), '订阅删除二次确认保护（防误删）')
 
 // 设置与主题

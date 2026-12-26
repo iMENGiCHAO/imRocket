@@ -8,7 +8,7 @@ import {
   markSubscriptionFailure, isSubscriptionAutoDue, type Subscription, type FetchResult
 } from './subscription'
 import crypto from 'node:crypto'
-import { resolveSubRequest } from './request-options'
+import { resolveSubRequest, normalizeSubHeaders, sanitizeUserAgent } from './request-options'
 import { DEFAULT_MIXED_PORT, DEFAULT_SUB_USER_AGENT } from './defaults'
 
 export interface AddSubResult {
@@ -65,6 +65,48 @@ export async function fetchSubUrlSmart(
   }
 }
 
+
+/** 编辑订阅元信息：改备注名 / 订阅链接 / 订阅级 UA 与请求头（不重新下载，点更新时才拉取）
+ *  订阅链接变更时清掉旧的失败退避与错误信息；free-pool 等本地订阅允许清空链接但保留节点内容。 */
+export function updateSubscriptionMetaCore(payload: {
+  id?: string; name?: string; url?: string; userAgent?: string; headers?: Record<string, string>
+}): { ok: boolean; sub: Subscription } {
+  const subs = loadSubs()
+  const s = subs.find((x) => x.id === String(payload?.id || ''))
+  if (!s) throw new Error('订阅不存在')
+  const name = String(payload.name ?? s.name ?? '').trim()
+  if (!name) throw new Error('订阅名称不能为空')
+  if (payload.url !== undefined) {
+    const nextUrl = String(payload.url ?? '').trim()
+    if (nextUrl && !/^https?:\/\//i.test(nextUrl)) throw new Error('订阅链接必须以 http:// 或 https:// 开头')
+    if (nextUrl && /\s/.test(nextUrl)) throw new Error('订阅链接中不能包含空格或换行')
+    if (nextUrl) {
+      let parsedUrl: URL | null = null
+      try { parsedUrl = new URL(nextUrl) } catch { parsedUrl = null }
+      if (!parsedUrl || !parsedUrl.host) throw new Error('订阅链接格式不正确，请检查后重试')
+    }
+    if (nextUrl !== String(s.url || '')) {
+      s.url = nextUrl
+      delete s.lastError
+      delete s.lastAttemptAt
+      s.failCount = 0
+    }
+  }
+  if (payload.userAgent !== undefined) {
+    const rawUa = String(payload.userAgent ?? '').trim()
+    const ua = sanitizeUserAgent(rawUa)
+    if (rawUa && !ua) throw new Error('订阅 User-Agent 包含非法控制字符')
+    if (ua) s.userAgent = ua; else delete s.userAgent
+  }
+  if (payload.headers !== undefined) {
+    const hr = normalizeSubHeaders(payload.headers)
+    if (!hr.ok) throw new Error('订阅请求头无效：' + hr.errors[0])
+    if (Object.keys(hr.headers).length) s.headers = hr.headers; else delete s.headers
+  }
+  s.name = name
+  saveSubContent(subs)
+  return { ok: true, sub: s }
+}
 
 /** 免费节点源抓取：代理优先（内核在跑时走本机 mixed 端口，直连 raw.githubusercontent 常被墙/超时），失败回退直连。
  *  与订阅下载的 fetchSubUrlSmart 同语义，但带超时参数（免费源多、需并发）。 */

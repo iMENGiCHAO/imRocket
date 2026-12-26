@@ -5,10 +5,10 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { loadSettings, saveSettings } from '../main/store'
-import { loadSubs, saveSubContent } from '../main/subscription'
+import { loadSubs, saveSubContent, proxyMeta } from '../main/subscription'
 import { applyNodePatch, getNodeDetail } from '../main/node-edit'
 import { writeConfigValidated } from '../main/config-build'
-import { addSubscriptionCore, refreshSubscriptionCore, updateSubscriptionsCore, fetchFreeSourceText } from '../main/sub-ops'
+import { addSubscriptionCore, refreshSubscriptionCore, updateSubscriptionsCore, fetchFreeSourceText, updateSubscriptionMetaCore } from '../main/sub-ops'
 import { ensureGeoData, ensurePersistentHelperForCurrentSettings, apiRequestRaw, configPath, getControllerPort, getControllerSecret, setControllerPort, setKernel, setMixedPort } from '../main/core'
 import { fetchFreePool, buildFreeSubContent, filterByDelay, resolveFreeSources, probeDelaysStrict, FREE_POOL_SUB_ID, FREE_POOL_SUB_NAME } from '../main/free-nodes'
 import { DEFAULT_MIXED_PORT, DEFAULT_DELAY_TEST_URL } from '../main/defaults'
@@ -103,6 +103,18 @@ async function main(): Promise<any> {
     })
     return r
   }
+  if (cmd === 'update-sub-meta') {
+    const id = argVal(args, '--id')
+    const name = argVal(args, '--name')
+    const url = argVal(args, '--url')
+    const hasUa = args.includes('--user-agent')
+    const payload: any = { id, name, url }
+    if (hasUa) payload.userAgent = argVal(args, '--user-agent')
+    if (args.includes('--headers-json')) {
+      try { payload.headers = JSON.parse(argVal(args, '--headers-json', '{}')) } catch { return { ok: false, message: '请求头参数不是合法 JSON' } }
+    }
+    return updateSubscriptionMetaCore(payload)
+  }
   if (cmd === 'remove-sub') {
     const id = argVal(args, '--id')
     const r = await withSubsRollback(async () => {
@@ -114,6 +126,18 @@ async function main(): Promise<any> {
     return { ok: true, ...r }
   }
 
+  if (cmd === 'list-nodes') {
+    try {
+      const meta = proxyMeta(loadSubs())
+      const nodes = Object.keys(meta).map((name) => {
+        const m = meta[name]
+        return { name, type: String((m && m.type) || '').toLowerCase() }
+      })
+      return { ok: true, nodes, count: nodes.length }
+    } catch (e: any) {
+      return { ok: false, message: String((e && e.message) || e) }
+    }
+  }
   if (cmd === 'node-detail') {
     return getNodeDetail(loadSubs(), argVal(args, '--name'))
   }

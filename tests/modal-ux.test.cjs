@@ -20,7 +20,11 @@ ok(nd.includes('keyboardShortcut(.cancelAction)') && nd.includes('keyboardShortc
 ok(nd.includes('Button("编辑节点")') && nd.includes('"保存修改"'), '节点详情支持查看/编辑切换与保存')
 ok(!ui.includes('detailNode = dn'), '节点详情测试延迟回调不得重写 detailNode 导致弹窗重新弹出或闪烁')
 ok((ui.match(/onClose: \{ detailNode = nil \}/g) || []).length >= 2, '首页与节点页的详情 sheet 绑定均已接入显式关闭回调')
-ok(ui.includes('accessibilityLabel("关闭添加订阅")') && ui.includes('.onExitCommand { showAddSheet = false }'), '添加订阅弹窗同样具备关闭按钮与 Esc 关闭')
+ok(ui.includes('struct XModalHost<Content: View>: View'), '原生主窗口弹层统一走 XModalHost 自适应宿主')
+ok((ui.match(/XModalHost\(wideMode:/g) || []).length >= 3, '节点详情 / 订阅添加编辑 / 命令面板均接入 XModalHost')
+ok(!ui.includes('.sheet(isPresented:'), '原生主窗口不再使用尺寸不受控的 .sheet 弹窗')
+ok(ui.includes('accessibilityLabel(isEditingSub ? "关闭编辑订阅" : "关闭添加订阅")') && ui.includes('.onExitCommand { if !busy { closeForm() } }'), '订阅添加/编辑弹窗具备显式关闭按钮与 Esc 关闭（忙碌中不误关）')
+ok(ui.includes('XModalHost(wideMode: wideMode, maxWidth: 440, maxHeight: 460'), '订阅弹窗按宽屏/紧凑模式自适应尺寸')
 
 ok(appSheet.includes('<Teleport to="body">') && appSheet.includes('@click.self='), 'Studio AppSheet 挂载到 body 且遮罩点击限定 .self 防冒泡误关')
 ok(confirmSheet.includes('@click.self="emit(\'cancel\')"'), 'ConfirmSheet 遮罩点击限定 .self（点弹窗内空白绝不误取消）')

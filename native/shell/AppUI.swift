@@ -472,9 +472,14 @@ struct MainShellView: View {
         .onChange(of: wideMode) { newValue in
             _ = engine.updateSettings(["wideLayout": newValue])
         }
-        .sheet(isPresented: $showPalette) {
-            CommandPaletteView(engine: engine, selectedTab: $selectedTab, isPresented: $showPalette)
+        .overlay {
+            if showPalette {
+                XModalHost(wideMode: wideMode, maxWidth: 480, maxHeight: 460, onClose: { showPalette = false }) {
+                    CommandPaletteView(engine: engine, selectedTab: $selectedTab, isPresented: $showPalette)
+                }
+            }
         }
+        .animation(.spring(response: 0.30, dampingFraction: 0.86), value: showPalette)
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("imrocket.openPalette"))) { _ in
             showPalette = true
         }
@@ -671,7 +676,7 @@ struct MainShellView: View {
         case .conns:
             ConnectionsTabView(engine: engine)
         case .subs:
-            SubsTabView(engine: engine)
+            SubsTabView(engine: engine, wideMode: wideMode)
         case .settings:
             SettingsTabView(engine: engine, wideMode: $wideMode)
         }
@@ -920,7 +925,7 @@ struct CommandPaletteView: View {
                 .frame(maxHeight: 380)
             }
         }
-        .frame(width: 480)
+        .frame(maxWidth: .infinity)
         .background(Color(NSColor.windowBackgroundColor))
         .onAppear {
             fieldFocused = true
@@ -1085,7 +1090,7 @@ struct HomeTabView: View {
                         }
                         .buttonStyle(.plain).foregroundStyle(.secondary)
                         .disabled(!engine.uiCoreRunning)
-                        .help("测试当前列表延迟")
+                        .help(engine.uiCoreRunning ? "测试当前列表延迟" : "请先开启连接再测速")
 
                         Button { selectedTab = .nodes } label: {
                             Text("全部 ›").font(.system(size: 12.5, weight: .medium)).foregroundStyle(XTheme.blue)
@@ -1257,14 +1262,31 @@ struct HomeTabView: View {
     }
 
     private func chooseNode(_ item: NodeItem) {
+        let previous = previewNodes
         withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
             previewNodes = previewNodes.map { var c = $0; c.isCurrent = (c.name == item.name); return c }
         }
         if !engine.uiCoreRunning {
-            engine.setConnected(true) { _, _ in engine.selectNode(item.name) }
+            engine.setConnected(true) { ok, msg in
+                if ok {
+                    applyHomeChoice(item, revert: previous)
+                } else {
+                    previewNodes = previous
+                    toastMsg = msg.isEmpty ? "开启连接失败，请稍后重试" : "开启连接失败：\(msg)"
+                }
+            }
         } else {
-            engine.selectNode(item.name) { ok in
-                if ok { toastMsg = "已切换到 \(item.name)" }
+            applyHomeChoice(item, revert: previous)
+        }
+    }
+
+    private func applyHomeChoice(_ item: NodeItem, revert: [NodeItem]) {
+        engine.selectNode(item.name) { ok in
+            if ok {
+                toastMsg = "已切换到 \(item.name)"
+            } else {
+                previewNodes = revert
+                toastMsg = "切换节点失败，请稍后重试"
             }
         }
     }
@@ -1284,6 +1306,7 @@ struct HomeTabView: View {
     private func testPreviewDelays() {
         let names = visibleNodes.map { $0.name }
         guard !names.isEmpty else { return }
+        guard engine.uiCoreRunning else { toastMsg = "请先开启连接再测速"; return }
         for n in previewNodes where names.contains(n.name) { testingNames.insert(n.id) }
         engine.testDelays(names) { map in
             for i in previewNodes.indices where names.contains(previewNodes[i].name) {
@@ -1556,14 +1579,31 @@ struct NodesTabView: View {
     }
 
     private func choose(_ item: NodeItem) {
+        let previous = items
         withAnimation(.spring(response: 0.26, dampingFraction: 0.82)) {
             items = items.map { var c = $0; c.isCurrent = (c.name == item.name); return c }
         }
         if !engine.uiCoreRunning {
-            engine.setConnected(true) { _, _ in engine.selectNode(item.name) }
+            engine.setConnected(true) { ok, msg in
+                if ok {
+                    applyNodeChoice(item, revert: previous)
+                } else {
+                    items = previous
+                    toastMsg = msg.isEmpty ? "开启连接失败，请稍后重试" : "开启连接失败：\(msg)"
+                }
+            }
         } else {
-            engine.selectNode(item.name) { ok in
-                if ok { toastMsg = "已切换到 \(item.name)" } else { reload() }
+            applyNodeChoice(item, revert: previous)
+        }
+    }
+
+    private func applyNodeChoice(_ item: NodeItem, revert: [NodeItem]) {
+        engine.selectNode(item.name) { ok in
+            if ok {
+                toastMsg = "已切换到 \(item.name)"
+            } else {
+                items = revert
+                toastMsg = "切换节点失败，请稍后重试"
             }
         }
     }
@@ -1579,6 +1619,7 @@ struct NodesTabView: View {
     }
 
     private func testAll() {
+        guard engine.uiCoreRunning else { toastMsg = "请先开启连接再测速"; return }
         testingGroup = true
         let names = filtered.map { $0.name }
         for n in items where names.contains(n.name) { testingIds.insert(n.id) }
@@ -1596,9 +1637,45 @@ struct NodesTabView: View {
     }
 }
 
-/// 节点详情宿主：按主窗口边栏是否展开切换形态
-/// - 宽屏（侧边栏展开）：居中卡片，宽度随窗口自适应
-/// - 窄屏 / 收起边栏：底部面板，宽度铺满窗口内容区，高度随窗口自适应
+/// 统一模态宿主：主窗口所有弹层（节点详情 / 添加或编辑订阅 / 命令面板）都走这一套尺寸规则
+/// - 宽屏（侧边栏展开）：居中卡片，宽度不超过 maxWidth，高度不超过 maxHeight，并随窗口尺寸收缩
+/// - 紧凑模式（边栏收起）：底部面板，宽度铺满窗口内容区（左右各留 12pt），高度自适应并避让底部悬浮栏 84pt
+struct XModalHost<Content: View>: View {
+    let wideMode: Bool
+    var maxWidth: CGFloat = 460
+    var maxHeight: CGFloat = 640
+    var onClose: () -> Void
+    @ViewBuilder let content: () -> Content
+
+    private var compact: Bool { !wideMode }
+
+    var body: some View {
+        GeometryReader { geo in
+            let compactBottomInset: CGFloat = compact ? 84 : 0
+            let cardW: CGFloat = compact ? max(260, geo.size.width - 24) : min(maxWidth, max(300, geo.size.width - 56))
+            let cardMaxH: CGFloat = compact ? max(220, geo.size.height - 40 - compactBottomInset) : min(maxHeight, max(240, geo.size.height - 64))
+            let radius: CGFloat = compact ? 20 : 16
+            ZStack(alignment: compact ? .bottom : .center) {
+                Color.black.opacity(compact ? 0.28 : 0.22)
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture { onClose() }
+                content()
+                    .frame(width: cardW)
+                    .frame(maxHeight: cardMaxH)
+                    .background(Color(NSColor.windowBackgroundColor))
+                    .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(XTheme.hairline, lineWidth: 0.5))
+                    .shadow(color: .black.opacity(0.24), radius: 26, y: compact ? -8 : 12)
+                    .padding(.bottom, compactBottomInset)
+                    .transition(compact ? .move(edge: .bottom).combined(with: .opacity) : .scale(scale: 0.97).combined(with: .opacity))
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+        }
+    }
+}
+
+/// 节点详情宿主：复用统一模态宿主，随边栏展开/收起切换居中卡片与底部面板
 struct NodeDetailHost: View {
     let node: NodeItem
     let wideMode: Bool
@@ -1606,30 +1683,10 @@ struct NodeDetailHost: View {
     var onClose: () -> Void
 
     var body: some View {
-        GeometryReader { geo in
-            let compact = !wideMode
-            // 收起边栏时底部有悬浮底栏（按钮约 58 + 底边距 12），卡片必须上移让出底栏高度，避免底部按钮被遮挡
-            let compactBottomInset: CGFloat = compact ? 84 : 0
-            let cardW: CGFloat = compact ? max(300, geo.size.width - 24) : min(460, max(340, geo.size.width - 56))
-            let cardMaxH: CGFloat = compact ? max(240, geo.size.height - 40 - compactBottomInset) : min(640, max(320, geo.size.height - 64))
-            ZStack(alignment: compact ? .bottom : .center) {
-                Color.black.opacity(compact ? 0.28 : 0.22)
-                    .ignoresSafeArea()
-                    .contentShape(Rectangle())
-                    .onTapGesture { onClose() }
-                NodeDetailSheet(node: node, engine: engine, wideMode: wideMode, compact: compact, onClose: onClose)
-                    .frame(width: cardW)
-                    .frame(maxHeight: cardMaxH)
-                    .background(Color(NSColor.windowBackgroundColor), in: RoundedRectangle(cornerRadius: compact ? 20 : 16, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: compact ? 20 : 16, style: .continuous).strokeBorder(XTheme.hairline, lineWidth: 0.5))
-                    .shadow(color: .black.opacity(0.24), radius: 26, y: compact ? -8 : 12)
-                    .padding(.bottom, compactBottomInset)
-                    .padding(.horizontal, compact ? 12 : 0)
-                    .transition(compact ? .move(edge: .bottom).combined(with: .opacity) : .scale(scale: 0.97).combined(with: .opacity))
-            }
-            .frame(width: geo.size.width, height: geo.size.height)
-            .animation(.spring(response: 0.30, dampingFraction: 0.86), value: node.id)
+        XModalHost(wideMode: wideMode, maxWidth: 460, maxHeight: 640, onClose: onClose) {
+            NodeDetailSheet(node: node, engine: engine, wideMode: wideMode, compact: !wideMode, onClose: onClose)
         }
+        .animation(.spring(response: 0.30, dampingFraction: 0.86), value: node.id)
     }
 }
 
@@ -1649,6 +1706,9 @@ struct NodeDetailSheet: View {
     @State private var testing = false
     @State private var localDelay: Int? = nil
     @State private var isCurrentLocal = false
+    @State private var actionError = ""
+    @State private var copiedHint = false
+    @State private var usingNode = false
 
     @State private var name = ""
     @State private var server = ""
@@ -1773,8 +1833,46 @@ struct NodeDetailSheet: View {
 
     private func beginEdit() {
         detailError = ""
+        actionError = ""
         if proxy.isEmpty { loadDetail() }
         editing = true
+    }
+
+    /// 取消编辑：表单回到已保存的节点配置，避免视图层显示未保存的改动
+    private func cancelEdit() {
+        editing = false
+        detailError = ""
+        actionError = ""
+        if !proxy.isEmpty { fillForm(from: proxy) }
+    }
+
+    /// 切换/使用当前节点：未连接时先建立连接再切换，失败给出明确提示
+    private func useNode() {
+        guard !isCurrentLocal && !usingNode else { return }
+        actionError = ""
+        usingNode = true
+        let select = {
+            engine.selectNode(node.name) { ok in
+                usingNode = false
+                if ok {
+                    isCurrentLocal = true
+                } else {
+                    actionError = "切换节点失败，请检查连接后重试"
+                }
+            }
+        }
+        if engine.uiCoreRunning {
+            select()
+        } else {
+            engine.setConnected(true) { ok, msg in
+                if ok {
+                    select()
+                } else {
+                    usingNode = false
+                    actionError = msg.isEmpty ? "开启连接失败，请稍后重试" : "开启连接失败：\(msg)"
+                }
+            }
+        }
     }
 
     /// 一键把节点名中的域名补进 SNI（并开启 TLS 开关），保存后写回订阅热重载
@@ -1968,21 +2066,39 @@ struct NodeDetailSheet: View {
                     Label(testing ? "测速中…" : "测试延迟", systemImage: "speedometer")
                 }
                 .buttonStyle(XSecondaryButtonStyle(height: 38))
+                .disabled(testing || !engine.uiCoreRunning)
+                .help(engine.uiCoreRunning ? "测试此节点延迟" : "请先开启连接再测速")
 
                 Button {
-                    engine.selectNode(node.name) { ok in
-                        if ok { isCurrentLocal = true }
-                    }
+                    useNode()
                 } label: {
-                    Label(isCurrentLocal ? "当前使用" : "使用此节点", systemImage: isCurrentLocal ? "checkmark" : "bolt.fill")
+                    Label(usingNode ? "正在处理…" : (isCurrentLocal ? "当前使用" : (engine.uiCoreRunning ? "使用此节点" : "连接并使用")),
+                          systemImage: isCurrentLocal ? "checkmark" : "bolt.fill")
                 }
                 .buttonStyle(XPrimaryButtonStyle(height: 38))
+                .disabled(isCurrentLocal || usingNode)
+            }
+            if !actionError.isEmpty {
+                HStack(alignment: .top, spacing: 7) {
+                    Image(systemName: "exclamationmark.circle.fill").font(.system(size: 12)).foregroundStyle(.orange)
+                    Text(actionError).font(.caption).foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 2)
+            }
+            if !engine.uiCoreRunning && !isCurrentLocal {
+                Text("当前未连接：测速前请先开启连接，点击“连接并使用”会自动开启连接并切换到此节点。")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Button {
                 copyToPasteboard(node.name)
+                copiedHint = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { copiedHint = false }
             } label: {
                 HStack {
-                    Label("复制节点名称", systemImage: "doc.on.doc")
+                    Label(copiedHint ? "已复制节点名称" : "复制节点名称", systemImage: copiedHint ? "checkmark" : "doc.on.doc")
                     Spacer()
                     Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
                 }
@@ -2064,7 +2180,7 @@ struct NodeDetailSheet: View {
             Divider().overlay(XTheme.hairline)
             HStack(spacing: 10) {
                 if editing {
-                    Button("取消") { editing = false; detailError = "" }
+                    Button("取消") { cancelEdit() }
                         .buttonStyle(XSecondaryButtonStyle(height: 38))
                         .disabled(saving)
                     Spacer()
@@ -2086,7 +2202,7 @@ struct NodeDetailSheet: View {
         }
         .background(
             Group {
-                Button("") { if editing { editing = false; detailError = "" } else { closeSheet() } }
+                Button("") { if editing { cancelEdit() } else { closeSheet() } }
                     .keyboardShortcut(.cancelAction).opacity(0).frame(width: 0, height: 0)
                 Button("") { closeSheet() }
                     .keyboardShortcut("w", modifiers: .command).opacity(0).frame(width: 0, height: 0)
@@ -2104,10 +2220,13 @@ struct NodeDetailSheet: View {
 
 struct SubsTabView: View {
     @ObservedObject var engine: NativeEngine
+    var wideMode: Bool = false
     @State private var subs: [[String: Any]] = []
-    @State private var showAddSheet = false
-    @State private var subName = ""
-    @State private var subUrl = ""
+    @State private var addOpen = false
+    @State private var editTarget: [String: Any]? = nil
+    @State private var formName = ""
+    @State private var formUrl = ""
+    @State private var formError = ""
     @State private var toastMsg = ""
     @State private var busy = false
     @State private var loading = true
@@ -2184,7 +2303,7 @@ struct SubsTabView: View {
                     .buttonStyle(XSecondaryButtonStyle(height: 32))
                     .disabled(busy || subs.isEmpty)
 
-                    Button { showAddSheet = true } label: {
+                    Button { openAddForm() } label: {
                         Label("添加", systemImage: "plus")
                     }
                     .buttonStyle(XPrimaryButtonStyle(height: 32))
@@ -2199,7 +2318,7 @@ struct SubsTabView: View {
                         Image(systemName: "square.stack.3d.up.fill").font(.system(size: 40)).foregroundStyle(XTheme.blue.opacity(0.8))
                         Text("还没有订阅").font(.headline)
                         Text("粘贴订阅链接，自动应用").font(.callout).foregroundStyle(.secondary)
-                        Button("添加第一个订阅") { showAddSheet = true }.buttonStyle(XPrimaryButtonStyle()).padding(.top, 4)
+                        Button("添加第一个订阅") { openAddForm() }.buttonStyle(XPrimaryButtonStyle()).padding(.top, 4)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 36)
@@ -2209,6 +2328,7 @@ struct SubsTabView: View {
                     ForEach(Array(subs.enumerated()), id: \.offset) { _, item in
                         SubCard(item: item,
                                 onRefresh: { if let id = item["id"] as? String { doRefresh(id) } },
+                                onEdit: { openEditForm(item) },
                                 onCopy: {
                                     if let u = item["url"] as? String, !u.isEmpty { copyToPasteboard(u); toastMsg = "已复制订阅链接" }
                                 },
@@ -2242,7 +2362,15 @@ struct SubsTabView: View {
             }
         }
         .xToast($toastMsg)
-        .sheet(isPresented: $showAddSheet) { addSheetView }
+        .overlay {
+            if addOpen || editTarget != nil {
+                XModalHost(wideMode: wideMode, maxWidth: 440, maxHeight: 460, onClose: { if !busy { closeForm() } }) {
+                    subscriptionFormView
+                }
+            }
+        }
+        .animation(.spring(response: 0.30, dampingFraction: 0.86), value: addOpen)
+        .animation(.spring(response: 0.30, dampingFraction: 0.86), value: editTarget?["id"] as? String)
         .alert("移除这个订阅？", isPresented: Binding(get: { confirmRemoveId != nil }, set: { if !$0 { confirmRemoveId = nil } })) {
             Button("取消", role: .cancel) { confirmRemoveId = nil }
             Button("移除", role: .destructive) {
@@ -2254,31 +2382,159 @@ struct SubsTabView: View {
         }
     }
 
-    private var addSheetView: some View {
+    private var isEditingSub: Bool { editTarget != nil }
+
+    private var subscriptionFormView: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("添加订阅").font(.system(size: 18, weight: .bold))
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(isEditingSub ? "编辑订阅" : "添加订阅").font(.system(size: 18, weight: .bold))
+                    Text(isEditingSub ? "修改订阅名称或链接；链接变更后会自动刷新节点" : "支持订阅链接、节点分享链接或 Base64 内容")
+                        .font(.system(size: 11.5)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 Spacer()
-                Button { showAddSheet = false } label: { Image(systemName: "xmark.circle.fill").font(.system(size: 22)).foregroundStyle(.secondary) }
-                    .buttonStyle(.plain).accessibilityLabel("关闭添加订阅")
+                Button { if !busy { closeForm() } } label: {
+                    Image(systemName: "xmark.circle.fill").font(.system(size: 22)).foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .disabled(busy)
+                .accessibilityLabel(isEditingSub ? "关闭编辑订阅" : "关闭添加订阅")
             }
-            Text("支持机场订阅链接").font(.caption).foregroundStyle(.secondary)
-            TextField("名称（可选，留空自动识别）", text: $subName)
-                .textFieldStyle(.roundedBorder)
-            TextField("https:// 订阅链接", text: $subUrl)
-                .textFieldStyle(.roundedBorder)
-            HStack {
-                Spacer()
-                Button("取消") { showAddSheet = false }.buttonStyle(XSecondaryButtonStyle())
-                Button(busy ? "正在导入…" : "导入") { doAdd() }
-                    .buttonStyle(XPrimaryButtonStyle())
-                    .disabled(busy || subUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("订阅名称").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(.secondary)
+                        TextField(isEditingSub ? "订阅名称" : "可选，留空自动识别", text: $formName)
+                            .textFieldStyle(.roundedBorder)
+                            .disabled(busy)
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("订阅链接").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(.secondary)
+                        TextField(isEditingSub ? "http:// 或 https:// 链接（本地订阅可留空）" : "https:// 订阅链接", text: $formUrl)
+                            .textFieldStyle(.roundedBorder)
+                            .disabled(busy)
+                            .onSubmit { submitForm() }
+                        if isEditingSub {
+                            Text("留空只会清除链接，已导入的节点内容会保留到下次更新。")
+                                .font(.system(size: 10.5)).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    if !formError.isEmpty {
+                        HStack(alignment: .top, spacing: 7) {
+                            Image(systemName: "exclamationmark.circle.fill").font(.system(size: 13)).foregroundStyle(.red)
+                            Text(formError).font(.system(size: 12)).foregroundStyle(.red)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    if busy {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text(isEditingSub ? "正在保存订阅信息…" : "正在下载并解析订阅…")
+                                .font(.system(size: 12)).foregroundStyle(.secondary)
+                            Spacer(minLength: 0)
+                        }
+                    }
+                }
+                .padding(.vertical, 1)
+            }
+            .frame(maxHeight: 240)
+
+            HStack(spacing: 10) {
+                Spacer(minLength: 0)
+                Button("取消") { closeForm() }
+                    .buttonStyle(XSecondaryButtonStyle(height: 36))
+                    .disabled(busy)
+                Button(busy ? (isEditingSub ? "保存中…" : "正在导入…") : (isEditingSub ? "保存" : "导入")) { submitForm() }
+                    .buttonStyle(XPrimaryButtonStyle(height: 36))
+                    .disabled(busy || (!isEditingSub && formUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
             }
         }
-        .padding(.horizontal, 20)
-        .padding(.bottom, 24)
-        .frame(minWidth: 340)
-        .onExitCommand { showAddSheet = false }
+        .padding(18)
+        .onExitCommand { if !busy { closeForm() } }
+    }
+
+    private func openAddForm() {
+        formName = ""; formUrl = ""; formError = ""
+        editTarget = nil
+        addOpen = true
+    }
+
+    private func openEditForm(_ item: [String: Any]) {
+        formName = (item["name"] as? String) ?? ""
+        formUrl = (item["url"] as? String) ?? ""
+        formError = ""
+        addOpen = false
+        editTarget = item
+    }
+
+    private func closeForm() {
+        addOpen = false
+        editTarget = nil
+        formError = ""
+    }
+
+    /// 订阅链接输入宽容化：自动去掉首尾空白、补齐缺失的 https://，并拦截空格/换行和非法协议
+    private func normalizeSubUrlInput(_ raw: String) -> (value: String, error: String?) {
+        var v = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if v.isEmpty { return ("", nil) }
+        if v.rangeOfCharacter(from: .whitespacesAndNewlines) != nil {
+            return ("", "订阅链接中不能包含空格或换行，请检查是否粘贴了多余内容")
+        }
+        if v.hasPrefix("//") { v = "https:" + v }
+        let lower = v.lowercased()
+        if !lower.hasPrefix("http://") && !lower.hasPrefix("https://") {
+            if v.contains(".") { v = "https://" + v } else { return ("", "请输入以 http:// 或 https:// 开头的订阅链接") }
+        }
+        guard let u = URL(string: v), let host = u.host, !host.isEmpty else {
+            return ("", "订阅链接格式不正确，请检查后重试")
+        }
+        return (v, nil)
+    }
+
+    private func submitForm() {
+        guard !busy else { return }
+        formError = ""
+        let name = formName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let norm = normalizeSubUrlInput(formUrl)
+        if let err = norm.error { formError = err; return }
+        if let target = editTarget, let id = target["id"] as? String {
+            if name.isEmpty { formError = "订阅名称不能为空"; return }
+            let oldUrl = ((target["url"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let changed = norm.value != oldUrl
+            busy = true
+            engine.updateSubscriptionMeta(id: id, name: name, url: norm.value) { ok, msg in
+                busy = false
+                if ok {
+                    closeForm()
+                    toastMsg = (changed && !norm.value.isEmpty) ? "订阅信息已保存，正在刷新节点…" : "订阅信息已保存"
+                    reload()
+                    if changed && !norm.value.isEmpty { doRefresh(id) }
+                } else {
+                    formError = msg.isEmpty ? "保存失败，请稍后重试" : msg
+                }
+            }
+            return
+        }
+        if norm.value.isEmpty { formError = "请粘贴订阅链接"; return }
+        busy = true
+        engine.addSubscription(url: norm.value, name: name) { ok, msg in
+            busy = false
+            if ok {
+                closeForm()
+                formName = ""; formUrl = ""
+                toastMsg = "已导入订阅并完成配置"
+                reload()
+            } else {
+                formError = msg.isEmpty ? "导入失败，请检查链接或网络后重试" : msg
+            }
+        }
     }
 
     private func reload() {
@@ -2294,20 +2550,6 @@ struct SubsTabView: View {
         engine.refreshFreePool(maxDelayMs: freeMaxDelay) { ok, msg, count in
             freeBusy = false
             toastMsg = ok ? "免费节点池已更新：\(count) 个节点" : "免费节点采集失败：\(msg)"
-            reload()
-        }
-    }
-
-    private func doAdd() {
-        let url = subUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-        busy = true
-        engine.addSubscription(url: url, name: subName.trimmingCharacters(in: .whitespacesAndNewlines)) { ok, msg in
-            busy = false
-            toastMsg = ok ? "已导入订阅并完成配置" : "导入失败：\(msg)"
-            if ok {
-                showAddSheet = false
-                subName = ""; subUrl = ""
-            }
             reload()
         }
     }
@@ -2343,6 +2585,7 @@ struct SubsTabView: View {
 struct SubCard: View {
     let item: [String: Any]
     let onRefresh: () -> Void
+    let onEdit: () -> Void
     let onCopy: () -> Void
     let onRemove: () -> Void
 
@@ -2362,7 +2605,9 @@ struct SubCard: View {
                     .buttonStyle(.borderless).help("更新此订阅")
                 Menu {
                     Button("立即更新", action: onRefresh)
-                    Button("复制订阅链接", action: onCopy)
+                    Button("编辑订阅", action: onEdit)
+                    if hasUrl { Button("复制订阅链接", action: onCopy) }
+                    Divider()
                     Button("删除订阅", role: .destructive, action: onRemove)
                 } label: {
                     Image(systemName: "ellipsis").font(.system(size: 13)).foregroundStyle(.secondary)
@@ -2371,8 +2616,10 @@ struct SubCard: View {
                 .fixedSize()
             }
 
-            Text(item["url"] as? String ?? "")
-                .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            if hasUrl {
+                Text((item["url"] as? String) ?? "")
+                    .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            }
 
             let pc = (item["proxyCount"] as? Int) ?? (item["nodeCount"] as? Int) ?? (item["nodeCount"] as? NSNumber)?.intValue ?? 0
             HStack {
@@ -2407,9 +2654,16 @@ struct SubCard: View {
         .cardSurface()
         .contextMenu {
             Button("立即更新", action: onRefresh)
-            Button("复制订阅链接", action: onCopy)
+            Button("编辑订阅", action: onEdit)
+            if hasUrl { Button("复制订阅链接", action: onCopy) }
+            Divider()
             Button("删除订阅", role: .destructive, action: onRemove)
         }
+    }
+
+    private var hasUrl: Bool {
+        guard let u = item["url"] as? String else { return false }
+        return !u.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private var relativeUpdated: String {
@@ -2745,7 +2999,7 @@ struct SettingsTabView: View {
                     row(icon: "info.circle.fill", color: .gray) {
                         Text("版本")
                         Spacer()
-                        Text("iMrocket \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.7.0")")
+                        Text("iMrocket \(appVersion)")
                             .foregroundStyle(.secondary).font(.callout)
                     }
                 }

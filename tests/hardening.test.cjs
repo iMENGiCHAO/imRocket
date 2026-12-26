@@ -27,9 +27,11 @@ const preload = read('src/preload/index.ts')
 const rendererMain = read('src/renderer/src/main.ts')
 
 console.log('\n== A. 版本与打包配置 ==')
-test('版本号 2.0.0、许可证 MIT、 engines 声明 node>=20', () => {
+test('版本号 2.0.x、自定义非商用许可、engines 声明 node>=20', () => {
   ok(pkg.version === '2.0.1', 'version=' + pkg.version)
-  ok(pkg.license === 'MIT', 'license=' + pkg.license)
+  ok(pkg.license === 'SEE LICENSE IN LICENSE', 'license=' + pkg.license)
+  const licText = fs.readFileSync(path.join(base, 'LICENSE'), 'utf-8')
+  ok(/商业/.test(licText) && /书面授权|授权/.test(licText), 'LICENSE 缺少商业使用需授权条款')
   ok(/>=20/.test(String(pkg.engines && pkg.engines.node)), 'engines.node')
 })
 test('Electron 主版本 >= 40（脱离 EOL 分支）', () => {

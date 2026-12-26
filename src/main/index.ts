@@ -75,7 +75,7 @@ import { getFlowLedger, configureFlowLedger, flowRuntime, normalizeFlowConfig, a
 import { getAuditLog, recordAudit } from './audit-log'
 import { traceStartup } from './startup-trace'
 import { startMenubar, stopMenubar, syncMenubar } from './menubar'
-import { addSubscriptionCore, refreshSubscriptionCore, updateSubscriptionsCore, fetchSubUrlSmart, fetchFreeSourceText } from './sub-ops'
+import { addSubscriptionCore, refreshSubscriptionCore, updateSubscriptionsCore, fetchSubUrlSmart, fetchFreeSourceText, updateSubscriptionMetaCore } from './sub-ops'
 import { fetchFreePool, buildFreeSubContent, filterByDelay, probeDelaysStrict, FREE_NODE_SOURCES, FREE_POOL_SUB_ID, FREE_POOL_SUB_NAME, resolveFreeSources, normalizeFreeSources, isAllowedFreeSourceUrl } from './free-nodes'
 import { callNativeAction, nativeControlRequest } from './studio-bridge'
 import { DEFAULT_DELAY_TEST_URL, DEFAULT_SUB_USER_AGENT, DEFAULT_MIXED_PORT, DEFAULT_MITM_PORT } from './defaults'
@@ -3647,36 +3647,7 @@ function registerIpc(): void {
 
   // 编辑订阅：改备注名 / 改订阅链接 / 订阅级 UA 与请求头（不重新下载，点更新时才拉取）
   ipcMain.handle('sub:updateMeta', async (_e, payload: { id: string; name?: string; url?: string; userAgent?: string; headers?: Record<string, string> }) => {
-    const subs = loadSubs()
-    const s = subs.find((x) => x.id === payload?.id)
-    if (!s) throw new Error('订阅不存在')
-    const name = String(payload.name ?? s.name ?? '').trim()
-    if (!name) throw new Error('订阅名称不能为空')
-    s.name = name
-    if (payload.url !== undefined) {
-      const nextUrl = String(payload.url || '').trim()
-      if (nextUrl && !/^https?:\/\//i.test(nextUrl)) throw new Error('订阅链接必须以 http:// 或 https:// 开头')
-      if (nextUrl !== String(s.url || '')) {
-        s.url = nextUrl
-        // 换了地址，旧的失败退避与错误信息不再适用
-        delete s.lastError
-        delete s.lastAttemptAt
-        s.failCount = 0
-      }
-    }
-    if (payload.userAgent !== undefined) {
-      const rawUa = String(payload.userAgent ?? '').trim()
-      const ua = sanitizeUserAgent(rawUa)
-      if (rawUa && !ua) throw new Error('订阅 User-Agent 包含非法控制字符')
-      if (ua) s.userAgent = ua; else delete s.userAgent
-    }
-    if (payload.headers !== undefined) {
-      const hr = normalizeSubHeaders(payload.headers)
-      if (!hr.ok) throw new Error('订阅请求头无效：' + hr.errors[0])
-      if (Object.keys(hr.headers).length) s.headers = hr.headers; else delete s.headers
-    }
-    saveSubContent(subs)
-    return { ok: true, sub: s }
+    return updateSubscriptionMetaCore(payload)
   })
 
   // 订阅节点筛选（Shadowrocket 首页 > 订阅 ⓘ > 过滤）

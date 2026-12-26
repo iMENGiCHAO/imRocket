@@ -985,18 +985,27 @@ function normalizeWireguardShape(raw: any): any {
 export function parseSubscriptionText(text: string): { proxies: any[]; rules: string[]; groups: any[] } {
   const t = (text || '').replace(/^\uFEFF/, '').trim()
   if (!t) return { proxies: [], rules: [], groups: [] }
-  try {
-    const doc: any = yaml.load(t)
-    if (doc && Array.isArray(doc.proxies) && doc.proxies.length) {
-      const groups = Array.isArray(doc['proxy-groups']) ? doc['proxy-groups'] : []
-      return { proxies: doc.proxies.map(normalizeWireguardShape).map(normalizeAdvancedShape), rules: Array.isArray(doc.rules) ? doc.rules : [], groups }
+  let yamlDoc: any = null
+  try { yamlDoc = yaml.load(t) } catch { /* not yaml */ }
+  if (yamlDoc && Array.isArray(yamlDoc.proxies) && yamlDoc.proxies.length) {
+    const groups = Array.isArray(yamlDoc['proxy-groups']) ? yamlDoc['proxy-groups'] : []
+    const rawProxies = yamlDoc.proxies.map(normalizeWireguardShape).map(normalizeAdvancedShape)
+    const validProxies = rawProxies.filter(isValidProxy)
+    if (validProxies.length) {
+      return { proxies: validProxies, rules: Array.isArray(yamlDoc.rules) ? yamlDoc.rules : [], groups }
     }
-    // sing-box 完整配置（JSON 或 YAML）：outbounds 里混合 selector/urltest 与协议节点
-    if (doc && Array.isArray(doc.outbounds) && doc.outbounds.length) {
-      const sb = parseSingBoxConfig(doc)
-      if (sb.proxies.length) return sb
+    const rawTypes = Array.from(new Set(yamlDoc.proxies.map((x: any) => normalizeProxyType(x && x.type)).filter(Boolean)))
+    const badTypes = rawTypes.filter((t) => !MIHOMO_PROXY_TYPES.has(String(t)))
+    if (badTypes.length) {
+      throw new Error('订阅中的节点协议暂不支持：' + badTypes.join('、') + '（当前内核支持 ' + Array.from(MIHOMO_PROXY_TYPES).join(' / ') + '）')
     }
-  } catch { /* not yaml */ }
+    throw new Error('订阅中的节点缺少必要字段（服务器 / 端口 / 凭据等），无法生成可用配置')
+  }
+  // sing-box 完整配置（JSON 或 YAML）：outbounds 里混合 selector/urltest 与协议节点
+  if (yamlDoc && Array.isArray(yamlDoc.outbounds) && yamlDoc.outbounds.length) {
+    const sb = parseSingBoxConfig(yamlDoc)
+    if (sb.proxies.length) return sb
+  }
   // YAML 解析器对超大/特殊 JSON 偶尔失败时兜底走原生 JSON
   try {
     const j: any = JSON.parse(t)
@@ -1035,12 +1044,32 @@ export function parseSubscriptionText(text: string): { proxies: any[]; rules: st
 
 /** 节点有效性：必须有 server 和 port，否则 mihomo 会因空节点拒绝整份配置 */
 
+/** 当前随包内核（mihomo）真正支持的出站类型白名单：未知协议不进入节点列表/配置，避免拖垮整份配置或虚增节点数 */
+export const MIHOMO_PROXY_TYPES = new Set([
+  'ss', 'ssr', 'vmess', 'vless', 'trojan', 'hysteria', 'hysteria2', 'tuic', 'anytls',
+  'snell', 'wireguard', 'http', 'socks5', 'mieru', 'zerotier', 'ssh'
+])
+
+/** 类型别名归一（不区分大小写），返回 mihomo 认识的小写类型 */
+export function normalizeProxyType(rawType: any): string {
+  let t = String(rawType || '').trim().toLowerCase()
+  if (t === 'shadowsocks') t = 'ss'
+  else if (t === 'shadowsocksr') t = 'ssr'
+  else if (t === 'socks') t = 'socks5'
+  else if (t === 'amneziawg' || t === 'awg') t = 'wireguard'
+  else if (t === 'zero-tier' || t === 'zerotier-one') t = 'zerotier'
+  return t
+}
+
 /** ZeroTier / Mieru 长尾协议归一：小写类型、校验并规范必填字段（mihomo 原生支持） */
 export function normalizeAdvancedShape(raw: any): any {
   if (!raw || typeof raw !== 'object') return raw
-  let t = String(raw.type || '').toLowerCase()
-  if (t === 'zero-tier' || t === 'zerotier-one') t = 'zerotier'
-  if (t !== 'zerotier' && t !== 'mieru') return raw
+  const origType = String(raw.type || '').trim()
+  const t = normalizeProxyType(origType)
+  if (!t) return raw
+  if (t !== 'zerotier' && t !== 'mieru') {
+    return origType === t ? raw : { ...raw, type: t }
+  }
   const p: any = { ...raw, type: t }
   if (t === 'zerotier') {
     p.network = String(p.network ?? p.networkId ?? p.network_id ?? '').trim().toLowerCase()
@@ -1060,8 +1089,11 @@ export function normalizeAdvancedShape(raw: any): any {
     if (pr !== undefined && String(pr).trim() !== '') p['port-range'] = String(pr).trim()
   }
   delete p.portRange; delete p.port_range
-  if (p['port-range'] !== undefined && String(p['port-range']).trim() !== '') delete p.port
-  else delete p['port-range']
+  if (p['port-range'] !== undefined && String(p['port-range']).trim() !== '') {
+    // mihomo 只认连字符区间（start-end），订阅里常见的冒号/空格写法统一规范
+    p['port-range'] = String(p['port-range']).trim().replace(/\s*[:~～]\s*/g, '-').replace(/\s+/g, '').replace(/-+/g, '-')
+    delete p.port
+  } else delete p['port-range']
   if (!p['handshake-mode'] && p.handshakeMode) p['handshake-mode'] = String(p.handshakeMode)
   if (!p['traffic-pattern'] && p.trafficPattern) p['traffic-pattern'] = String(p.trafficPattern)
   delete p.handshakeMode; delete p.trafficPattern
@@ -1086,6 +1118,7 @@ export function isValidProxy(p: any): boolean {
   if (!p || typeof p !== 'object') return false
   const q = normalizeAdvancedShape(p)
   if (!q.type) return false
+  if (!MIHOMO_PROXY_TYPES.has(String(q.type))) return false
   // ZeroTier 出站没有 server/port，只认 network；必须放在通用 server/port 校验之前
   if (q.type === 'zerotier') return zerotierNetworkOk(q.network)
   if (!q.server || typeof q.server !== 'string') return false

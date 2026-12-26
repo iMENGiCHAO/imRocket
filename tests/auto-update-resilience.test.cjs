@@ -134,10 +134,13 @@ test('订阅页展示上次失败原因（用户数据 data-no-i18n 保护）', 
   ok(/sub-error-line[\s\S]{0,160}data-no-i18n/.test(vue), '错误详情未做 data-no-i18n 保护')
 })
 test('修改订阅链接时校验协议并清掉旧地址的失败退避', () => {
-  const start = idx.indexOf("ipcMain.handle('sub:updateMeta'")
-  const block = idx.slice(start, start + 1200)
-  ok(/http:\/\/ 或 https:\/\/ 开头/.test(block), '缺少 URL 协议校验')
+  // 编辑订阅逻辑已抽到主进程与 worker 共用的 sub-ops.ts，主进程 IPC 只做薄封装
+  const ops = fs.readFileSync(path.join(base, 'src/main/sub-ops.ts'), 'utf-8')
+  const start = ops.indexOf('export function updateSubscriptionMetaCore')
+  const block = ops.slice(start, start + 1500)
+  ok(start >= 0 && /http:\/\/ 或 https:\/\/ 开头/.test(block), '缺少 URL 协议校验')
   ok(/delete s\.lastError/.test(block) && /s\.failCount = 0/.test(block), '换链接后未重置失败状态')
+  ok(/updateSubscriptionMetaCore\(payload\)/.test(idx), '主进程 sub:updateMeta 未接入共用编辑逻辑')
 })
 
 fs.rmSync(tmp, { recursive: true, force: true })
