@@ -207,6 +207,7 @@ type NodeEditForm = {
   oldName: string; type: string; name: string; server: string; port: number
   uuid: string; password: string; hadPassword: boolean; username: string; cipher: string; alterId: number
   sni: string; sniKey: 'sni' | 'servername' | ''
+  sniWarning: string; suggestedSni: string
   tls: boolean; skipCertVerify: boolean; udp: boolean
   flags: { uuid: boolean; password: boolean; username: boolean; cipher: boolean; alterId: boolean; sni: boolean; tls: boolean; skipCertVerify: boolean; udp: boolean }
 }
@@ -333,9 +334,13 @@ async function saveChain() {
 async function openNodeEdit(n: any) {
   nodeMenu.value = null
   let p: any = n
+  let sniWarning = ''
+  let suggestedSni = ''
   try {
-    const r = await window.api.getNodeDetail(n.name)
+    const r: any = await window.api.getNodeDetail(n.name)
     if (r?.ok && r.proxy) p = r.proxy
+    if (r?.ok && typeof r.sniWarning === 'string') sniWarning = r.sniWarning
+    if (r?.ok && typeof r.suggestedSni === 'string') suggestedSni = r.suggestedSni
   } catch { /* 退化为列表里可见字段 */ }
   const type = String(p.type || n.type || '').toLowerCase()
   const sniKey: 'sni' | 'servername' | '' = typeof p.sni === 'string' ? 'sni' : typeof p.servername === 'string' ? 'servername' : (['vless', 'trojan', 'vmess'].includes(type) ? 'sni' : '')
@@ -353,6 +358,8 @@ async function openNodeEdit(n: any) {
     alterId: Number.isFinite(Number(p.alterId)) ? Number(p.alterId) : 0,
     sni: sniKey ? String(p[sniKey] || '') : '',
     sniKey,
+    sniWarning,
+    suggestedSni,
     tls: !!p.tls,
     skipCertVerify: !!p['skip-cert-verify'],
     udp: !!p.udp,
@@ -362,13 +369,22 @@ async function openNodeEdit(n: any) {
       username: typeof p.username === 'string' || ['socks5', 'http'].includes(type),
       cipher: typeof p.cipher === 'string' || ['ss', 'ssr', 'vmess'].includes(type),
       alterId: p.alterId !== undefined || type === 'vmess',
-      sni: !!sniKey,
+      sni: !!sniKey || !!sniWarning,
       tls: 'tls' in p || !!sniKey,
       skipCertVerify: 'skip-cert-verify' in p,
       udp: 'udp' in p
     }
   }
   editError.value = ''
+}
+function quickFixSni() {
+  const f = editForm.value
+  if (!f || !f.suggestedSni) return
+  f.sniKey = f.sniKey || 'sni'
+  f.flags.sni = true
+  f.sni = f.suggestedSni
+  if (f.flags.tls) f.tls = true
+  void saveEdit()
 }
 function menuEdit() {
   const m = nodeMenu.value; nodeMenu.value = null
@@ -679,6 +695,11 @@ onMounted(async () => {
       <span v-if="editForm.type" class="edit-type-pill">{{ editForm.type.toUpperCase() }}</span>
     </div>
 
+    <div v-if="editForm.sniWarning" class="edit-sni-warn" role="alert">
+      <div class="edit-sni-warn-text">{{ editForm.sniWarning }}</div>
+      <button v-if="editForm.suggestedSni" class="edit-sni-warn-btn" :disabled="editBusy" @click="quickFixSni" aria-label="一键补全 SNI">一键补全 SNI：{{ editForm.suggestedSni }}</button>
+    </div>
+
     <div class="edit-block">
       <div class="edit-block-title">基础信息</div>
       <label class="edit-field"><span>节点名称</span><input class="field" v-model="editForm.name" placeholder="节点名称" aria-label="节点名称" /></label>
@@ -804,6 +825,9 @@ onMounted(async () => {
 .edit-switches { display: flex; flex-wrap: wrap; gap: 8px 14px; padding: 2px 2px 8px; }
 .edit-switch { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--label); }
 .edit-switch input { width: 16px; height: 16px; accent-color: var(--blue); }
+.edit-sni-warn { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; padding: 10px 12px; border-radius: 10px; background: color-mix(in srgb, #f59e0b 12%, transparent); border: 1px solid color-mix(in srgb, #f59e0b 30%, transparent); }
+.edit-sni-warn-text { font-size: 12px; line-height: 1.5; color: var(--primary, #1f2328); }
+.edit-sni-warn-btn { align-self: flex-start; border: none; background: none; padding: 0; font-size: 12px; font-weight: 700; color: var(--accent, #0a84ff); cursor: pointer; }
 .edit-error {
   margin-top: 10px; padding: 8px 10px; border-radius: 10px;
   font-size: 12.5px; color: var(--red); background: var(--red-tint);

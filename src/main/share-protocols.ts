@@ -3,7 +3,7 @@
  * 与 subscription.ts 的 parseNodeUri / toNodeUri 对称，保证 parse -> to -> parse 可逆。
  */
 
-export const PROTO_URI_RE = /^(vmess|vless|ss|ssr|trojan|hysteria2?|hy2?|tuic|anytls|snell|socks5h?|socks|https?):\/\//im
+export const PROTO_URI_RE = /^(vmess|vless|ss|ssr|trojan|hysteria2?|hy2?|tuic|anytls|snell|socks5h?|socks|https?|wireguard|awg|amneziawg):\/\//im
 
 /** 宽松 base64 解码：兼容 URL-safe、缺失 padding 和换行空白 */
 export function b64DecodeLoose(s: string): string {
@@ -39,9 +39,116 @@ function splitAlpn(v: string | null): string[] | undefined {
   return arr.length ? arr : undefined
 }
 
+
+const WG_B64_32 = /^[A-Za-z0-9+/=_-]{43,44}$/
+function wgNormKey(raw: string): string {
+  let k = String(raw || '').trim()
+  try { k = decodeURIComponent(k) } catch { /* keep */ }
+  k = k.replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/')
+  while (k.length % 4) k += '='
+  return k
+}
+function wgKeyOk(raw: string): boolean {
+  const k = wgNormKey(raw)
+  if (!WG_B64_32.test(k)) return false
+  try { return Buffer.from(k, 'base64').length === 32 } catch { return false }
+}
+function wgPairList(q: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const seg of String(q || '').split('&')) {
+    if (!seg) continue
+    const i = seg.indexOf('=')
+    const rawK = i >= 0 ? seg.slice(0, i) : seg
+    let v = i >= 0 ? seg.slice(i + 1) : ''
+    try { v = decodeURIComponent(v) } catch { /* keep */ }
+    let k = rawK
+    try { k = decodeURIComponent(rawK) } catch { /* keep */ }
+    if (k) out[k.toLowerCase()] = v
+  }
+  return out
+}
+function wgIpVersion(addr: string): 4 | 6 | 0 {
+  const a = String(addr || '').trim().replace(/^\[|\]$/g, '').split('/')[0]
+  if (!a) return 0
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(a)) return a.split('.').every((x) => Number(x) >= 0 && Number(x) <= 255) ? 4 : 0
+  if (a.includes(':')) return 6
+  return 0
+}
+function wgCidr(addr: string): string {
+  const a = String(addr || '').trim()
+  if (!a) return ''
+  const bare = a.replace(/^\[|\]$/g, '')
+  if (bare.includes('/')) return bare
+  return bare + (wgIpVersion(bare) === 6 ? '/128' : '/32')
+}
+/** 解析 wireguard:// / awg:// / amneziawg:// 分享链接（mihomo wireguard 出站，含 amnezia-wg-option） */
+export function parseWireguardUri(uri: string): any | null {
+  const m = String(uri || '').trim().match(/^(wireguard|awg|amneziawg):\/\//i)
+  if (!m) return null
+  const scheme = m[1].toLowerCase()
+  let rest = String(uri).trim().slice(m[0].length)
+  let name = ''
+  const hi = rest.indexOf('#')
+  if (hi >= 0) { name = rest.slice(hi + 1); rest = rest.slice(0, hi) }
+  try { name = decodeURIComponent(name) } catch { /* keep */ }
+  let query = ''
+  const qi = rest.indexOf('?')
+  if (qi >= 0) { query = rest.slice(qi + 1); rest = rest.slice(0, qi) }
+  rest = rest.replace(/\/+$/, '')
+  const q = wgPairList(query)
+  const at = rest.lastIndexOf('@')
+  const privRaw = at >= 0 ? rest.slice(0, at) : (q['privatekey'] || q['private-key'] || q['private_key'] || '')
+  const hostPart = at >= 0 ? rest.slice(at + 1) : (q['server'] ? q['server'] + ':' + (q['port'] || '51820') : '')
+  if (!hostPart) return null
+  let server = '', port = 51820
+  if (hostPart.startsWith('[')) {
+    const mm = hostPart.match(/^\[(.+?)\](?::(\d+))?$/)
+    if (!mm) return null
+    server = mm[1]; port = Number(mm[2] || 51820)
+  } else {
+    const ci = hostPart.lastIndexOf(':')
+    server = ci >= 0 ? hostPart.slice(0, ci) : hostPart
+    port = Number(ci >= 0 ? hostPart.slice(ci + 1).replace(/\/.*/, '') : 51820)
+  }
+  if (!server || !Number.isFinite(port) || port <= 0 || port > 65535) return null
+  const priv = wgNormKey(privRaw)
+  const pub = wgNormKey(q['publickey'] || q['public-key'] || q['peer_public_key'] || q['peer-public-key'] || '')
+  if (!wgKeyOk(priv) || !wgKeyOk(pub)) return null
+  const addrs = String(q['address'] || q['ip'] || q['local_address'] || q['local-address'] || '').split(/[,\s]+/).map(wgCidr).filter(Boolean)
+  const ip4 = addrs.find((a) => wgIpVersion(a) === 4) || ''
+  const ip6 = addrs.find((a) => wgIpVersion(a) === 6) || ''
+  if (!ip4 && !ip6) return null
+  const proxy: any = {
+    name: name || (scheme === 'wireguard' ? 'wireguard-node' : 'amneziawg-node'),
+    type: 'wireguard', server, port,
+    'private-key': priv, 'public-key': pub,
+    udp: true,
+    ...(ip4 ? { ip: ip4 } : {}),
+    ...(ip6 ? { ipv6: ip6 } : {})
+  }
+  const psk = q['presharedkey'] || q['preshared-key'] || q['pre-shared-key'] || ''
+  if (psk && wgKeyOk(psk)) proxy['pre-shared-key'] = wgNormKey(psk)
+  const mtu = Number(q['mtu']); if (Number.isFinite(mtu) && mtu >= 576 && mtu <= 9000) proxy.mtu = Math.round(mtu)
+  const ka = Number(q['persistent-keepalive'] || q['keepalive']); if (Number.isFinite(ka) && ka > 0) proxy['persistent-keepalive'] = Math.round(ka)
+  // AmneziaWG 参数（mihomo amnezia-wg-option）
+  const awg: any = {}
+  for (const k of ['version', 'jc', 'jmin', 'jmax', 's1', 's2', 's3', 's4', 'itime']) {
+    if (q[k] !== undefined && q[k] !== '') { const n = Number(q[k]); if (Number.isFinite(n) && n >= 0) awg[k] = Math.round(n) }
+  }
+  for (const k of ['h1', 'h2', 'h3', 'h4', 'i1', 'i2', 'i3', 'i4', 'i5', 'j1', 'j2', 'j3', 'header-protection-key', 'content-padding-addition', 'rekey-after-time', 'rekey-timeout', 'reject-after-time', 'keepalive-timeout', 'max-handshake-attempts']) {
+    if (q[k] !== undefined && q[k] !== '') awg[k] = q[k]
+  }
+  for (const k of ['random-trailers', 'disable-cookies']) {
+    if (q[k] !== undefined && q[k] !== '') awg[k] = boolParam(new URLSearchParams(q[k] === '1' || q[k] === 'true' ? 'x=1' : ''), 'x')
+  }
+  if (scheme !== 'wireguard' || Object.keys(awg).length || q['amnezia'] === '1' || q['amnezia'] === 'true') proxy['amnezia-wg-option'] = awg
+  return proxy
+}
+
 export function parseExtraUri(uri: string): any | null {
   const u0 = uri.trim()
   try {
+    if (/^(wireguard|awg|amneziawg):\/\//i.test(u0)) return parseWireguardUri(u0)
     // ---- Hysteria v1 ----
     if (u0.startsWith('hysteria://')) {
       const u = new URL(u0)
@@ -350,6 +457,26 @@ export function toExtraUri(p: any): string {
     const scheme = p.tls ? 'https' : 'http'
     const port = p.port || (p.tls ? 443 : 8080)
     return scheme + '://' + auth + p.server + ':' + port + (qs ? '?' + qs : '') + '#' + name
+  }
+  if (p.type === 'wireguard' || p.type === 'amneziawg') {
+    const awgOpt = (p['amnezia-wg-option'] && typeof p['amnezia-wg-option'] === 'object') ? p['amnezia-wg-option'] : null
+    if (!p['private-key'] || !p['public-key'] || !p.server || !p.port) return ''
+    const scheme = awgOpt ? 'awg' : 'wireguard'
+    const q = new URLSearchParams()
+    q.set('publickey', String(p['public-key']))
+    const addrs = [p.ip, p.ipv6].filter(Boolean).map(String)
+    if (addrs.length) q.set('address', addrs.join(','))
+    if (p['pre-shared-key']) q.set('presharedkey', String(p['pre-shared-key']))
+    if (Number(p.mtu) > 0) q.set('mtu', String(Math.round(Number(p.mtu))))
+    if (Number(p['persistent-keepalive']) > 0) q.set('persistent-keepalive', String(Math.round(Number(p['persistent-keepalive']))))
+    if (awgOpt) {
+      for (const k of Object.keys(awgOpt)) {
+        const v = awgOpt[k]
+        if (v === undefined || v === null || v === '') continue
+        q.set(k, typeof v === 'boolean' ? (v ? '1' : '0') : String(v))
+      }
+    }
+    return scheme + '://' + encodeURIComponent(String(p['private-key'])) + '@' + p.server + ':' + p.port + '?' + q.toString() + '#' + name
   }
   return ''
 }

@@ -36,11 +36,48 @@ export function dumpSubProxies(sub: any, parsed: any, proxies: any[]): void {
   sub.nodeCount = proxies.length
 }
 
+
+/** 判断字符串是否为 IPv4 / IPv6 字面量（含方括号） */
+export function isIpLiteral(host: string): boolean {
+  const h = String(host || '').trim().replace(/^\[|\]$/g, '')
+  if (!h) return false
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(h)) return h.split('.').every((x) => Number(x) >= 0 && Number(x) <= 255)
+  if (!h.includes(':')) return false
+  // IPv6 允许 16 位十六进制分组与压缩 ::
+  return /^[0-9a-fA-F:]+$/.test(h) && (h.match(/::/g) || []).length <= 1 && h.split('::').every((part) => part === '' || part.split(':').every((g) => /^[0-9a-fA-F]{1,4}$/.test(g)))
+}
+
+const TLS_ALWAYS = new Set(['trojan', 'hysteria', 'hysteria2', 'tuic', 'anytls'])
+
+/** TLS 走 IP 且没有 SNI 的节点在 mihomo 下极易握手失败；给出可读告警 + 从节点名提取的候选 SNI */
+export function analyzeNodeTls(p: any): { sniWarning?: string; suggestedSni?: string } {
+  if (!p || typeof p !== 'object') return {}
+  const type = String(p.type || '').toLowerCase()
+  if (type === 'wireguard' || type === 'ss' || type === 'ssr' || type === 'snell' || type === 'socks5' || type === 'http') return {}
+  const server = String(p.server || '').trim()
+  if (!isIpLiteral(server)) return {}
+  const hasSni = !!(String(p.sni || '').trim() || String(p.servername || '').trim())
+  if (hasSni) return {}
+  const tlsOn = p.tls === true || TLS_ALWAYS.has(type)
+  if (!tlsOn) return {}
+  let suggested = ''
+  const name = String(p.name || '')
+  const m = name.match(/\b((?:[a-zA-Z](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63})\b/)
+  if (m && !isIpLiteral(m[1])) suggested = m[1].toLowerCase()
+  return {
+    sniWarning: suggested
+      ? '服务器是 IP 且未设置 SNI，TLS 握手可能失败；可一键把节点名中的域名填入 SNI。'
+      : '服务器是 IP 且未设置 SNI，TLS 握手可能失败；请在编辑节点中填写服务器域名对应的 SNI。',
+    ...(suggested ? { suggestedSni: suggested } : {})
+  }
+}
+
 export function getNodeDetail(subs: any[], name: string): { ok: boolean; proxy?: any; message?: string } {
   const hit = findNodeTarget(subs, String(name || ''))
   if (!hit) return { ok: false, message: '节点不存在' }
   const p = hit.proxy || {}
-  return { ok: true, proxy: JSON.parse(JSON.stringify(p)) }
+  const tlsMeta = analyzeNodeTls(p)
+  return { ok: true, proxy: JSON.parse(JSON.stringify(p)), ...tlsMeta }
 }
 
 /** 校验并应用节点编辑；成功后写回 hit.sub（需要调用方保存订阅/配置） */

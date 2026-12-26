@@ -1664,6 +1664,8 @@ struct NodeDetailSheet: View {
     @State private var tls = false
     @State private var skipCert = false
     @State private var udp = false
+    @State private var sniWarning = ""
+    @State private var suggestedSni = ""
 
     @State private var hasUUID = false
     @State private var hasPassword = false
@@ -1739,7 +1741,9 @@ struct NodeDetailSheet: View {
         alterId = sv("alterId")
         let sk = obj["sni"] != nil ? "sni" : (obj["servername"] != nil ? "servername" : (obj["tls"] != nil ? "sni" : ""))
         sniKey = sk.isEmpty ? "sni" : sk
-        hasSNI = !sk.isEmpty
+        sniWarning = (obj["_sniWarning"] as? String) ?? ""
+        suggestedSni = (obj["_suggestedSni"] as? String) ?? ""
+        hasSNI = !sk.isEmpty || !sniWarning.isEmpty
         sni = sk.isEmpty ? "" : sv(sk)
         tls = bv("tls")
         skipCert = bv("skip-cert-verify")
@@ -1752,7 +1756,7 @@ struct NodeDetailSheet: View {
         hasFlow = obj["flow"] is String
         hasNetwork = obj["network"] is String
         hasAlterId = obj["alterId"] != nil || type == "vmess"
-        hasTLS = obj["tls"] != nil || hasSNI
+        hasTLS = obj["tls"] != nil || !sk.isEmpty
         hasSkipCert = obj["skip-cert-verify"] != nil
         hasUDP = obj["udp"] != nil
     }
@@ -1761,6 +1765,36 @@ struct NodeDetailSheet: View {
         detailError = ""
         if proxy.isEmpty { loadDetail() }
         editing = true
+    }
+
+    /// 一键把节点名中的域名补进 SNI（并开启 TLS 开关），保存后写回订阅热重载
+    private func quickFixSni() {
+        guard !suggestedSni.isEmpty else { beginEdit(); return }
+        sni = suggestedSni
+        if hasTLS { tls = true }
+        editing = true
+        saveEdit()
+    }
+
+    @ViewBuilder
+    private var sniWarningBanner: some View {
+        if !sniWarning.isEmpty {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 13)).foregroundStyle(.orange)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(sniWarning).font(.system(size: 12)).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
+                    if !suggestedSni.isEmpty {
+                        Button("一键补全 SNI：\(suggestedSni)") { quickFixSni() }
+                            .buttonStyle(.plain).font(.system(size: 12, weight: .semibold)).foregroundStyle(XTheme.blue)
+                            .disabled(saving)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(11)
+            .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.orange.opacity(0.28), lineWidth: 0.5))
+        }
     }
 
     private func saveEdit() {
@@ -1870,6 +1904,7 @@ struct NodeDetailSheet: View {
                 }
                 .padding(12)
                 .background(XTheme.fillSubtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                sniWarningBanner
             }
             HStack(spacing: 10) {
                 Button {
@@ -1917,6 +1952,7 @@ struct NodeDetailSheet: View {
             }
             Text("修改后写回所属订阅并热重载，不影响其他节点。")
                 .font(.caption).foregroundStyle(.secondary)
+            sniWarningBanner
             fieldBox("节点名称", text: $name, placeholder: "节点名称")
             HStack(alignment: .top, spacing: 10) {
                 fieldBox("服务器地址", text: $server, placeholder: "例如 example.com")

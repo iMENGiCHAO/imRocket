@@ -504,8 +504,8 @@ v0.1.0 起已修复，v0.2.0 沿用并加了崩溃兜底：首次授权后，提
 ### 18.1 sing-box JSON 订阅
 
 - 订阅链接返回 sing-box 完整配置（JSON 或 YAML，包含 `outbounds`）时会自动转换为 mihomo 节点与策略组，规则仍使用应用内置分流。
-- 字段补全：VMess / VLESS 的 `packet_encoding` 与 `multiplex`、VLESS REALITY 公钥校验（无效公钥自动退化为普通 TLS，避免拖垮整份配置）、Trojan `httpupgrade` / H2 / HTTP / xhttp、WebSocket 自定义请求头与 `max_early_data`、Hysteria2 `server_ports` / `ports` / `hop_interval` / `up_mbps` / `down_mbps` / `utls`、TUIC `disable_sni` / `reduce_rtt` / `udp_over_stream` / `heartbeat`、WireGuard `address` / `local_address` 与 32 字节密钥校验、Socks5 与 HTTP 出站。
-- 不支持的协议或传输层（如 SOCKS4、QUIC、未知类型）只跳过该条并在订阅体检原因里说明，不影响其余节点；无效 WireGuard 密钥节点会跳过而不是让内核拒绝整份配置。
+- 字段补全：VMess / VLESS 的 `packet_encoding` 与 `multiplex`、VLESS REALITY 公钥校验（无效公钥自动退化为普通 TLS，避免拖垮整份配置）、Trojan `httpupgrade` / H2 / HTTP / xhttp、WebSocket 自定义请求头与 `max_early_data`、Hysteria2 `server_ports` / `ports` / `hop_interval` / `up_mbps` / `down_mbps` / `utls`、TUIC `disable_sni` / `reduce_rtt` / `udp_over_stream` / `heartbeat`、WireGuard `address` / `local_address`、单 peer `peers[]` 扁平化与 32 字节密钥校验、AmneziaWG `amnezia-wg-option`（`jc/jmin/jmax/s1~s4/h1~h4/i1~i5` 等 mihomo 字段）透传、WireGuard / AmneziaWG 分享链接导入导出（`wireguard://`、`awg://`、`amneziawg://`）、Socks5 与 HTTP 出站；TLS 服务器为 IP 且缺 SNI 时在节点详情里提示并可一键补全。
+- 不支持的协议或传输层（如 SOCKS4、QUIC、未知类型）只跳过该条并在订阅体检原因里说明，不影响其余节点；无效 WireGuard 密钥节点会跳过而不是让内核拒绝整份配置；AmneziaWG 节点在 sing-box 内核下会跳过并给出明确原因（请切回 mihomo）。
 - 导入后可在订阅编辑里查看节点结果；分享/导出生成的 URI 可再次导入（hy2 / tuic / vmess httpupgrade / trojan 传输层）。
 
 ### 18.2 自定义 User-Agent 与请求头

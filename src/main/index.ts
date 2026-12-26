@@ -78,6 +78,7 @@ import { addSubscriptionCore, refreshSubscriptionCore, updateSubscriptionsCore, 
 import { fetchFreePool, buildFreeSubContent, filterByDelay, probeDelaysStrict, FREE_NODE_SOURCES, FREE_POOL_SUB_ID, FREE_POOL_SUB_NAME, resolveFreeSources, normalizeFreeSources, isAllowedFreeSourceUrl } from './free-nodes'
 import { callNativeAction, nativeControlRequest } from './studio-bridge'
 import { DEFAULT_DELAY_TEST_URL, DEFAULT_SUB_USER_AGENT, DEFAULT_MIXED_PORT, DEFAULT_MITM_PORT } from './defaults'
+import { analyzeNodeTls } from './node-edit'
 
 /** v1.5 Studio 按需模式：由原生壳拉起，仅作为高级工具箱运行；内核与网络由原生壳独立掌管 */
 const isStudio = process.argv.includes('--studio') || process.env.IMROCKET_STUDIO === '1'
@@ -4590,7 +4591,8 @@ function registerIpc(): void {
     const hit = findNodeTarget(loadSubs(), String(name || ''))
     if (!hit) return { ok: false, message: '节点不存在' }
     const p = hit.proxy || {}
-    return { ok: true, proxy: JSON.parse(JSON.stringify(p)) }
+    const tlsMeta = analyzeNodeTls(p)
+    return { ok: true, proxy: JSON.parse(JSON.stringify(p)), ...tlsMeta }
   })
   // 编辑节点：名称 / 服务器 / 端口 / 协议凭据 / TLS 等，写回所属订阅并热重载
   ipcMain.handle('nodes:update', async (_e, payload: { name: string; patch: Record<string, any> }) => {

@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-26 — 无账号能力补齐（WireGuard / AmneziaWG、TLS-IP 无 SNI 告警）
+
+- **WireGuard / AmneziaWG 分享链接**：支持 `wireguard://`、`awg://`、`amneziawg://` 解析与导出，校验 32 字节密钥、IPv4/IPv6 地址、MTU、keepalive、预共享密钥；`amnezia-wg-option` 参数透传给 mihomo（`random-trailers` / `disable-cookies` 布尔转换）。mihomo 配置校验实测通过。
+- **WireGuard YAML 归一**：订阅里单 peer `peers[]`、`address` 数组、snake_case 字段自动扁平化为 mihomo 顶层字段，避免节点被静默丢弃。
+- **sing-box 兼容性提示**：AmneziaWG 节点在 sing-box 内核下跳过并返回明确 reason（切回 mihomo 即可用），不拖垮其余节点。
+- **TLS 用 IP 且无 SNI 告警**：节点详情/编辑（原生壳与 Electron 工具箱）检测 `server` 为 IP、开启 TLS 且无 SNI 的节点，给出握手风险提示，并从节点名提取候选域名支持一键补全 SNI 后写回订阅热重载。
+- **测试**：新增 `tests/wireguard-awg.test.cjs`（7 项）；`typecheck`、`lint`、`i18n-full`（7/0）、`source-invariants`（77/0）、`node-edit`（13/0）、`share-protocols`（36/0）、`subscription`（21/0，需 `NODE_PATH=node_modules`）、`tun-pipeline`（19/0）全部通过。
+
+
 本项目的版本变更记录，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [SemVer](https://semver.org/lang/zh-CN/)。
 
 ## [2.0.1] - 2026-12-26（紧凑底栏滚动收缩修复 · 手册对照）

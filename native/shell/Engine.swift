@@ -1823,7 +1823,9 @@ final class NativeEngine: NSObject, ObservableObject {
     func fetchNodeDetail(_ name: String, completion: @escaping ([String: Any]?, String) -> Void) {
         queue.async {
             let r = self.runWorkerRaw(["node-detail", "--name", name], timeout: 30)
-            let proxy = (r.obj?["proxy"] as? [String: Any]) ?? [:]
+            var proxy = (r.obj?["proxy"] as? [String: Any]) ?? [:]
+            if let warn = r.obj?["sniWarning"] as? String, !warn.isEmpty { proxy["_sniWarning"] = warn }
+            if let sug = r.obj?["suggestedSni"] as? String, !sug.isEmpty { proxy["_suggestedSni"] = sug }
             let msg = (r.obj?["message"] as? String) ?? self.lastErrorSnapshot()
             DispatchQueue.main.async { completion(r.ok ? proxy : nil, r.ok ? "" : msg) }
         }

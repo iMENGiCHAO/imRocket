@@ -2220,4 +2220,6 @@ export const EN_DICT: Record<string, string> = {
   "TUN 网络栈已切换：": "TUN network stack switched to: ",
   "切换 TUN 网络栈失败：": "Failed to switch TUN network stack: ",
   "TUN 网络栈已设为：": "TUN network stack set to: ",
+  "一键补全 SNI": "Auto-fill SNI",
+  "一键补全 SNI：": "Auto-fill SNI: ",
 }

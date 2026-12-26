@@ -938,6 +938,50 @@ export function validateSingBoxConfig(input: any): { ok: boolean; outbounds: num
   }
 }
 
+
+/** WireGuard / AmneziaWG 配置归一：兼容 YAML 单 peer 的 peers[]、address 数组、snake_case，保留 amnezia-wg-option */
+function normalizeWireguardShape(raw: any): any {
+  if (!raw || typeof raw !== 'object') return raw
+  const t = String(raw.type || '').toLowerCase()
+  if (t !== 'wireguard' && t !== 'amneziawg' && t !== 'awg') return raw
+  const p: any = { ...raw }
+  if (t !== 'wireguard') p.type = 'wireguard'
+  if (!p['private-key']) {
+    const pk = p.private_key ?? p.privateKey ?? p['private_key']
+    if (pk) p['private-key'] = String(pk)
+  }
+  if (!p['public-key']) {
+    const qk = p.public_key ?? p.peer_public_key ?? p.peerPublicKey ?? p['peer-public-key']
+    if (qk) p['public-key'] = String(qk)
+  }
+  if (!p['amnezia-wg-option']) {
+    const ao = p.amnezia_wg_option ?? p.amneziaWgOption ?? p['amnezia_wg_option']
+    if (ao && typeof ao === 'object') p['amnezia-wg-option'] = ao
+  }
+  // 单 peer 的 mihomo YAML 写法：把 peer 字段提到顶层，避免只认 server/public-key 的校验误丢节点
+  if (Array.isArray(p.peers) && p.peers.length === 1 && typeof p.peers[0] === 'object') {
+    const q = p.peers[0]
+    if (!p.server && q.server) p.server = String(q.server)
+    if (!p.port && q.port) p.port = Number(q.port)
+    if (!p['public-key']) { const x = q['public-key'] ?? q.public_key ?? q.peer_public_key; if (x) p['public-key'] = String(x) }
+    if (!p['pre-shared-key']) { const x = q['pre-shared-key'] ?? q.preshared_key ?? q.presharedkey; if (x) p['pre-shared-key'] = String(x) }
+    if (!p['allowed-ips'] && Array.isArray(q['allowed-ips'])) p['allowed-ips'] = q['allowed-ips']
+    if (!p.reserved && Array.isArray(q.reserved)) p.reserved = q.reserved
+    delete p.peers
+  }
+  // address / ip 可能是数组或逗号分隔；mihomo 的 ip / ipv6 各只能放一条网段
+  const rawAddr = p.address ?? p.ip ?? p.ipv6
+  const list: string[] = Array.isArray(rawAddr) ? rawAddr.map(String) : (rawAddr !== undefined && rawAddr !== null && String(rawAddr).trim() ? String(rawAddr).split(/[,\s]+/) : [])
+  if (list.length) {
+    const v4 = list.find((a) => !a.includes(':'))
+    const v6 = list.find((a) => a.includes(':'))
+    if (v4) p.ip = v4
+    if (v6) p.ipv6 = v6
+  }
+  delete p.address
+  return p
+}
+
 export function parseSubscriptionText(text: string): { proxies: any[]; rules: string[]; groups: any[] } {
   const t = (text || '').replace(/^\uFEFF/, '').trim()
   if (!t) return { proxies: [], rules: [], groups: [] }
@@ -945,7 +989,7 @@ export function parseSubscriptionText(text: string): { proxies: any[]; rules: st
     const doc: any = yaml.load(t)
     if (doc && Array.isArray(doc.proxies) && doc.proxies.length) {
       const groups = Array.isArray(doc['proxy-groups']) ? doc['proxy-groups'] : []
-      return { proxies: doc.proxies, rules: Array.isArray(doc.rules) ? doc.rules : [], groups }
+      return { proxies: doc.proxies.map(normalizeWireguardShape), rules: Array.isArray(doc.rules) ? doc.rules : [], groups }
     }
     // sing-box 完整配置（JSON 或 YAML）：outbounds 里混合 selector/urltest 与协议节点
     if (doc && Array.isArray(doc.outbounds) && doc.outbounds.length) {
@@ -986,7 +1030,7 @@ export function parseSubscriptionText(text: string): { proxies: any[]; rules: st
       .map(parseNodeUri).filter(Boolean)
     if (proxies.length) return { proxies, rules: [], groups: [] }
   }
-  throw new Error('无法识别的订阅格式（支持 Clash / mihomo YAML、sing-box JSON 配置、base64 节点列表、SSD、裸 URI：VMess/VLESS/SS/Trojan/Hysteria/Hysteria2/TUIC/AnyTLS/SSR/Snell/SOCKS5/HTTP）')
+  throw new Error('无法识别的订阅格式（支持 Clash / mihomo YAML、sing-box JSON 配置、base64 节点列表、SSD、裸 URI：VMess/VLESS/SS/Trojan/Hysteria/Hysteria2/TUIC/AnyTLS/SSR/Snell/SOCKS5/HTTP/WireGuard/AmneziaWG）')
 }
 
 /** 节点有效性：必须有 server 和 port，否则 mihomo 会因空节点拒绝整份配置 */
@@ -1009,7 +1053,10 @@ export function isValidProxy(p: any): boolean {
   // hysteria2 / anytls 必须有 password
   if ((p.type === 'hysteria2' || p.type === 'anytls') && !p.password) return false
   // wireguard 必须有私钥和地址（YAML 订阅常见）
-  if (p.type === 'wireguard' && (!sbBase64Key32(p['private-key']) || !(p.address || p.ip || p.ipv6) || !sbBase64Key32(p['public-key'] || p['peer-public-key']))) return false
+  if (p.type === 'wireguard') {
+    const w = normalizeWireguardShape(p)
+    if (!sbBase64Key32(w['private-key']) || !(w.ip || w.ipv6 || w.address) || !sbBase64Key32(w['public-key'] || w['peer-public-key'])) return false
+  }
   // ssr 必须有 cipher 和 password
   if (p.type === 'ssr' && (!p.cipher || !p.password)) return false
   // tuic 必须有 uuid 和 password（或 token）
@@ -1505,7 +1552,7 @@ export function buildDnsConfig(settings: any): any {
 export function buildConfig(allProxies: any[], subRules: string[], settings: any, importedGroups: any[] = []): string {
   const seen = new Map<string, number>()
   const autoRename = settings.autoRename !== false
-  const validProxies = allProxies.filter(isValidProxy)
+  const validProxies = allProxies.map(normalizeWireguardShape).filter(isValidProxy)
   /** 每条订阅最终落进 config 的节点名（含去重改名），供代理分组「订阅」开关筛范围 */
   const subNames: Record<string, string[]> = {}
   // 深拷贝后再做字段归一/去重/改写，避免修改调用方传入的节点对象（重复 buildConfig 结果稳定）
@@ -1537,8 +1584,9 @@ export function buildConfig(allProxies: any[], subRules: string[], settings: any
     if (p.type !== 'wireguard') continue
     if (!p['public-key'] && p['peer-public-key']) p['public-key'] = p['peer-public-key']
     delete p['peer-public-key']
-    if (!p.ip && p.address) p.ip = p.address
     delete p.address
+    // 校验 amnezia-wg-option 必须为对象；其它未知协议字段不塞给内核
+    if (p['amnezia-wg-option'] !== undefined && (typeof p['amnezia-wg-option'] !== 'object' || p['amnezia-wg-option'] === null)) delete p['amnezia-wg-option']
   }
   // Mux 常用参数：全局设置可给支持 smux 的协议统一开启，节点级 smux 参数优先且字段归一
   applyMuxToProxies(proxies, settings.mux)
@@ -2518,6 +2566,7 @@ export function mihomoProxyToSingboxOutbound(p: any, detour?: string): { outboun
     return { outbound: ob }
   }
   if (type === 'wireguard') {
+    if (p['amnezia-wg-option'] && typeof p['amnezia-wg-option'] === 'object') return { reason: 'AmneziaWG 仅支持 mihomo 内核（sing-box 无对应出站）' }
     if (!p['private-key'] || !p['public-key']) return { reason: 'wireguard 缺少密钥' }
     const addr = [p.ip, p.ipv6].filter((x) => x !== undefined && x !== null && String(x).trim() !== '').map(String)
     if (!addr.length) return { reason: 'wireguard 缺少本地地址' }

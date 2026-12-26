@@ -4868,7 +4868,7 @@ function extractRuleProviderEntries(text) {
 }
 
 // src/main/share-protocols.ts
-var PROTO_URI_RE = /^(vmess|vless|ss|ssr|trojan|hysteria2?|hy2?|tuic|anytls|snell|socks5h?|socks|https?):\/\//im;
+var PROTO_URI_RE = /^(vmess|vless|ss|ssr|trojan|hysteria2?|hy2?|tuic|anytls|snell|socks5h?|socks|https?|wireguard|awg|amneziawg):\/\//im;
 function b64DecodeLoose(s) {
   let x = String(s || "").replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
   while (x.length % 4) x += "=";
@@ -4893,9 +4893,143 @@ function splitAlpn(v) {
   const arr = v.split(",").map((s) => s.trim()).filter(Boolean);
   return arr.length ? arr : void 0;
 }
+var WG_B64_32 = /^[A-Za-z0-9+/=_-]{43,44}$/;
+function wgNormKey(raw) {
+  let k = String(raw || "").trim();
+  try {
+    k = decodeURIComponent(k);
+  } catch {
+  }
+  k = k.replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
+  while (k.length % 4) k += "=";
+  return k;
+}
+function wgKeyOk(raw) {
+  const k = wgNormKey(raw);
+  if (!WG_B64_32.test(k)) return false;
+  try {
+    return Buffer.from(k, "base64").length === 32;
+  } catch {
+    return false;
+  }
+}
+function wgPairList(q) {
+  const out = {};
+  for (const seg of String(q || "").split("&")) {
+    if (!seg) continue;
+    const i = seg.indexOf("=");
+    const rawK = i >= 0 ? seg.slice(0, i) : seg;
+    let v = i >= 0 ? seg.slice(i + 1) : "";
+    try {
+      v = decodeURIComponent(v);
+    } catch {
+    }
+    let k = rawK;
+    try {
+      k = decodeURIComponent(rawK);
+    } catch {
+    }
+    if (k) out[k.toLowerCase()] = v;
+  }
+  return out;
+}
+function wgIpVersion(addr) {
+  const a = String(addr || "").trim().replace(/^\[|\]$/g, "").split("/")[0];
+  if (!a) return 0;
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(a)) return a.split(".").every((x) => Number(x) >= 0 && Number(x) <= 255) ? 4 : 0;
+  if (a.includes(":")) return 6;
+  return 0;
+}
+function wgCidr(addr) {
+  const a = String(addr || "").trim();
+  if (!a) return "";
+  const bare = a.replace(/^\[|\]$/g, "");
+  if (bare.includes("/")) return bare;
+  return bare + (wgIpVersion(bare) === 6 ? "/128" : "/32");
+}
+function parseWireguardUri(uri) {
+  const m = String(uri || "").trim().match(/^(wireguard|awg|amneziawg):\/\//i);
+  if (!m) return null;
+  const scheme = m[1].toLowerCase();
+  let rest = String(uri).trim().slice(m[0].length);
+  let name = "";
+  const hi = rest.indexOf("#");
+  if (hi >= 0) {
+    name = rest.slice(hi + 1);
+    rest = rest.slice(0, hi);
+  }
+  try {
+    name = decodeURIComponent(name);
+  } catch {
+  }
+  let query = "";
+  const qi = rest.indexOf("?");
+  if (qi >= 0) {
+    query = rest.slice(qi + 1);
+    rest = rest.slice(0, qi);
+  }
+  rest = rest.replace(/\/+$/, "");
+  const q = wgPairList(query);
+  const at = rest.lastIndexOf("@");
+  const privRaw = at >= 0 ? rest.slice(0, at) : q["privatekey"] || q["private-key"] || q["private_key"] || "";
+  const hostPart = at >= 0 ? rest.slice(at + 1) : q["server"] ? q["server"] + ":" + (q["port"] || "51820") : "";
+  if (!hostPart) return null;
+  let server = "", port = 51820;
+  if (hostPart.startsWith("[")) {
+    const mm = hostPart.match(/^\[(.+?)\](?::(\d+))?$/);
+    if (!mm) return null;
+    server = mm[1];
+    port = Number(mm[2] || 51820);
+  } else {
+    const ci = hostPart.lastIndexOf(":");
+    server = ci >= 0 ? hostPart.slice(0, ci) : hostPart;
+    port = Number(ci >= 0 ? hostPart.slice(ci + 1).replace(/\/.*/, "") : 51820);
+  }
+  if (!server || !Number.isFinite(port) || port <= 0 || port > 65535) return null;
+  const priv = wgNormKey(privRaw);
+  const pub = wgNormKey(q["publickey"] || q["public-key"] || q["peer_public_key"] || q["peer-public-key"] || "");
+  if (!wgKeyOk(priv) || !wgKeyOk(pub)) return null;
+  const addrs = String(q["address"] || q["ip"] || q["local_address"] || q["local-address"] || "").split(/[,\s]+/).map(wgCidr).filter(Boolean);
+  const ip4 = addrs.find((a) => wgIpVersion(a) === 4) || "";
+  const ip6 = addrs.find((a) => wgIpVersion(a) === 6) || "";
+  if (!ip4 && !ip6) return null;
+  const proxy = {
+    name: name || (scheme === "wireguard" ? "wireguard-node" : "amneziawg-node"),
+    type: "wireguard",
+    server,
+    port,
+    "private-key": priv,
+    "public-key": pub,
+    udp: true,
+    ...ip4 ? { ip: ip4 } : {},
+    ...ip6 ? { ipv6: ip6 } : {}
+  };
+  const psk = q["presharedkey"] || q["preshared-key"] || q["pre-shared-key"] || "";
+  if (psk && wgKeyOk(psk)) proxy["pre-shared-key"] = wgNormKey(psk);
+  const mtu = Number(q["mtu"]);
+  if (Number.isFinite(mtu) && mtu >= 576 && mtu <= 9e3) proxy.mtu = Math.round(mtu);
+  const ka = Number(q["persistent-keepalive"] || q["keepalive"]);
+  if (Number.isFinite(ka) && ka > 0) proxy["persistent-keepalive"] = Math.round(ka);
+  const awg = {};
+  for (const k of ["version", "jc", "jmin", "jmax", "s1", "s2", "s3", "s4", "itime"]) {
+    if (q[k] !== void 0 && q[k] !== "") {
+      const n = Number(q[k]);
+      if (Number.isFinite(n) && n >= 0) awg[k] = Math.round(n);
+    }
+  }
+  for (const k of ["h1", "h2", "h3", "h4", "i1", "i2", "i3", "i4", "i5", "j1", "j2", "j3", "header-protection-key", "content-padding-addition", "rekey-after-time", "rekey-timeout", "reject-after-time", "keepalive-timeout", "max-handshake-attempts"]) {
+    if (q[k] !== void 0 && q[k] !== "") awg[k] = q[k];
+  }
+  for (const k of ["random-trailers", "disable-cookies"]) {
+    if (q[k] !== void 0 && q[k] !== "") awg[k] = boolParam(new URLSearchParams(q[k] === "1" || q[k] === "true" ? "x=1" : ""), "x");
+  }
+  if (scheme !== "wireguard" || Object.keys(awg).length || q["amnezia"] === "1" || q["amnezia"] === "true") proxy["amnezia-wg-option"] = awg;
+  return proxy;
+}
 function parseExtraUri(uri) {
   const u0 = uri.trim();
   try {
+    if (/^(wireguard|awg|amneziawg):\/\//i.test(u0)) return parseWireguardUri(u0);
     if (u0.startsWith("hysteria://")) {
       const u = new URL(u0);
       const q = u.searchParams;
@@ -5998,6 +6132,51 @@ function parseSingBoxConfig(input, report) {
   }).filter((g) => g.proxies.length > 0);
   return { proxies, rules: [], groups };
 }
+function normalizeWireguardShape(raw) {
+  if (!raw || typeof raw !== "object") return raw;
+  const t = String(raw.type || "").toLowerCase();
+  if (t !== "wireguard" && t !== "amneziawg" && t !== "awg") return raw;
+  const p = { ...raw };
+  if (t !== "wireguard") p.type = "wireguard";
+  if (!p["private-key"]) {
+    const pk = p.private_key ?? p.privateKey ?? p["private_key"];
+    if (pk) p["private-key"] = String(pk);
+  }
+  if (!p["public-key"]) {
+    const qk = p.public_key ?? p.peer_public_key ?? p.peerPublicKey ?? p["peer-public-key"];
+    if (qk) p["public-key"] = String(qk);
+  }
+  if (!p["amnezia-wg-option"]) {
+    const ao = p.amnezia_wg_option ?? p.amneziaWgOption ?? p["amnezia_wg_option"];
+    if (ao && typeof ao === "object") p["amnezia-wg-option"] = ao;
+  }
+  if (Array.isArray(p.peers) && p.peers.length === 1 && typeof p.peers[0] === "object") {
+    const q = p.peers[0];
+    if (!p.server && q.server) p.server = String(q.server);
+    if (!p.port && q.port) p.port = Number(q.port);
+    if (!p["public-key"]) {
+      const x = q["public-key"] ?? q.public_key ?? q.peer_public_key;
+      if (x) p["public-key"] = String(x);
+    }
+    if (!p["pre-shared-key"]) {
+      const x = q["pre-shared-key"] ?? q.preshared_key ?? q.presharedkey;
+      if (x) p["pre-shared-key"] = String(x);
+    }
+    if (!p["allowed-ips"] && Array.isArray(q["allowed-ips"])) p["allowed-ips"] = q["allowed-ips"];
+    if (!p.reserved && Array.isArray(q.reserved)) p.reserved = q.reserved;
+    delete p.peers;
+  }
+  const rawAddr = p.address ?? p.ip ?? p.ipv6;
+  const list = Array.isArray(rawAddr) ? rawAddr.map(String) : rawAddr !== void 0 && rawAddr !== null && String(rawAddr).trim() ? String(rawAddr).split(/[,\s]+/) : [];
+  if (list.length) {
+    const v4 = list.find((a) => !a.includes(":"));
+    const v6 = list.find((a) => a.includes(":"));
+    if (v4) p.ip = v4;
+    if (v6) p.ipv6 = v6;
+  }
+  delete p.address;
+  return p;
+}
 function parseSubscriptionText(text) {
   const t = (text || "").replace(/^\uFEFF/, "").trim();
   if (!t) return { proxies: [], rules: [], groups: [] };
@@ -6005,7 +6184,7 @@ function parseSubscriptionText(text) {
     const doc = yaml.load(t);
     if (doc && Array.isArray(doc.proxies) && doc.proxies.length) {
       const groups = Array.isArray(doc["proxy-groups"]) ? doc["proxy-groups"] : [];
-      return { proxies: doc.proxies, rules: Array.isArray(doc.rules) ? doc.rules : [], groups };
+      return { proxies: doc.proxies.map(normalizeWireguardShape), rules: Array.isArray(doc.rules) ? doc.rules : [], groups };
     }
     if (doc && Array.isArray(doc.outbounds) && doc.outbounds.length) {
       const sb = parseSingBoxConfig(doc);
@@ -6044,7 +6223,7 @@ function parseSubscriptionText(text) {
     const proxies = uriText.split(/\r?\n/).map((l) => l.trim().replace(/^\uFEFF/, "")).filter((l) => l && !l.startsWith("#") && !l.startsWith(";") && !l.startsWith("//")).map(parseNodeUri).filter(Boolean);
     if (proxies.length) return { proxies, rules: [], groups: [] };
   }
-  throw new Error("\u65E0\u6CD5\u8BC6\u522B\u7684\u8BA2\u9605\u683C\u5F0F\uFF08\u652F\u6301 Clash / mihomo YAML\u3001sing-box JSON \u914D\u7F6E\u3001base64 \u8282\u70B9\u5217\u8868\u3001SSD\u3001\u88F8 URI\uFF1AVMess/VLESS/SS/Trojan/Hysteria/Hysteria2/TUIC/AnyTLS/SSR/Snell/SOCKS5/HTTP\uFF09");
+  throw new Error("\u65E0\u6CD5\u8BC6\u522B\u7684\u8BA2\u9605\u683C\u5F0F\uFF08\u652F\u6301 Clash / mihomo YAML\u3001sing-box JSON \u914D\u7F6E\u3001base64 \u8282\u70B9\u5217\u8868\u3001SSD\u3001\u88F8 URI\uFF1AVMess/VLESS/SS/Trojan/Hysteria/Hysteria2/TUIC/AnyTLS/SSR/Snell/SOCKS5/HTTP/WireGuard/AmneziaWG\uFF09");
 }
 function isValidProxy(p) {
   if (!p || typeof p !== "object") return false;
@@ -6058,7 +6237,10 @@ function isValidProxy(p) {
   if (p.type === "trojan" && !p.password) return false;
   if (p.type === "hysteria" && !p["auth-str"]) return false;
   if ((p.type === "hysteria2" || p.type === "anytls") && !p.password) return false;
-  if (p.type === "wireguard" && (!sbBase64Key32(p["private-key"]) || !(p.address || p.ip || p.ipv6) || !sbBase64Key32(p["public-key"] || p["peer-public-key"]))) return false;
+  if (p.type === "wireguard") {
+    const w = normalizeWireguardShape(p);
+    if (!sbBase64Key32(w["private-key"]) || !(w.ip || w.ipv6 || w.address) || !sbBase64Key32(w["public-key"] || w["peer-public-key"])) return false;
+  }
   if (p.type === "ssr" && (!p.cipher || !p.password)) return false;
   if (p.type === "tuic" && ((!p.uuid || !p.password) && !p.token)) return false;
   if (p.type === "snell" && !p.psk) return false;
@@ -6484,7 +6666,7 @@ function buildDnsConfig(settings) {
 function buildConfig(allProxies, subRules, settings, importedGroups = []) {
   const seen = /* @__PURE__ */ new Map();
   const autoRename = settings.autoRename !== false;
-  const validProxies = allProxies.filter(isValidProxy);
+  const validProxies = allProxies.map(normalizeWireguardShape).filter(isValidProxy);
   const subNames = {};
   const proxies = validProxies.map((raw) => JSON.parse(JSON.stringify(normalizeCipher(raw)))).map((p) => {
     const sid = p.__subId;
@@ -6511,8 +6693,8 @@ function buildConfig(allProxies, subRules, settings, importedGroups = []) {
     if (p.type !== "wireguard") continue;
     if (!p["public-key"] && p["peer-public-key"]) p["public-key"] = p["peer-public-key"];
     delete p["peer-public-key"];
-    if (!p.ip && p.address) p.ip = p.address;
     delete p.address;
+    if (p["amnezia-wg-option"] !== void 0 && (typeof p["amnezia-wg-option"] !== "object" || p["amnezia-wg-option"] === null)) delete p["amnezia-wg-option"];
   }
   applyMuxToProxies(proxies, settings.mux);
   const globalFingerprint = normalizeTlsFingerprint(settings.tlsFingerprint);
@@ -7463,6 +7645,7 @@ function mihomoProxyToSingboxOutbound(p, detour) {
     return { outbound: ob };
   }
   if (type2 === "wireguard") {
+    if (p["amnezia-wg-option"] && typeof p["amnezia-wg-option"] === "object") return { reason: "AmneziaWG \u4EC5\u652F\u6301 mihomo \u5185\u6838\uFF08sing-box \u65E0\u5BF9\u5E94\u51FA\u7AD9\uFF09" };
     if (!p["private-key"] || !p["public-key"]) return { reason: "wireguard \u7F3A\u5C11\u5BC6\u94A5" };
     const addr = [p.ip, p.ipv6].filter((x) => x !== void 0 && x !== null && String(x).trim() !== "").map(String);
     if (!addr.length) return { reason: "wireguard \u7F3A\u5C11\u672C\u5730\u5730\u5740" };
@@ -8021,11 +8204,39 @@ function dumpSubProxies(sub, parsed, proxies) {
   sub.content = yaml.dump({ proxies, "proxy-groups": parsed.groups || [], rules: parsed.rules || [] }, { lineWidth: -1 });
   sub.nodeCount = proxies.length;
 }
+function isIpLiteral(host) {
+  const h = String(host || "").trim().replace(/^\[|\]$/g, "");
+  if (!h) return false;
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(h)) return h.split(".").every((x) => Number(x) >= 0 && Number(x) <= 255);
+  if (!h.includes(":")) return false;
+  return /^[0-9a-fA-F:]+$/.test(h) && (h.match(/::/g) || []).length <= 1 && h.split("::").every((part) => part === "" || part.split(":").every((g) => /^[0-9a-fA-F]{1,4}$/.test(g)));
+}
+var TLS_ALWAYS = /* @__PURE__ */ new Set(["trojan", "hysteria", "hysteria2", "tuic", "anytls"]);
+function analyzeNodeTls(p) {
+  if (!p || typeof p !== "object") return {};
+  const type2 = String(p.type || "").toLowerCase();
+  if (type2 === "wireguard" || type2 === "ss" || type2 === "ssr" || type2 === "snell" || type2 === "socks5" || type2 === "http") return {};
+  const server = String(p.server || "").trim();
+  if (!isIpLiteral(server)) return {};
+  const hasSni = !!(String(p.sni || "").trim() || String(p.servername || "").trim());
+  if (hasSni) return {};
+  const tlsOn = p.tls === true || TLS_ALWAYS.has(type2);
+  if (!tlsOn) return {};
+  let suggested = "";
+  const name = String(p.name || "");
+  const m = name.match(/\b((?:[a-zA-Z](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63})\b/);
+  if (m && !isIpLiteral(m[1])) suggested = m[1].toLowerCase();
+  return {
+    sniWarning: suggested ? "\u670D\u52A1\u5668\u662F IP \u4E14\u672A\u8BBE\u7F6E SNI\uFF0CTLS \u63E1\u624B\u53EF\u80FD\u5931\u8D25\uFF1B\u53EF\u4E00\u952E\u628A\u8282\u70B9\u540D\u4E2D\u7684\u57DF\u540D\u586B\u5165 SNI\u3002" : "\u670D\u52A1\u5668\u662F IP \u4E14\u672A\u8BBE\u7F6E SNI\uFF0CTLS \u63E1\u624B\u53EF\u80FD\u5931\u8D25\uFF1B\u8BF7\u5728\u7F16\u8F91\u8282\u70B9\u4E2D\u586B\u5199\u670D\u52A1\u5668\u57DF\u540D\u5BF9\u5E94\u7684 SNI\u3002",
+    ...suggested ? { suggestedSni: suggested } : {}
+  };
+}
 function getNodeDetail(subs, name) {
   const hit = findNodeTarget(subs, String(name || ""));
   if (!hit) return { ok: false, message: "\u8282\u70B9\u4E0D\u5B58\u5728" };
   const p = hit.proxy || {};
-  return { ok: true, proxy: JSON.parse(JSON.stringify(p)) };
+  const tlsMeta = analyzeNodeTls(p);
+  return { ok: true, proxy: JSON.parse(JSON.stringify(p)), ...tlsMeta };
 }
 function applyNodePatch(subs, settings, oldName, patch) {
   const hit = findNodeTarget(subs, oldName);

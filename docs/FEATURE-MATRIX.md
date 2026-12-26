@@ -12,9 +12,9 @@
 | TUN 模式 | ✅ | `native/helperd.c`、`src/main/persistent-helper.ts`、`native/shell/Engine.swift` | 持久化 root 特权助手（一次授权后免密启停），pf 断网保护；mihomo 支持 mixed / mips / gVisor / system 四种 TUN 网络栈，原生设置页与工具箱设置页均可切换，TUN 开启时热载生效 |
 | 系统代理防漂移 | ✅ | `native/shell/Support.swift`、`Engine.swift` | 快照/还原/外部覆盖保护，异常退出自动还原网络 |
 | 订阅更新与筛选 | ✅ | `src/main/subscription.ts`、`src/main/streams.ts` | 代理优先抓取、失败回退直连、退避重试、正则筛选、节点排序 |
-| 单节点详情与编辑 | ✅ | `native/shell/AppUI.swift`、`native/shell/Engine.swift`、`src/worker/index.ts`（node-detail / node-update）、`src/main/node-edit.ts` | 原生详情卡片随侧边栏展开/收起自适应居中或底部形态；可编辑名称、服务器、端口、UUID/密码/用户名/加密/flow/传输、SNI、TLS、跳过证书校验、UDP；写回订阅并热重载，改名同步引用；仅保留底部关闭入口 |
+| 单节点详情与编辑 | ✅ | `native/shell/AppUI.swift`、`native/shell/Engine.swift`、`src/worker/index.ts`（node-detail / node-update）、`src/main/node-edit.ts` | 原生详情卡片随侧边栏展开/收起自适应居中或底部形态；可编辑名称、服务器、端口、UUID/密码/用户名/加密/flow/传输、SNI、TLS、跳过证书校验、UDP；写回订阅并热重载，改名同步引用；仅保留底部关闭入口；TLS 走 IP 且无 SNI 时告警并支持从节点名一键补全 SNI |
 | 免费节点池 | ✅ | `src/main/free-nodes.ts` | 公开源聚合去重 → 真内核测活过滤 → 写入内置订阅 |
-| 协议覆盖 | ✅ 主流 | mihomo / sing-box | SS / SSR / VMess / VLESS / Trojan / Hysteria2 / TUIC / AnyTLS / WireGuard / Snell / SSH 等 |
+| 协议覆盖 | ✅ 主流 | mihomo / sing-box | SS / SSR / VMess / VLESS / Trojan / Hysteria2 / TUIC / AnyTLS / WireGuard / AmneziaWG / Snell / SSH 等；AmneziaWG 仅 mihomo（sing-box 跳过并说明原因） |
 
 ## 二、分流与规则
 
