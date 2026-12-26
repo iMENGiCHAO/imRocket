@@ -1293,6 +1293,46 @@ export const DIRECT_SERVICE_RULES = [
   'DOMAIN-SUFFIX,doh.pub,DIRECT'
 ]
 
+/**
+ * 智能分流默认直连（国内/系统服务优先直连，省带宽、低延迟）：
+ *  - private / cn / geolocation-cn 覆盖局域网与国内站点
+ *  - apple / microsoft / tencent / alibaba / baidu / bilibili 覆盖国内可直连的生态与 CDN
+ * 仅在随包 geosite.dat 与 sing-box srs 中已存在的分类里选择，双内核均可映射。
+ * 位置：用户手写/场景规则之后、订阅自带规则之前（用户手写规则可覆盖这里）。
+ */
+export const SMART_DIRECT_RULES = [
+  'GEOSITE,private,DIRECT',
+  'GEOSITE,cn,DIRECT',
+  'GEOSITE,geolocation-cn,DIRECT',
+  'GEOSITE,apple,DIRECT',
+  'GEOSITE,microsoft,DIRECT',
+  'GEOSITE,tencent,DIRECT',
+  'GEOSITE,alibaba,DIRECT',
+  'GEOSITE,baidu,DIRECT',
+  'GEOSITE,bilibili,DIRECT'
+]
+
+/**
+ * 智能分流默认代理（海外核心服务强制走代理，避免被国内规则误判直连）：
+ *  - category-ai-!cn / openai / github 等开发者与 AI 服务
+ *  - google / youtube / netflix / twitter / facebook / instagram / telegram 等海外内容与社交
+ *  - geolocation-!cn 兜底所有非中国大陆站点（严格模式下 MATCH,DIRECT 时仍保证海外走代理）
+ * 位置：订阅规则之后、GEOIP,CN 与 MATCH 兜底之前。
+ */
+export const SMART_PROXY_RULES = [
+  'GEOSITE,category-ai-!cn,PROXY',
+  'GEOSITE,openai,PROXY',
+  'GEOSITE,github,PROXY',
+  'GEOSITE,google,PROXY',
+  'GEOSITE,youtube,PROXY',
+  'GEOSITE,netflix,PROXY',
+  'GEOSITE,twitter,PROXY',
+  'GEOSITE,facebook,PROXY',
+  'GEOSITE,instagram,PROXY',
+  'GEOSITE,telegram,PROXY',
+  'GEOSITE,geolocation-!cn,PROXY'
+]
+
 /** 加密 DNS 预设（UI 一键切换；与 DnsView 中预设保持一致，门禁测试校验） */
 export const DNS_PRESETS = {
   encrypted: {
@@ -1642,7 +1682,14 @@ export function buildConfig(allProxies: any[], subRules: string[], settings: any
   const modPart = nativeMod.filter((r) => orderedNoMatch.includes(r))
   const restPart = orderedNoMatch.filter((r) => !nativeMod.includes(r))
   // GEOIP,CN,DIRECT 统一放到链尾（这里先剔除，末尾只追加一次，避免出现两条一样的规则）
-  const custom = Array.from(new Set([...stunRules, ...modPart, ...LAN_DIRECT_RULES, ...DIRECT_SERVICE_RULES, ...restPart.filter((r) => r !== 'GEOIP,CN,DIRECT')]))
+  const custom = Array.from(new Set([
+    ...stunRules,
+    ...modPart,
+    ...LAN_DIRECT_RULES,
+    ...DIRECT_SERVICE_RULES,
+    ...restPart.filter((r) => r !== 'GEOIP,CN,DIRECT' && r !== 'GEOIP,CN,DIRECT,no-resolve'),
+    ...SMART_DIRECT_RULES
+  ]))
   if (!names.length) {
     cfg.rules = applyPolicyReplacements([...custom, 'MATCH,DIRECT'], (settings as any).policyReplacements, ['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'COMPATIBLE'])
     return yaml.dump(cfg, { lineWidth: -1 })
@@ -1733,9 +1780,17 @@ export function buildConfig(allProxies: any[], subRules: string[], settings: any
   // 全局去重：场景里已有 GEOIP,CN,DIRECT 时不再重复追加（实测曾出现两条一模一样的）
   // 把 custom 拆成「模块规则区」与「其余区」：
   // 模块规则必须排在 LAN 直连之前（Shadowrocket 契约：模块规则优先级最高，测试 P0-3① 锁定 rules[0]）。
-  const subNative = splitRulesForMihomo(subRules || []).native.filter(ruleOk)
+  const subNativeRaw = splitRulesForMihomo(subRules || []).native.filter(ruleOk)
+  // 订阅自带规则里若含 MATCH / GEOIP,CN：剥出来单独作为兜底候选，避免出现两条 MATCH 或两条 GEOIP,CN
+  const subMatch = subNativeRaw.find(isMatchRule) || ''
+  const subNative = Array.from(new Set(subNativeRaw.filter((r) => !isMatchRule(r) && r !== 'GEOIP,CN,DIRECT' && r !== 'GEOIP,CN,DIRECT,no-resolve')))
+  // 智能分流兜底：在订阅规则之后补上「海外核心服务 + 非 CN 站点走代理」，再以 GEOIP,CN 直连兜底
+  const smartProxy = SMART_PROXY_RULES.filter((r) => !custom.includes(r) && !subNative.includes(r))
   // 兼容模式：未命中任何规则时按旧版习惯走代理（MATCH,PROXY）；严格模式（关闭）走直连
-  cfg.rules = [...custom, ...subNative, 'GEOIP,CN,DIRECT', routeCompat ? (sceneMatch || explicitMatch || 'MATCH,PROXY') : (sceneMatch || explicitMatch || 'MATCH,DIRECT')]
+  const finalMatch = routeCompat
+    ? (sceneMatch || explicitMatch || subMatch || 'MATCH,PROXY')
+    : (sceneMatch || explicitMatch || subMatch || 'MATCH,DIRECT')
+  cfg.rules = Array.from(new Set([...custom, ...subNative, ...smartProxy, 'GEOIP,CN,DIRECT', finalMatch]))
   // 替换策略（手册 §替换策略）：只在目标策略确实存在于当前配置时替换；保留上面字面量组装，便于 MATCH 兜底门禁校验
   cfg.rules = applyPolicyReplacements(cfg.rules, (settings as any).policyReplacements, new Set([...allowedPolicies, ...names]))
   return yaml.dump(cfg, { lineWidth: -1 })
@@ -2768,15 +2823,28 @@ export function buildSingboxConfig(allProxies: any[], subRules: string[], settin
   const orderedNoMatch = ordered.filter((r) => !isMatchRule(r))
   const modPart = nativeMod.filter((r) => orderedNoMatch.includes(r))
   const restPart = orderedNoMatch.filter((r) => !nativeMod.includes(r))
-  const custom = Array.from(new Set([...stunRules, ...modPart, ...LAN_DIRECT_RULES, ...DIRECT_SERVICE_RULES, ...restPart.filter((r) => r !== 'GEOIP,CN,DIRECT')]))
+  const custom = Array.from(new Set([
+    ...stunRules,
+    ...modPart,
+    ...LAN_DIRECT_RULES,
+    ...DIRECT_SERVICE_RULES,
+    ...restPart.filter((r) => r !== 'GEOIP,CN,DIRECT' && r !== 'GEOIP,CN,DIRECT,no-resolve'),
+    ...SMART_DIRECT_RULES
+  ]))
   let rawRules: string[] = []
   if (!nodeNames.length) {
     rawRules = applyPolicyReplacements([...custom, 'MATCH,DIRECT'], settings.policyReplacements, ['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'COMPATIBLE'])
   } else {
     const allowedPolicies = new Set<string>(['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'COMPATIBLE', 'PROXY', 'AUTO', ...groupNames, ...extraNames])
     const ruleOk = (r: string): boolean => String(r).split(',').map((x) => x.trim()).some((t) => allowedPolicies.has(t))
-    const subNative = splitRulesForMihomo(subRules || []).native.filter(ruleOk)
-    rawRules = [...custom, ...subNative, 'GEOIP,CN,DIRECT', routeCompat ? (sceneMatch || explicitMatch || 'MATCH,PROXY') : (sceneMatch || explicitMatch || 'MATCH,DIRECT')]
+    const subNativeRaw = splitRulesForMihomo(subRules || []).native.filter(ruleOk)
+    const subMatch = subNativeRaw.find(isMatchRule) || ''
+    const subNative = Array.from(new Set(subNativeRaw.filter((r) => !isMatchRule(r) && r !== 'GEOIP,CN,DIRECT' && r !== 'GEOIP,CN,DIRECT,no-resolve')))
+    const smartProxy = SMART_PROXY_RULES.filter((r) => !custom.includes(r) && !subNative.includes(r))
+    const finalMatch = routeCompat
+      ? (sceneMatch || explicitMatch || subMatch || 'MATCH,PROXY')
+      : (sceneMatch || explicitMatch || subMatch || 'MATCH,DIRECT')
+    rawRules = Array.from(new Set([...custom, ...subNative, ...smartProxy, 'GEOIP,CN,DIRECT', finalMatch]))
     rawRules = applyPolicyReplacements(rawRules, settings.policyReplacements, new Set([...allowedPolicies, ...nodeNames]))
   }
 

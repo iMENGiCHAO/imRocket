@@ -4,6 +4,28 @@
 
 ## [2.0.1] - 2026-12-26（紧凑底栏滚动收缩修复 · 手册对照）
 
+### 增补（2026-12-26 晚·第四轮）：智能分流默认规则 · 规则去重修复
+
+#### Added
+
+- **智能分流默认规则**：`src/main/subscription.ts` 新增 `SMART_DIRECT_RULES` 与 `SMART_PROXY_RULES`，内置到 mihomo / sing-box 两个配置生成路径：
+  - 直连：`GEOSITE,private/cn/geolocation-cn` + `apple/microsoft/tencent/alibaba/baidu/bilibili`；
+  - 代理：`GEOSITE,category-ai-!cn/openai/github/google/youtube/netflix/twitter/facebook/instagram/telegram` + `geolocation-!cn` 兜底；
+  - 位置：用户手写/场景规则可覆盖智能直连；智能代理位于订阅规则之后、`GEOIP,CN,DIRECT` 与 `MATCH` 之前，严格模式（`MATCH,DIRECT`）下海外站点仍走代理。
+  - 所选分类均同时存在于随包 `geosite.dat` 与 `resources/geo/singbox/*.srs`，双内核可映射。
+
+#### Fixed
+
+- **规则重复 / MATCH 不唯一**：订阅自带 `MATCH` 或 `GEOIP,CN,DIRECT` 时，旧逻辑会再追加一次兜底，真机 `config.yaml` 实测出现两条 `MATCH,PROXY` 与两条 `GEOIP,CN,DIRECT`。现在先从订阅规则剥离 MATCH / GEOIP,CN 作为兜底候选，再统一追加，并整表 `Set` 去重，保证 MATCH 唯一且永远在末尾。
+- 本地用户配置已备份并清理重复的 `GEOSITE,cn,DIRECT` / `GEOSITE,geolocation-!cn,PROXY` 自定义项，由内置智能分流统一接管；重载后真机 config 49 条规则、0 重复、`MATCH,PROXY` 唯一末条。
+
+#### Verified
+
+- `tests/routing-rules.test.cjs`：**14/0**（新增智能分流存在性/顺序/用户覆盖/严格模式/订阅 MATCH 去重 5 项）。
+- `v090-singbox-kernel` 37/0、`parity-batch` 6/0、`source-invariants` 77/0。
+- 真机：`/rebuild` 返回 `ok:true`，TUN 保持 active，出口 IP `151.244.215.53`；经混合端口访问 `www.baidu.com` 200（0.16s）、`www.google.com` 302（2.77s）。
+
+
 ### 增补（2026-12-26 晚·第三轮）：首页双卡等高 · 原生长稳采样 · 文档收口
 
 #### Added

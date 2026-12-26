@@ -1,7 +1,7 @@
 # 路由规则完全说明
 
 > 本文按 iMrocket **实际配置生成代码与实跑配置**写成（不是设想）。
-> 验证方式：`src/main/subscription.ts` 的 `buildConfig()` 生成规则 → `tests/routing-rules.test.cjs`（9 断言）、`tests/parity-batch.test.cjs`（6 断言）→ 真机 `config.yaml` 实读。
+> 验证方式：`src/main/subscription.ts` 的 `buildConfig()` 生成规则 → `tests/routing-rules.test.cjs`（14 断言）、`tests/parity-batch.test.cjs`（6 断言）→ 真机 `config.yaml` 实读（2026-12-26 实测 49 条、0 重复、MATCH 唯一且末条）。
 
 ---
 
@@ -34,13 +34,16 @@ iMrocket 生成规则时按下面 8 层依次拼接：
 | ③ | **LAN 直连** | `DOMAIN-SUFFIX,local,DIRECT` + 私有网段 + `GEOIP,LAN` | **防断网第一道防线**：访问路由器、NAS、打印机、公司内网必须直连，走代理会失败或绕远 |
 | ④ | **需直连的国外服务** | `DOMAIN-SUFFIX,nvidia.com,DIRECT`、`nvidia.cn,DIRECT` | 这类服务对出口 IP 敏感/国内有 CDN，走代理反而更慢或被拒 |
 | ⑤ | **用户手写 + 规则集 + 场景** | 你在规则页/场景页写的规则 | 用户意图优先于订阅自带规则 |
-| ⑥ | **订阅自带规则** | 订阅里附带的 `rules` | 供应商的通用规则，作为兜底 |
-| ⑦ | **国内直连** | `GEOIP,CN,DIRECT` | 国内地址不走代理，省流量也更快 |
-| ⑧ | **MATCH 兜底** | `MATCH,PROXY`（场景可覆盖为 DIRECT 等） | 以上都不匹配时的最终去向 |
+| ⑥ | **订阅自带规则** | 订阅里附带的 `rules` | 供应商的通用规则，作为兜底；其中的 MATCH / GEOIP,CN 会被剥离后统一兜底，避免重复 |
+| ⑦ | **智能分流默认直连** | `GEOSITE,private/cn/geolocation-cn/apple/microsoft/tencent/alibaba/baidu/bilibili,DIRECT` | 国内站点与系统生态优先直连 |
+| ⑧ | **订阅自带规则（续）** | 同上 | 供应商规则在智能直连之后、智能代理之前 |
+| ⑨ | **智能分流默认代理** | `GEOSITE,category-ai-!cn/openai/github/google/youtube/netflix/twitter/facebook/instagram/telegram/geolocation-!cn,PROXY` | AI、开发者、海外内容与社交强制走代理 |
+| ⑩ | **国内 IP 直连** | `GEOIP,CN,DIRECT` | 国内地址不走代理，省流量也更快 |
+| ⑪ | **MATCH 兜底** | `MATCH,PROXY`（场景可覆盖为 DIRECT 等） | 以上都不匹配时的最终去向；始终唯一且最后 |
 
-**实测（真机 config.yaml）**：共 14 条规则，
-`LAN(local)` 在第 1 位、`nvidia.com` 在第 11 位、`GEOIP,CN` 在第 13 位、
-`MATCH,PROXY` 是唯一一条且是最后一条。
+> 注：第 ⑦ 层智能直连位于用户手写/场景规则之后，用户手写规则可以覆盖；第 ⑨ 层智能代理位于订阅规则之后、GEOIP,CN 之前；最终列表再经 `Array.from(new Set(...))` 全局去重，MATCH 始终只保留一条并强制排在末尾。
+
+**实测（真机 config.yaml，2026-12-26）**：共 49 条规则，0 条重复，`MATCH,PROXY` 唯一且最后；`GEOSITE,cn,DIRECT` 位于 `GEOSITE,geolocation-!cn,PROXY` 之前，后者位于 `GEOIP,CN,DIRECT` 之前。
 
 ---
 
@@ -70,6 +73,19 @@ iMrocket 生成规则时按下面 8 层依次拼接：
 |---|---|
 | `DOMAIN-SUFFIX,nvidia.com,DIRECT` | NVIDIA 官网与 API 直连（实测 `www.nvidia.com` 直连返回 307 正常） |
 | `DOMAIN-SUFFIX,nvidia.cn,DIRECT` | NVIDIA 中国站直连（国内 CDN，代理反而更慢） |
+| `DOMAIN-SUFFIX,alidns.com,DIRECT` / `doh.pub,DIRECT` | 国内加密 DNS 上游直连，避免解析绕代理 |
+
+### ⑦ / ⑨ 智能分流默认规则
+
+| 类型 | 规则 | 作用 |
+|---|---|---|
+| 直连 | `GEOSITE,private/cn/geolocation-cn,DIRECT` | 私有地址、国内站点与国内域名 |
+| 直连 | `GEOSITE,apple/microsoft/tencent/alibaba/baidu/bilibili,DIRECT` | 国内可直连的系统生态与 CDN |
+| 代理 | `GEOSITE,category-ai-!cn/openai/github,PROXY` | AI 与开发者服务 |
+| 代理 | `GEOSITE,google/youtube/netflix/twitter/facebook/instagram/telegram,PROXY` | 海外内容与社交 |
+| 代理 | `GEOSITE,geolocation-!cn,PROXY` | 所有非中国大陆站点兜底（严格模式下也保证海外走代理） |
+
+> 以上分类均同时存在于随包 `resources/geo/geosite.dat` 与 `resources/geo/singbox/` 的 `.srs` 中，mihomo / sing-box 双内核都能映射；订阅规则里若带 `MATCH` 或 `GEOIP,CN,DIRECT` 会被剥离统一处理，保证整份规则表无重复。
 
 > 注意：`api.nvidia.com` 实测**直连和走代理都不通**（000），
 > 那是 NVIDIA 自身的区域/账号限制，**不是规则造成的**。
