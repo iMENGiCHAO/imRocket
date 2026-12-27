@@ -419,19 +419,19 @@ async function confirmRemove() {
 
 
   <div class="section">
-    <div class="section-header">免费节点池</div>
+    <div class="section-header">免费节点池（预筛选）</div>
     <div class="group">
       <div class="row">
         <div class="icon blue"><Icon name="tower" :size="18" /></div>
         <div class="row-main">
-          <div class="row-title">免费节点池</div>
+          <div class="row-title">免费节点池（预筛选）</div>
           <div class="row-sub" v-if="freeStatus?.exists">{{ freeStatus.count }} 个节点 · 更新于 {{ freeStatus.updatedAt ? new Date(freeStatus.updatedAt).toLocaleString() : '—' }}</div>
-          <div class="row-sub" v-else>聚合公开免费订阅源，去重校验后加入可用节点</div>
+          <div class="row-sub" v-else>预筛选池：从你维护的采集源抓取、去重并用内核真实测活</div>
         </div>
-        <button class="btn btn-sm primary" :disabled="freeBusy" @click="refreshFreePool" aria-label="采集免费节点">{{ freeBusy ? '采集中…' : '采集免费节点' }}</button>
+        <button class="btn btn-sm primary" :disabled="freeBusy" @click="refreshFreePool" aria-label="抓取并筛选免费节点">{{ freeBusy ? '筛选中…' : '抓取并筛选' }}</button>
       </div>
       <div class="row">
-        <div class="row-main"><div class="row-sub">延迟过滤（采集时自动测活剔除超时节点；选择阈值会同时限制延迟上限）</div></div>
+        <div class="row-main"><div class="row-sub">延迟过滤（筛选时用当前内核真实测活剔除超时节点；选择阈值会同时限制延迟上限）</div></div>
         <select class="sr-inline-input" v-model.number="freeMaxDelay" aria-label="免费节点延迟过滤">
           <option :value="0">仅测活（不限延迟）</option>
           <option :value="300">≤ 300ms</option>
@@ -444,7 +444,7 @@ async function confirmRemove() {
         <div class="icon"><Icon name="server" :size="18" /></div>
         <div class="row-main">
           <div class="row-title">管理免费源</div>
-          <div class="row-sub">自定义采集源（增删改 / 开关 / 单向测试 / 恢复默认）</div>
+          <div class="row-sub">手动维护采集源（增删改 / 开关 / 单源测试 / 恢复默认），不做全网自动发现</div>
         </div>
         <span class="chev"><Icon name="chevron-right" :size="18" /></span>
       </div>

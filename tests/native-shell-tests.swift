@@ -176,15 +176,19 @@ proxy.reconcileStaleOnLaunch(port: 7897)
 check(!proxy.ownProxyActive(7897), "reconcileStaleOnLaunch restores leftover own proxy")
 check(!fm.fileExists(atPath: snapFile), "reconcileStaleOnLaunch removes stale snapshot after restore")
 
-// 6c2. 元数据丢失但系统代理仍指向增强端口 7898：启动对账带 extraPorts 仍能兜底清掉，避免断网
-check(proxy.apply(port: 7897), "apply before reconcile extraPorts test")
-_ = nsCli(["-setwebproxy", "Wi-Fi", "127.0.0.1", "7898"])
-_ = nsCli(["-setwebproxystate", "Wi-Fi", "on"])
+// 6c2. 无快照（不是本应用写入的系统代理，可能是用户手工配置）：启动对账绝不改动，即便端口恰好是 7898
+_ = nsCli(["-setwebproxystate", "Wi-Fi", "off"])
+_ = nsCli(["-setsecurewebproxystate", "Wi-Fi", "off"])
+_ = nsCli(["-setsocksfirewallproxystate", "Wi-Fi", "off"])
 try? fm.removeItem(atPath: snapFile)
 try? fm.removeItem(atPath: userDataDir + "/sysproxy-own-ports.json")
+_ = nsCli(["-setwebproxy", "Wi-Fi", "127.0.0.1", "7898"])
+_ = nsCli(["-setwebproxystate", "Wi-Fi", "on"])
 proxy.reconcileStaleOnLaunch(port: 7897, extraPorts: [7898])
-check(!proxy.ownProxyActive(7898), "reconcileStaleOnLaunch extraPorts clears leftover enhanced-port proxy")
-check(!proxy.ownProxyActive(7897), "reconcileStaleOnLaunch extraPorts leaves no primary-port proxy")
+check(proxy.ownProxyActive(7898), "reconcileStaleOnLaunch without snapshot leaves manual proxy untouched")
+check(!fm.fileExists(atPath: snapFile), "reconcileStaleOnLaunch without snapshot writes no snapshot")
+_ = nsCli(["-setwebproxystate", "Wi-Fi", "off"])
+_ = nsCli(["-setwebproxy", "Wi-Fi", "", "0"])
 
 // 7. UnixControlServer 真 curl over AF_UNIX（GET query / POST 表单 / 权限位 / 未知路由状态码）
 let sockPath = userDataDir + "/test-control.sock"

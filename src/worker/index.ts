@@ -47,8 +47,7 @@ function withSubsRollback<T>(fn: () => Promise<T>): Promise<T> {
   })
 }
 
-async function main(): Promise<any> {
-  const args = process.argv.slice(2)
+async function runCommand(args: string[]): Promise<any> {
   const cmd = args[0] || ''
   const coreRunning = boolFlag(args, '--core-running')
   const userData = process.env.IMROCKET_USER_DATA || appUserData()
@@ -392,9 +391,43 @@ async function main(): Promise<any> {
   throw new Error('未知 worker 命令：' + cmd + '（支持 rebuild / import-sub / refresh-sub / update-subs / remove-sub / ensure-geo / install-helper / ping）')
 }
 
-main().then((r) => {
-  process.stdout.write('\n__WORKER_JSON__' + JSON.stringify(r) + '\n', () => process.exit(0))
-}).catch((e: any) => {
-  process.exitCode = 1
-  process.stdout.write('\n__WORKER_JSON__' + JSON.stringify({ ok: false, error: String((e && e.message) || e) }) + '\n', () => process.exit(1))
-})
+/** 常驻快速 worker（原生壳内置）：按行接收 {"id":n,"args":[...]}，顺序执行并回写 __WORKER_RESULT__。
+ *  只承接毫秒级配置/读取类命令，避免每次点击都冷启动 Electron Studio；长任务仍走一次性 worker 隔离。 */
+async function serve(): Promise<void> {
+  const readline = require('node:readline') as typeof import('node:readline')
+  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
+  let chain: Promise<void> = Promise.resolve()
+  rl.on('line', (line: string) => {
+    const text = String(line || '').trim()
+    if (!text) return
+    chain = chain.then(async () => {
+      let id = 0
+      try {
+        const req = JSON.parse(text)
+        id = Number(req && req.id) || 0
+        const args = Array.isArray(req && req.args) ? req.args.map(String) : []
+        const result = await runCommand(args)
+        const ok = !(result && result.ok === false)
+        process.stdout.write('__WORKER_RESULT__' + JSON.stringify({ id, ok, result }) + '\n')
+      } catch (e: any) {
+        process.stdout.write('__WORKER_RESULT__' + JSON.stringify({ id, ok: false, error: String((e && e.message) || e) }) + '\n')
+      }
+    })
+  })
+  rl.on('close', () => { chain.then(() => process.exit(0)) })
+}
+
+const argv = process.argv.slice(2)
+if (argv[0] === '__serve__') {
+  serve().catch((e: any) => {
+    process.stderr.write(String((e && e.stack) || e) + '\n')
+    process.exit(1)
+  })
+} else {
+  runCommand(argv).then((r) => {
+    process.stdout.write('\n__WORKER_JSON__' + JSON.stringify(r) + '\n', () => process.exit(0))
+  }).catch((e: any) => {
+    process.exitCode = 1
+    process.stdout.write('\n__WORKER_JSON__' + JSON.stringify({ ok: false, error: String((e && e.message) || e) }) + '\n', () => process.exit(1))
+  })
+}

@@ -229,9 +229,8 @@ async function main() {
     ok(!!stRun, 'mihomo 内核真实运行并写入 corePid', stRun ? `corePid=${stRun.corePid} mode=${stRun.mode}` : 'not running')
     const corePid = stRun?.corePid || 0
     ok(pidAlive(corePid) && corePid !== appPid, 'mihomo 子进程独立于原生壳存活', `pid=${corePid}`)
-    ok(stRun && stRun.sysProxyActive === true, '系统代理（假 networksetup）接管状态为 true', `sysProxyActive=${stRun?.sysProxyActive}`)
-    const httpState = fs.readFileSync(path.join(nsDir, 'Wi-Fi.http'), 'utf8').trim().split('\n')
-    ok(httpState[0] === '1' && httpState[1] === '127.0.0.1' && Number(httpState[2]) === mixedPort, '假 networksetup 记录指向 127.0.0.1:隔离端口', httpState.join(' '))
+    ok(stRun && stRun.sysProxyOn === false && stRun.sysProxyActive === false, '启动/连接不自动接管系统代理（历史 sysProxyOn=true 被复位）', `sysProxyOn=${stRun?.sysProxyOn} sysProxyActive=${stRun?.sysProxyActive}`)
+    ok(!fs.existsSync(path.join(nsDir, 'Wi-Fi.http')), '启动/连接全程未调用 networksetup 写入系统代理', fs.existsSync(path.join(nsDir, 'Wi-Fi.http')) ? fs.readFileSync(path.join(nsDir, 'Wi-Fi.http'), 'utf8') : 'no file')
 
     // 通过 mihomo mixedPort 请求本地 DIRECT 目标，验证数据面真实转发
     const viaProxy = await httpViaProxy(mixedPort, `http://127.0.0.1:${targetPort}/probe`)
@@ -302,12 +301,16 @@ async function main() {
       if (pidAlive(studioChild.pid)) { try { studioChild.kill('SIGKILL') } catch { /* ignore */ } }
       await sleep(1500)
       const psAfter = execFileSync('/bin/ps', ['-axo', 'args='], { encoding: 'utf8' })
-      const studioLeftovers = psAfter.split('\n').filter(l => l.includes(path.join(APP, 'Contents', 'Helpers', 'iMrocketStudio.app')) && !l.includes('e2e-native-isolated.cjs') && !l.trim().startsWith('/bin/ps'))
+      // 原生壳的常驻快速 worker 复用 Studio 可执行文件（-r imrocket-worker-preload.cjs ... imrocket-worker.cjs __serve__），
+      // 它是原生壳的常驻子进程而不是工具箱窗口残留，统计 Studio 残留时必须排除。
+      const studioLeftovers = psAfter.split('\n').filter(l => l.includes(path.join(APP, 'Contents', 'Helpers', 'iMrocketStudio.app'))
+        && !l.includes('imrocket-worker.cjs') && !l.includes('imrocket-worker-preload.cjs')
+        && !l.includes('e2e-native-isolated.cjs') && !l.trim().startsWith('/bin/ps'))
       const stStatusAfter = await sockReq(sock, 'GET', '/status', null, 8000)
       const proxyAfterStudio = await httpViaProxy(mixedPort, `http://127.0.0.1:${targetPort}/probe`)
       ok(studioLeftovers.length === 0 && stStatusAfter.json?.pid === appPid && Number(stStatusAfter.json?.corePid) === corePid && pidAlive(corePid),
         '关闭 Studio 后无任何 Electron Studio 残留进程，原生壳与 mihomo 内核 PID 保持不变',
-        `leftovers=${studioLeftovers.length} nativePid=${stStatusAfter.json?.pid} corePid=${stStatusAfter.json?.corePid}`)
+        `leftovers=${studioLeftovers.length} nativePid=${stStatusAfter.json?.pid} corePid=${stStatusAfter.json?.corePid}${studioLeftovers.length ? ' first=' + studioLeftovers[0].slice(0, 180) : ''}`)
       ok(proxyAfterStudio.status === 200 && proxyAfterStudio.body.includes('imrocket-e2e-ok'), '关闭 Studio 后代理数据面持续通畅（关 Studio 不断网）')
     } finally {
       for (const sp of [studio2, studioChild]) { if (sp && pidAlive(sp.pid)) { try { process.kill(sp.pid, 'SIGKILL') } catch { /* ignore */ } } }
@@ -337,8 +340,7 @@ async function main() {
       return r.json && r.json.coreRunning === false ? r.json : null
     }, 30000, 600)
     ok(!!stopped, '/off 后 mihomo 内核进程退出且 coreRunning=false', stopped ? `sysProxyActive=${stopped.sysProxyActive}` : 'still alive')
-    const httpStateAfter = fs.readFileSync(path.join(nsDir, 'Wi-Fi.http'), 'utf8').trim().split('\n')
-    ok(httpStateAfter[0] === '0', '/off 后假 networksetup 代理已关闭还原', httpStateAfter.join(' '))
+    ok(!fs.existsSync(path.join(nsDir, 'Wi-Fi.http')), '/off 后也未写入/改动系统代理（全程零 networksetup 写入）', fs.existsSync(path.join(nsDir, 'Wi-Fi.http')) ? fs.readFileSync(path.join(nsDir, 'Wi-Fi.http'), 'utf8') : 'no file')
     const rlAfterOff = await httpsLocal(rlPort, '/api/status', 'GET', rlToken)
     ok(rlAfterOff.status === 200 && rlAfterOff.json?.coreRunning === false, '/off 断开后原生 RemoteLink HTTPS 仍在线可查询状态')
   } finally {

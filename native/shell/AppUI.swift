@@ -296,36 +296,20 @@ private struct XToastModifier: ViewModifier {
 }
 
 struct ShimmerSkeletonRow: View {
-    @State private var phase: CGFloat = -1
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    // 性能：骨架屏只做静态占位，不再使用 repeatForever 无限动画，避免加载态长期占用 SwiftUI 主线程图形更新
     var body: some View {
         HStack(spacing: 12) {
             RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.06)).frame(width: 38, height: 38)
             VStack(alignment: .leading, spacing: 7) {
-                GeometryReader { g in
-                    RoundedRectangle(cornerRadius: 4).fill(Color.primary.opacity(0.07)).frame(width: min(max(g.size.width * 0.42, 90), 240), height: 12)
-                }.frame(height: 12)
-                GeometryReader { g in
-                    RoundedRectangle(cornerRadius: 4).fill(Color.primary.opacity(0.05)).frame(width: min(max(g.size.width * 0.24, 56), 130), height: 10)
-                }.frame(height: 10)
+                RoundedRectangle(cornerRadius: 4).fill(Color.primary.opacity(0.07)).frame(width: 180, height: 12)
+                RoundedRectangle(cornerRadius: 4).fill(Color.primary.opacity(0.05)).frame(width: 104, height: 10)
             }
             Spacer()
             Capsule().fill(Color.primary.opacity(0.06)).frame(width: 52, height: 22)
         }
         .padding(.horizontal, 14).padding(.vertical, 12)
-        .overlay(
-            GeometryReader { geo in
-                LinearGradient(colors: [.clear, Color.white.opacity(0.28), .clear], startPoint: .leading, endPoint: .trailing)
-                    .frame(width: geo.size.width * 0.5)
-                    .offset(x: geo.size.width * (phase * 0.9 + 0.3))
-                    .allowsHitTesting(false)
-            }
-        )
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .onAppear {
-            guard !reduceMotion else { return }
-            withAnimation(.linear(duration: 1.35).repeatForever(autoreverses: false)) { phase = 1 }
-        }
     }
 }
 
@@ -432,6 +416,41 @@ struct SectionHeaderX: View {
         .padding(.horizontal, 4)
     }
 }
+/// 侧栏底部状态胶囊：只观察高频速率 Store，避免主窗口根视图被 2 秒速率刷新反复重绘
+struct ShellSidebarStatus: View {
+    @ObservedObject var engine: NativeEngine
+    @ObservedObject var rate: RateStore
+    var onTap: () -> Void
+
+    init(engine: NativeEngine, onTap: @escaping () -> Void) {
+        self._engine = ObservedObject(wrappedValue: engine)
+        self._rate = ObservedObject(wrappedValue: engine.activity.rate)
+        self.onTap = onTap
+    }
+
+    var body: some View {
+        Button(action: onTap) {
+            HStack(spacing: 9) {
+                Circle()
+                    .fill(engine.uiConnected ? Color.green : Color.secondary.opacity(0.5))
+                    .frame(width: 8, height: 8)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(engine.uiConnected ? "已连接 · \(engine.uiKernel)" : "未连接")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                    Text(engine.uiConnected ? "↓ \(formatSpeed(rate.downRate))" : "点击回到首页开启")
+                        .font(.system(size: 10).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            .padding(10)
+            .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(PressScaleButtonStyle(pressedScale: 0.97))
+    }
+}
+
 // MARK: - 主窗口外壳（紧凑悬浮底栏 / 宽屏标准侧栏）
 
 struct MainShellView: View {
@@ -586,27 +605,9 @@ struct MainShellView: View {
                 .listStyle(.sidebar)
                 .frame(minWidth: 186, idealWidth: 206, maxHeight: .infinity)
 
-                // 侧栏底部状态胶囊：一眼看到连接态与实时速率
-                Button { selectedTab = .home } label: {
-                    HStack(spacing: 9) {
-                        Circle()
-                            .fill(engine.uiConnected ? Color.green : Color.secondary.opacity(0.5))
-                            .frame(width: 8, height: 8)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(engine.uiConnected ? "已连接 · \(engine.uiKernel)" : "未连接")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(.primary)
-                            Text(engine.uiConnected ? "↓ \(formatSpeed(engine.uiDownRate))" : "点击回到首页开启")
-                                .font(.system(size: 10).monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                    }
+                // 侧栏底部状态胶囊：独立观察高频 RateStore，2 秒速率刷新不会重算整个主窗口
+                ShellSidebarStatus(engine: engine, onTap: { selectedTab = .home })
                     .padding(10)
-                    .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                }
-                .buttonStyle(PressScaleButtonStyle(pressedScale: 0.97))
-                .padding(10)
             }
             .safeAreaInset(edge: .top) {
                 HStack(spacing: 10) {
@@ -707,10 +708,61 @@ struct MainShellView: View {
 
 // MARK: - 连接（原生主窗口直达 /connections，规则命中 + 节点链 + 一键断开）
 
+/// 单条实时连接行：独立 Equatable 视图，2 秒轮询刷新时未变化的行直接跳过重算
+private struct ConnectionRowView: View, Equatable {
+    let row: ConnectionRow
+    let hitRule: String?
+    let onDisconnect: (String) -> Void
+    let onRule: (ConnectionRow) -> Void
+
+    static func == (l: ConnectionRowView, r: ConnectionRowView) -> Bool {
+        l.row == r.row && l.hitRule == r.hitRule
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(row.port.isEmpty ? row.host : row.host + ":\(row.port)")
+                    .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1).truncationMode(.middle)
+                if !row.rule.isEmpty {
+                    Label(row.rule, systemImage: "arrow.triangle.branch")
+                        .font(.system(size: 11)).foregroundStyle(XTheme.blue).lineLimit(1)
+                }
+                if !row.chain.isEmpty {
+                    Text(row.chain).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                }
+                HStack(spacing: 8) {
+                    if !row.process.isEmpty { Text(row.process) }
+                    if !row.network.isEmpty { Text(row.network.uppercased()) }
+                    Text("↑ \(formatBytesCompact(Double(max(0, row.upload)))) · ↓ \(formatBytesCompact(Double(max(0, row.download))))")
+                }
+                .font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            VStack(spacing: 4) {
+                Button("断开") { onDisconnect(row.id) }
+                    .buttonStyle(XSecondaryButtonStyle(height: 26))
+                Button(hitRule == nil ? "＋规则" : "编辑规则") { onRule(row) }
+                    .buttonStyle(XSecondaryButtonStyle(height: 26))
+                    .help(hitRule == nil ? "为这个连接添加分流规则：可选匹配方式与代理 / 直连 / 拦截" : "直接编辑命中当前连接的自定义规则")
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 10)
+    }
+}
+
 struct ConnectionsTabView: View {
     @ObservedObject var engine: NativeEngine
+    @ObservedObject var rowsStore: ConnectionStore
     var wideMode: Bool = false
     @State private var query = ""
+
+    init(engine: NativeEngine, wideMode: Bool = false) {
+        self._engine = ObservedObject(wrappedValue: engine)
+        self.wideMode = wideMode
+        self._rowsStore = ObservedObject(wrappedValue: engine.activity.rows)
+    }
     @State private var toastMsg = ""
     @State private var customRules: [String] = []
     @State private var ruleOpen = false
@@ -732,8 +784,8 @@ struct ConnectionsTabView: View {
 
     private var filtered: [ConnectionRow] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
-        guard !q.isEmpty else { return engine.uiConnectionRows }
-        return engine.uiConnectionRows.filter { r in
+        guard !q.isEmpty else { return rowsStore.rows }
+        return rowsStore.rows.filter { r in
             (r.host + " " + r.rule + " " + r.process + " " + r.network).lowercased().contains(q)
         }
     }
@@ -744,7 +796,7 @@ struct ConnectionsTabView: View {
                 HStack(spacing: 10) {
                     Text("实时连接")
                         .font(.system(size: 20, weight: .bold))
-                    Text("\(engine.uiConnectionRows.count)")
+                    Text("\(rowsStore.rows.count)")
                         .font(.system(size: 12, weight: .semibold).monospacedDigit())
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 7).padding(.vertical, 2)
@@ -756,7 +808,7 @@ struct ConnectionsTabView: View {
                         }
                     }
                     .buttonStyle(XSecondaryButtonStyle(height: 28))
-                    .disabled(engine.uiConnectionRows.isEmpty)
+                    .disabled(rowsStore.rows.isEmpty)
                 }
 
                 HStack(spacing: 8) {
@@ -779,10 +831,20 @@ struct ConnectionsTabView: View {
                         .font(.system(size: 12.5)).foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .center).padding(.vertical, 36)
                 } else {
-                    VStack(spacing: 0) {
-                        ForEach(filtered) { row in
-                            connectionRow(row)
-                            if row.id != filtered.last?.id { Divider().overlay(XTheme.hairline) }
+                    LazyVStack(spacing: 0) {
+                        ForEach(Array(filtered.enumerated()), id: \.element.id) { idx, row in
+                            ConnectionRowView(
+                                row: row,
+                                hitRule: customRule(for: row),
+                                onDisconnect: { id in
+                                    engine.closeConnection(id) { ok in
+                                        toastMsg = ok ? "已断开" : "断开失败"
+                                    }
+                                },
+                                onRule: { r in openRuleEditor(for: r) }
+                            )
+                            .equatable()
+                            if idx < filtered.count - 1 { Divider().overlay(XTheme.hairline) }
                         }
                     }
                     .background(Color(NSColor.controlBackgroundColor))
@@ -807,56 +869,10 @@ struct ConnectionsTabView: View {
         }
         .animation(.spring(response: 0.30, dampingFraction: 0.86), value: ruleOpen)
         .onAppear {
-            engine.fetchConnections()
+            engine.setConnectionsVisible(true)
             loadCustomRules()
         }
-        .onDisappear { engine.uiConnectionRows = [] }
-        .task {
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 2000_000_000)
-                if Task.isCancelled { break }
-                engine.fetchConnections()
-            }
-        }
-    }
-
-    private func connectionRow(_ r: ConnectionRow) -> some View {
-        let hitRule = customRule(for: r)
-        return HStack(alignment: .top, spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(r.port.isEmpty ? r.host : r.host + ":\(r.port)")
-                    .font(.system(size: 13, weight: .semibold))
-                    .lineLimit(1).truncationMode(.middle)
-                if !r.rule.isEmpty {
-                    Label(r.rule, systemImage: "arrow.triangle.branch")
-                        .font(.system(size: 11)).foregroundStyle(XTheme.blue).lineLimit(1)
-                }
-                if !r.chain.isEmpty {
-                    Text(r.chain).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                }
-                HStack(spacing: 8) {
-                    if !r.process.isEmpty { Text(r.process) }
-                    if !r.network.isEmpty { Text(r.network.uppercased()) }
-                    Text("↑ \(formatBytesCompact(Double(max(0, r.upload)))) · ↓ \(formatBytesCompact(Double(max(0, r.download))))")
-                }
-                .font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1)
-            }
-            Spacer(minLength: 4)
-            VStack(spacing: 4) {
-                Button("断开") {
-                    engine.closeConnection(r.id) { ok in
-                        toastMsg = ok ? "已断开" : "断开失败"
-                    }
-                }
-                .buttonStyle(XSecondaryButtonStyle(height: 26))
-                Button(hitRule == nil ? "＋规则" : "编辑规则") {
-                    openRuleEditor(for: r)
-                }
-                .buttonStyle(XSecondaryButtonStyle(height: 26))
-                .help(hitRule == nil ? "为这个连接添加分流规则：可选匹配方式与代理 / 直连 / 拦截" : "直接编辑命中当前连接的自定义规则")
-            }
-        }
-        .padding(.horizontal, 12).padding(.vertical, 10)
+        .onDisappear { engine.setConnectionsVisible(false) }
     }
 
     // MARK: 规则识别 / 编辑
@@ -933,7 +949,7 @@ struct ConnectionsTabView: View {
                 ruleOpen = false
                 toastMsg = msg
                 loadCustomRules()
-                engine.fetchConnections()
+                engine.refreshConnectionsNow()
             } else {
                 ruleError = msg.isEmpty ? "保存失败，已回滚原规则" : msg
             }
@@ -1206,9 +1222,17 @@ private extension Array {
 
 struct HomeTabView: View {
     @ObservedObject var engine: NativeEngine
+    @ObservedObject var rate: RateStore
     var wideMode: Bool
     @Binding var selectedTab: AppTab
     @State private var healNote = ""
+
+    init(engine: NativeEngine, wideMode: Bool, selectedTab: Binding<AppTab>) {
+        self._engine = ObservedObject(wrappedValue: engine)
+        self._rate = ObservedObject(wrappedValue: engine.activity.rate)
+        self.wideMode = wideMode
+        self._selectedTab = selectedTab
+    }
     @State private var healing = false
     @State private var toastMsg = ""
     @State private var previewNodes: [NodeItem] = []
@@ -1273,21 +1297,21 @@ struct HomeTabView: View {
                             VStack(alignment: .leading, spacing: 1) {
                                 Label("下载", systemImage: "arrow.down")
                                     .font(.system(size: 10.5, weight: .medium)).foregroundStyle(XTheme.blue)
-                                Text(formatSpeed(engine.uiDownRate))
+                                Text(formatSpeed(rate.downRate))
                                     .font(.system(size: 20, weight: .bold, design: .rounded).monospacedDigit())
                                     .lineLimit(1).minimumScaleFactor(0.65)
                             }
                             VStack(alignment: .leading, spacing: 1) {
                                 Label("上传", systemImage: "arrow.up")
                                     .font(.system(size: 10.5, weight: .medium)).foregroundStyle(.orange)
-                                Text(formatSpeed(engine.uiUpRate))
+                                Text(formatSpeed(rate.upRate))
                                     .font(.system(size: 14, weight: .semibold, design: .rounded).monospacedDigit())
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1).minimumScaleFactor(0.75)
                             }
                         }
                         .frame(width: 132, alignment: .leading)
-                        SpeedSparkline(values: engine.uiRateHistory, height: 64)
+                        SpeedSparkline(values: rate.uiRateHistory, height: 64)
                     }
                     .padding(14)
                     .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -1487,13 +1511,21 @@ struct HomeTabView: View {
     }
 
     private var statusTitle: String {
-        if engine.uiConnected { return engine.uiTunActive ? "已连接 · TUN 增强" : "已连接" }
-        return engine.uiCoreRunning ? "内核运行中 · 未接管代理" : "未连接"
+        if engine.uiConnected {
+            if engine.uiTunActive { return "已连接 · TUN 增强" }
+            if engine.uiSysProxyActive { return "已连接 · 系统代理" }
+            return "已连接 · 本地代理"
+        }
+        return engine.uiCoreRunning ? "内核运行中" : "未连接"
     }
 
     private var subtitleText: String {
         if engine.uiConnected {
-            return engine.uiCurrentNode.isEmpty ? "\(engine.uiKernel) \(engine.uiCoreVersion) · 已接管流量" : engine.uiCurrentNode
+            let node = engine.uiCurrentNode.isEmpty ? "\(engine.uiKernel) \(engine.uiCoreVersion)" : engine.uiCurrentNode
+            if !engine.uiTunActive && !engine.uiSysProxyActive {
+                return "\(node) · 127.0.0.1:\(engine.uiMixedPort)（未修改系统代理）"
+            }
+            return node
         }
         return "点击开关开启连接"
     }
@@ -2483,6 +2515,7 @@ struct SubsTabView: View {
     @State private var confirmRemoveId: String? = nil
     @State private var confirmRemoveName = ""
     @State private var freeBusy = false
+    @State private var freeLastNote = ""
     @State private var freeMaxDelay = 0
     @State private var freeSourcesOpen = false
     @State private var freeSources: [[String: Any]] = []
@@ -2522,7 +2555,7 @@ struct SubsTabView: View {
                             Image(systemName: "antenna.radiowaves.left.and.right").font(.system(size: 14)).foregroundStyle(XTheme.blue)
                         }
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("免费节点池").font(.system(size: 14.5, weight: .semibold))
+                            Text("免费节点池（预筛选）").font(.system(size: 14.5, weight: .semibold))
                             Text(freeSourceSummary)
                                 .font(.system(size: 11.5)).foregroundStyle(.secondary)
                                 .lineLimit(1).truncationMode(.middle)
@@ -2538,7 +2571,7 @@ struct SubsTabView: View {
                         Button {
                             runFreePool()
                         } label: {
-                            Text(freeBusy ? "采集中…" : "采集免费节点")
+                            Text(freeBusy ? "筛选中…" : "抓取并筛选")
                                 .font(.system(size: 12.5, weight: .semibold))
                         }
                         .buttonStyle(XPrimaryButtonStyle(height: 30))
@@ -2556,9 +2589,14 @@ struct SubsTabView: View {
                         .pickerStyle(.menu).labelsHidden().frame(width: 130)
                         Spacer()
                     }
-                    Text("采集时会自动测活并剔除超时节点；\"仅测活\"不限延迟，选择阈值则同时限制延迟上限。免费节点来自公开共享，请勿用于登录或支付等敏感场景。")
+                    Text("预筛选池不是全网自动发现：只抓取你已启用的采集源，去重校验后用当前内核真实测活并剔除超时节点；\"仅测活\"不限延迟，选择阈值则同时限制延迟上限。免费节点来自公开共享，请勿用于登录或支付等敏感场景。")
                         .font(.system(size: 10.5)).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    if !freeLastNote.isEmpty {
+                        Text(freeLastNote)
+                            .font(.system(size: 10.5)).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 .padding(14)
                 .cardSurface()
@@ -2744,12 +2782,12 @@ struct SubsTabView: View {
 
     private var freeSourceSummary: String {
         if freePoolCount > 0 {
-            return "已采集 \(freePoolCount) 个节点 · \(enabledFreeSourceCount)/\(freeSources.count) 个采集源启用"
+            return "预筛选池已收录 \(freePoolCount) 个可用节点 · \(enabledFreeSourceCount)/\(freeSources.count) 个采集源启用"
         }
         if !freeSources.isEmpty {
-            return "聚合公开免费订阅源 · \(enabledFreeSourceCount)/\(freeSources.count) 个采集源启用"
+            return "预筛选池：手动维护采集源 · \(enabledFreeSourceCount)/\(freeSources.count) 个采集源启用"
         }
-        return "聚合公开免费订阅源，可手动添加和管理采集源"
+        return "预筛选池：从你维护的采集源抓取、去重并用内核测活"
     }
 
     private func openAddForm() {
@@ -2832,7 +2870,8 @@ struct SubsTabView: View {
     }
 
     private func reload() {
-        engine.queue.async {
+        // 直接读本地 JSON，不经引擎状态队列：连接/热载期间订阅页也能立刻刷新
+        DispatchQueue.global(qos: .userInitiated).async {
             let r = self.engine.readSubscriptions()
             DispatchQueue.main.async { self.subs = r.subs; self.loading = false }
         }
@@ -2843,7 +2882,8 @@ struct SubsTabView: View {
         freeBusy = true
         engine.refreshFreePool(maxDelayMs: freeMaxDelay) { ok, msg, count, detail in
             freeBusy = false
-            toastMsg = ok ? "免费节点池已更新：\(count) 个节点\(detail)" : "免费节点采集失败：\(msg)"
+            freeLastNote = ok ? "上次筛选：收录 \(count) 个可用节点\(detail)" : "上次筛选失败：\(msg)"
+            toastMsg = ok ? "预筛选池已更新：\(count) 个节点\(detail)" : "免费节点筛选失败：\(msg)"
             reload()
             loadFreeSources()
         }
@@ -3046,7 +3086,7 @@ struct SubsTabView: View {
         HStack(alignment: .top) {
             VStack(alignment: .leading, spacing: 3) {
                 Text("管理采集源").font(.system(size: 18, weight: .bold))
-                Text("手动添加、编辑、测试或停用免费节点源头；采集时只抓取已启用的源，去重校验后加入免费节点池")
+                Text("手动添加、编辑、测试或停用采集源；筛选时只抓取已启用的源，去重并真实测活后加入预筛选池")
                     .font(.system(size: 11.5)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -3113,7 +3153,7 @@ struct SubsTabView: View {
                 .buttonStyle(XPrimaryButtonStyle(height: 34))
                 .disabled(freeSourcesBusy || freeFormBusy || !freeTestingUrl.isEmpty)
         }
-        Text("采集时会自动测活并剔除超时节点；\"仅测活\"不限延迟，选择阈值则同时限制延迟上限。免费节点来自公开共享，请勿用于登录或支付等敏感场景。")
+        Text("筛选时会用当前内核真实测活并剔除超时节点；\"仅测活\"不限延迟，选择阈值则同时限制延迟上限。免费节点来自公开共享，请勿用于登录或支付等敏感场景。")
             .font(.system(size: 10.5)).foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
     }
@@ -3460,7 +3500,12 @@ struct SettingsTabView: View {
             VStack(alignment: .leading, spacing: 14) {
                 group("") {
                     row(icon: "network", color: .blue) {
-                        Text("开启系统代理")
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("开启系统代理")
+                            Text(engine.uiSysProxyOn ? "已接管 macOS 网络代理设置，退出或关闭时自动还原" : "关闭时只用本地端口 127.0.0.1:\(engine.uiMixedPort)，不改系统设置")
+                                .font(.system(size: 10.5)).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                         Spacer()
                         Toggle("开启系统代理", isOn: Binding(
                             get: { engine.uiSysProxyOn },
@@ -3756,6 +3801,7 @@ final class PopoverModel: ObservableObject {
 
 struct MenuBarPopoverView: View {
     @ObservedObject var engine: NativeEngine
+    @ObservedObject var rate: RateStore
     @ObservedObject var model: PopoverModel
     var onShowMainWindow: () -> Void
     var onOpenStudio: () -> Void
@@ -3806,9 +3852,9 @@ struct MenuBarPopoverView: View {
 
             // 实时速率条
             HStack(spacing: 12) {
-                Label(formatSpeed(engine.uiUpRate), systemImage: "arrow.up")
+                Label(formatSpeed(rate.upRate), systemImage: "arrow.up")
                     .font(.system(size: 11.5, weight: .medium).monospacedDigit()).foregroundStyle(.orange)
-                Label(formatSpeed(engine.uiDownRate), systemImage: "arrow.down")
+                Label(formatSpeed(rate.downRate), systemImage: "arrow.down")
                     .font(.system(size: 11.5, weight: .medium).monospacedDigit()).foregroundStyle(XTheme.blue)
                 Spacer()
                 Button("选最快") { engine.pickFastest() }
@@ -3923,7 +3969,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         self.hotkeyManager.configure(actions: [
             1: { [weak self] in self?.showMainWindow() },
             2: { [weak self] in guard let self = self else { return }; self.engine.setConnected(!self.engine.uiConnected) },
-            3: { [weak self] in guard let self = self else { return }; self.engine.setSystemProxy(!(self.engine.settings()["sysProxyOn"] as? Bool ?? true)) },
+            3: { [weak self] in guard let self = self else { return }; self.engine.setSystemProxy(!self.engine.uiSysProxyOn) },
             4: { [weak self] in guard let self = self else { return }; let m = (self.engine.settings()["mode"] as? String) ?? "rule"; self.engine.switchMode(m == "global" ? "rule" : "global") },
             5: { [weak self] in self?.openStudioFromShell(extraArgs: ["--leak-drill"]) }
         ])
@@ -3964,6 +4010,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         guard let pv = popover, pv.contentViewController == nil else { return }
         pv.contentViewController = NSHostingController(rootView: MenuBarPopoverView(
             engine: engine,
+            rate: engine.activity.rate,
             model: popoverModel,
             onShowMainWindow: { [weak self] in self?.popover?.performClose(nil); self?.showMainWindow() },
             onOpenStudio: { [weak self] in self?.popover?.performClose(nil); self?.openStudioFromShell() },

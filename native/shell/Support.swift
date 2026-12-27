@@ -1051,14 +1051,11 @@ final class SysProxyManager {
         let snapArray = JSONFile.readArray(snapshotPath)
         let ports = knownPorts(currentPort: port, extraPorts: extraPorts)
         if snapArray.isEmpty {
-            if ownProxyActiveAny(ports) {
-                _ = restoreLocked(currentPort: port, extraPorts: extraPorts)
-            } else {
-                // 没有快照也没残留：清掉旧 generation，避免上一实例遗留守护进程事后误触
-                try? FileManager.default.removeItem(atPath: generationPath)
-                try? FileManager.default.removeItem(atPath: ownedCorePidPath)
-                guardGeneration = ""
-            }
+            // 没有本应用留下的快照：说明系统代理不是本应用写入的（可能是用户手工配置或其他软件），
+            // 启动阶段绝不读取/改写系统代理，只清理过期的守护标记，避免上一实例遗留守护事后误触。
+            try? FileManager.default.removeItem(atPath: generationPath)
+            try? FileManager.default.removeItem(atPath: ownedCorePidPath)
+            guardGeneration = ""
             return
         }
         let services = snapArray.compactMap { $0["service"] as? String }

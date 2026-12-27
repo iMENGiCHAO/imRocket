@@ -34,5 +34,33 @@ ok(!tbText.includes("id: 'nodes'") && !tbText.includes("id: 'subs'") && !tbText.
 const groupCount = (tbText.match(/cap: /g) || []).length
 ok(groupCount === 3 && tbText.includes("cap: '重写与增强'"), '工具箱侧边栏收敛为 3 个清晰分组')
 
+// 6. 启动/连接绝不修改 macOS 系统代理（用户明确要求：启动只开本地端口，系统代理仅设置里显式开关）
+const bootBlock = eng.slice(eng.indexOf('func bootstrap()'), eng.indexOf('func bootstrap()') + 3200)
+ok(bootBlock.includes('sysProxyOn = false') && bootBlock.includes('tunEnabled = false') && bootBlock.includes('hasConnectedPref ? ((s["nativeConnected"] as? Bool) ?? false) : false'),
+  '启动复位 sysProxyOn/tunEnabled，未设置 nativeConnected 默认不自动连接')
+const connBlock = eng.slice(eng.indexOf('private func connectInternal()'), eng.indexOf('private func connectInternal()') + 1800)
+ok(!connBlock.includes('sysProxyOn = true') && !connBlock.includes('updateSettings(["sysProxyOn": true])') && connBlock.includes('绝不自动把 sysProxyOn 置 true'),
+  'connectInternal 不再强制写 sysProxyOn=true')
+const postBlock = eng.slice(eng.indexOf('private func applyPostCoreConnectedState'), eng.indexOf('private func applyPostCoreConnectedState') + 2400)
+ok(postBlock.includes('let userWantsSysProxy = sysProxyOn') && postBlock.includes('if userWantsSysProxy {') && postBlock.includes('sysProxyTouched=false'),
+  '内核就绪后仅当用户本会话显式开启系统代理才写入，本地模式零系统设置改动')
+const guardBlock = eng.slice(eng.indexOf('private func guardTick()'), eng.indexOf('private func guardTick()') + 1400)
+ok(guardBlock.includes('let sysOn = sysProxyOn') && guardBlock.includes('let tunOn = tunEnabled') && !guardBlock.includes('s["sysProxyOn"]'),
+  '30 秒守卫只按会话内显式开关决定是否重接管，不再按历史设置回写系统代理')
+const sup = fs.readFileSync(path.join(ROOT, 'native/shell/Support.swift'), 'utf8')
+const recBlock = sup.slice(sup.indexOf('func reconcileStaleOnLaunch'), sup.indexOf('func reconcileStaleOnLaunch') + 1600)
+ok(recBlock.includes('没有本应用留下的快照') && !recBlock.slice(recBlock.indexOf('if snapArray.isEmpty'), recBlock.indexOf('let services = snapArray')).includes('restoreLocked'),
+  '启动对账在无本应用快照时绝不改动用户手工系统代理')
+const appUi = fs.readFileSync(path.join(ROOT, 'native/shell/AppUI.swift'), 'utf8')
+ok(appUi.includes('已连接 · 本地代理') && appUi.includes('未修改系统代理') && appUi.includes('关闭时只用本地端口'),
+  '首页与设置页明确展示本地代理模式且不修改系统代理')
+ok(eng.includes('self.assignIfChanged(\\.uiConnected, cr)'), '连接状态以本地内核运行状态为准（本地代理模式也算已连接）')
+const discBlock = eng.slice(eng.indexOf('func disconnectInternal'), eng.indexOf('func disconnectInternal') + 2600)
+ok(discBlock.includes('let needRestore = needsSystemProxyRestore()') && discBlock.includes('system proxy untouched, skip restore'),
+  '本地代理模式从未改过系统设置时断开/退出跳过 networksetup 还原，避免退出卡 10 秒以上')
+const needBlock = eng.slice(eng.indexOf('private func needsSystemProxyRestore'), eng.indexOf('private func needsSystemProxyRestore') + 700)
+ok(needBlock.includes('sysproxy-snapshot.json') && needBlock.includes('let on = sysProxyOn') && needBlock.includes('return proxyActiveAny()'),
+  'needsSystemProxyRestore 仅在显式开过系统代理/存在快照/系统确实指向本应用端口时才判定需要还原')
+
 console.log('PASS=' + pass + ' FAIL=' + fail)
 process.exit(fail ? 1 : 0)

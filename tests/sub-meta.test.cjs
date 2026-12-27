@@ -73,7 +73,7 @@ const workerSrc = fs.readFileSync(path.join(ROOT, 'src/worker/index.ts'), 'utf8'
 ok(workerSrc.includes("cmd === 'update-sub-meta'") && workerSrc.includes('updateSubscriptionMetaCore'), 'worker 提供 update-sub-meta 命令')
 ok(workerSrc.includes("cmd === 'list-nodes'") && workerSrc.includes('proxyMeta(loadSubs())'), 'worker 提供离线 list-nodes 命令')
 const engSrc = fs.readFileSync(path.join(ROOT, 'native/shell/Engine.swift'), 'utf8')
-ok(engSrc.includes('} else if !self.coreRunning {') && engSrc.includes('self.runWorkerRaw(["list-nodes"], timeout: 30)'), '原生 fetchNodes 在未连接时回退到离线节点列表，导入后立即可见')
+ok(engSrc.includes('self.runFastWorker(["list-nodes"], timeout: 15)') && engSrc.includes('coreRunningSnapshot()'), '原生 fetchNodes 在未连接时回退到常驻 worker 的离线节点列表')
 fs.rmSync(D, { recursive: true, force: true })
 console.log('PASS=' + pass + ' FAIL=' + fail)
 process.exit(fail ? 1 : 0)
