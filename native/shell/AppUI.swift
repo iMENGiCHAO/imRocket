@@ -2393,13 +2393,7 @@ struct SubsTabView: View {
                         .font(.system(size: 11.5)).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                Spacer()
-                Button { if !busy { closeForm() } } label: {
-                    Image(systemName: "xmark.circle.fill").font(.system(size: 22)).foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .disabled(busy)
-                .accessibilityLabel(isEditingSub ? "关闭编辑订阅" : "关闭添加订阅")
+                Spacer(minLength: 0)
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
@@ -2451,6 +2445,7 @@ struct SubsTabView: View {
                 Button("取消") { closeForm() }
                     .buttonStyle(XSecondaryButtonStyle(height: 36))
                     .disabled(busy)
+                    .accessibilityLabel(isEditingSub ? "关闭编辑订阅" : "关闭添加订阅")
                 Button(busy ? (isEditingSub ? "保存中…" : "正在导入…") : (isEditingSub ? "保存" : "导入")) { submitForm() }
                     .buttonStyle(XPrimaryButtonStyle(height: 36))
                     .disabled(busy || (!isEditingSub && formUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
@@ -3223,6 +3218,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     var wideMode = false
     private var isTerminating = false
     private var restoreMainAfterStudio = false
+    private var signalSources: [DispatchSourceSignal] = []
     let hotkeyManager = HotkeyManager.shared
 
     func reloadHotkeys() {
@@ -3239,6 +3235,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         )
         installMainMenu()
         engine.acquireInstanceLock()
+        // SIGTERM/SIGINT/SIGHUP 也走完整退出清理：还原系统代理、停内核，避免被终端/系统结束进程后留下代理
+        for sig in [SIGTERM, SIGINT, SIGHUP] {
+            signal(sig, SIG_IGN)
+            let src = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+            src.setEventHandler { [weak self] in
+                guard let self = self else { return }
+                AppLog.log("received signal \(sig), terminating gracefully")
+                if !self.isTerminating { NSApp.terminate(nil) }
+            }
+            src.resume()
+            signalSources.append(src)
+        }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -3260,7 +3268,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         engine.openStudioPresenter = { [weak self] args in self?.openStudioFromShell(extraArgs: args) }
         reloadHotkeys()
 
-        // 菜单栏图标：连接态为红色实心小飞机（有网通=红色小飞机），未连接为单色线性小飞机
+        // 菜单栏图标：统一使用蓝色火箭品牌图标，通网后整体转为红色火箭
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem = item
         if let btn = item.button {
@@ -3303,19 +3311,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
 
     private func updateStatusIcon(connected: Bool) {
         guard let btn = statusItem?.button else { return }
-        if connected {
-            // 有网通：红色实心小飞机（非模板图，保留 systemRed 染色；模板图会被系统强制单色）
+        let res = EnvPaths.resourcesDir
+        let path = res + (connected ? "/tray-connected.png" : "/tray-normal.png")
+        if let img = NSImage(contentsOfFile: path) {
+            img.isTemplate = false
+            img.size = NSSize(width: 18, height: 18)
+            btn.image = img
+        } else if connected {
+            // 兜底：资源缺失时保留系统符号，不影响托盘可用
             let cfg = NSImage.SymbolConfiguration(pointSize: 16, weight: .semibold)
                 .applying(NSImage.SymbolConfiguration(paletteColors: [.systemRed]))
             let img = NSImage(systemSymbolName: "paperplane.fill", accessibilityDescription: "iMrocket 已连接")?.withSymbolConfiguration(cfg)
             img?.isTemplate = false
             btn.image = img
+            btn.image?.size = NSSize(width: 17, height: 17)
         } else {
             let img = NSImage(systemSymbolName: "paperplane", accessibilityDescription: "iMrocket 未连接")
             img?.isTemplate = true
             btn.image = img
+            btn.image?.size = NSSize(width: 17, height: 17)
         }
-        btn.image?.size = NSSize(width: 17, height: 17)
         btn.toolTip = connected ? "iMrocket · 已连接" : "iMrocket · 未连接"
     }
 

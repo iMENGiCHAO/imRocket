@@ -222,6 +222,7 @@ export async function addSubscriptionCore(
     finalName = safeSubName(existing)
   } else if (existing) {
     existing.content = content
+    ;(existing as any).contentHash = subscriptionContentHash(content)
     existing.nodeCount = countWith(existing)
     markSubscriptionSuccess(existing)
     if (usage) existing.usage = usage
@@ -236,6 +237,7 @@ export async function addSubscriptionCore(
     const created: Subscription = {
       id: 'sub-' + Date.now(), name: finalName, url: sourceUrl || undefined,
       content, nodeCount: filteredCount(parsed.proxies, { filter: '' }),
+      ...(({ contentHash: subscriptionContentHash(content) }) as any),
       ...(usage ? { usage } : {})
     }
     markSubscriptionSuccess(created)

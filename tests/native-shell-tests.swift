@@ -97,6 +97,74 @@ try? fm.removeItem(atPath: snapFile)
 check(proxy.restore(currentPort: 7897), "restore with missing snapshot cleans own proxy")
 check(!proxy.ownProxyActive(7897), "no leftover loopback proxy when snapshot missing")
 
+// 6b. 脱离 App 的还原脚本（守护进程在退出后执行的那份）真跑一遍：只关自己的回环代理，不碰/还原外部代理
+_ = nsCli(["-setsocksfirewallproxy", "USB 10/100/1000 LAN", "proxy.other.internal", "1080"])
+check(proxy.getProxy(.socks, "USB 10/100/1000 LAN").enabled, "external proxy pre-enabled before detached script snapshot")
+check(proxy.apply(port: 7897), "apply before detached restore-script test")
+let restoreScript = userDataDir + "/sysproxy-restore.sh"
+check(fm.fileExists(atPath: restoreScript), "detached restore script written by apply")
+let scriptRun = Shell.run("/bin/sh", [restoreScript], timeout: 30)
+check(scriptRun.status == 0, "detached restore script exits 0 (status \(scriptRun.status))")
+check(!proxy.ownProxyActive(7897), "detached restore script clears every own loopback proxy")
+let afterScriptExt = proxy.getProxy(.socks, "USB 10/100/1000 LAN")
+check(afterScriptExt.enabled && afterScriptExt.server == "proxy.other.internal" && afterScriptExt.port == 1080,
+      "detached restore script leaves external non-local proxy untouched (got \(afterScriptExt.server):\(afterScriptExt.port) enabled=\(afterScriptExt.enabled))")
+let afterScriptWifi = proxy.getProxy(.http, "Wi-Fi")
+check(!afterScriptWifi.enabled, "detached restore script turns off own Wi-Fi proxy")
+check(proxy.restore(currentPort: 7897), "cleanup snapshot after detached restore-script test")
+check(!fm.fileExists(atPath: snapFile), "snapshot removed after detached script cleanup")
+
+// 6b2. 旧实例遗留的守护脚本 generation 已过期：即使被唤醒也不得关闭新实例刚接管的代理
+let genFile = userDataDir + "/sysproxy-generation.txt"
+_ = nsCli(["-setsocksfirewallproxy", "USB 10/100/1000 LAN", "proxy.other.internal", "1080"])
+check(proxy.apply(port: 7897), "apply before stale-generation guard test")
+try? "new-instance-gen".write(toFile: genFile, atomically: true, encoding: .utf8)
+let staleRun = Shell.run("/bin/sh", [restoreScript], timeout: 30, env: ["IMROCKET_GUARD_GEN": "old-instance-gen"])
+check(staleRun.status == 0, "stale-generation restore script exits cleanly")
+check(proxy.ownProxyActive(7897), "stale-generation guard must NOT disable new instance proxy")
+let freshRun = Shell.run("/bin/sh", [restoreScript], timeout: 30, env: ["IMROCKET_GUARD_GEN": "new-instance-gen"])
+check(freshRun.status == 0, "matching-generation restore script exits cleanly")
+check(!proxy.ownProxyActive(7897), "matching-generation guard restores own proxy")
+let afterFreshExt = proxy.getProxy(.socks, "USB 10/100/1000 LAN")
+check(afterFreshExt.enabled && afterFreshExt.server == "proxy.other.internal", "matching-generation guard restores external baseline")
+check(proxy.restore(currentPort: 7897), "cleanup snapshot after generation guard test")
+try? fm.removeItem(atPath: genFile)
+
+// 6b3. 强杀兜底：守护脚本还原代理的同时，收掉快照时记录的孤儿内核 PID，且不会误杀无关进程
+let cfgMarker = userDataDir + "/config.yaml"
+try? "mixed-port: 7897\n".write(toFile: cfgMarker, atomically: true, encoding: .utf8)
+let fakeCore = Process()
+fakeCore.executableURL = URL(fileURLWithPath: "/usr/bin/tail")
+fakeCore.arguments = ["-f", cfgMarker]
+let fakeCoreStarted = (try? fakeCore.run()) != nil
+check(fakeCoreStarted, "fake orphan core starts")
+if fakeCoreStarted {
+    let ownedPath = userDataDir + "/sysproxy-owned-core.pid"
+    try? String(fakeCore.processIdentifier).write(toFile: ownedPath, atomically: true, encoding: .utf8)
+    check(proxy.apply(port: 7897), "apply before orphan-core cleanup test")
+    let cleanupRun = Shell.run("/bin/sh", [userDataDir + "/sysproxy-restore.sh"], timeout: 30)
+    check(cleanupRun.status == 0, "restore script exits 0 while collecting orphan core")
+    check(!proxy.ownProxyActive(7897), "restore script reverts own proxy in orphan-core test")
+    var gone = false
+    for _ in 0..<20 {
+        if !fakeCore.isRunning { gone = true; break }
+        usleep(100_000)
+    }
+    if !gone { fakeCore.terminate(); fakeCore.waitUntilExit(); gone = !fakeCore.isRunning }
+    check(gone, "restore script kills recorded orphan kernel process")
+    check(proxy.restore(currentPort: 7897), "cleanup snapshot after orphan-core test")
+    try? FileManager.default.removeItem(atPath: ownedPath)
+}
+
+// 6c. 启动对账：模拟上次异常退出遗留本应用代理，reconcileStaleOnLaunch 必须先还原再让引擎接管
+// 6c. 启动对账：模拟上次异常退出遗留本应用代理，reconcileStaleOnLaunch 必须先还原再让引擎接管
+// 6c. 启动对账：模拟上次异常退出遗留本应用代理，reconcileStaleOnLaunch 必须先还原再让引擎接管
+check(proxy.apply(port: 7897), "apply before stale-launch reconcile test")
+check(proxy.ownProxyActive(7897), "own proxy active before reconcile")
+proxy.reconcileStaleOnLaunch(port: 7897)
+check(!proxy.ownProxyActive(7897), "reconcileStaleOnLaunch restores leftover own proxy")
+check(!fm.fileExists(atPath: snapFile), "reconcileStaleOnLaunch removes stale snapshot after restore")
+
 // 7. UnixControlServer 真 curl over AF_UNIX（GET query / POST 表单 / 权限位 / 未知路由状态码）
 let sockPath = userDataDir + "/test-control.sock"
 let server = UnixControlServer(path: sockPath) { method, path, params in

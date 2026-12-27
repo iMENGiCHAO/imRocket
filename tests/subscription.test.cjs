@@ -176,6 +176,89 @@ test('空输入返回空内容而不误判为 URL', () => {
   eq(m.detectImportInput('   ').value, '')
 })
 
+console.log('\n== 8. 订阅自带规则引用未导入的 rule-provider（Warp.yaml 场景） ==')
+test('悬空 RULE-SET 规则被过滤，其余规则与节点保留，buildConfig 结果合法', () => {
+  const yaml = [
+    'proxies:',
+    '  - name: wg-1',
+    '    type: wireguard',
+    '    server: 1.2.3.4',
+    '    port: 51820',
+    '    ip: 172.16.0.2',
+    '    private-key: eCtXsJZ27+4PbhDkHnB923tkUn2Gj59wZw5wFA75MnU=',
+    '    public-key: Cr8hWlKttDNbdEjK0zAM9nWYHMwZ4Oq52w5m0Y9jQmI=',
+    'proxy-groups:',
+    '  - name: "🚀 节点选择"',
+    '    type: select',
+    '    proxies: [wg-1]',
+    'rule-providers:',
+    '  ads: { type: http, behavior: domain, url: "https://example.com/ads.yaml", path: ./ads.yaml }',
+    'rules:',
+    '  - RULE-SET,ads,REJECT',
+    '  - RULE-SET,missing-provider,REJECT',
+    '  - DOMAIN-SUFFIX,example.org,🚀 节点选择',
+    '  - MATCH,🚀 节点选择',
+  ].join('\n')
+  const parsed = m.parseSubscriptionText(yaml)
+  eq(parsed.proxies.length, 1)
+  ok(parsed.rules.includes('RULE-SET,ads,REJECT'), 'sub rule preserved in raw parse')
+  const cfg = m.buildConfig(parsed.proxies, parsed.rules, { mixedPort: 7897 }, parsed.groups)
+  ok(cfg.includes('DOMAIN-SUFFIX,example.org'), 'non-ruleset sub rule kept')
+  ok(!cfg.includes('missing-provider'), 'dangling rule-set reference removed')
+  ok(!cfg.includes('RULE-SET,ads,REJECT'), 'unconfigured provider rule removed')
+  ok(/rules:\s*\n/.test(cfg), 'rules array generated')
+})
+test('用户已启用的同名 rule-provider 规则应保留', () => {
+  const proxies = [{ name: 'n1', type: 'ss', server: '1.1.1.1', port: 8388, cipher: 'aes-128-gcm', password: 'p' }]
+  const cfg = m.buildConfig(proxies, ['RULE-SET,ads,REJECT'], {
+    mixedPort: 7897,
+    ruleProviders: [{ name: 'ads', enabled: true, url: 'https://example.com/ads.yaml', path: './ads.yaml', behavior: 'domain', format: 'yaml' }]
+  })
+  ok(cfg.includes('RULE-SET,ads,REJECT'), 'configured provider rule kept')
+})
+
+console.log('\n== 9. MASQUE / OpenVPN 节点识别与不完整节点过滤 ==')
+test('masque 与 openvpn 合法节点保留，缺少必填字段的节点被过滤', () => {
+  const yaml = [
+    'proxies:',
+    '  - name: m-ok',
+    '    type: masque',
+    '    server: 1.2.3.4',
+    '    port: 443',
+    '    private-key: aaa',
+    '    public-key: bbb',
+    '    ip: 172.16.0.2/32',
+    '    uri: https://example.com/masque',
+    '    network: h3',
+    '  - name: m-bad',
+    '    type: masque',
+    '    server: 1.2.3.4',
+    '    port: 443',
+    '    network: h2',
+    '  - name: o-ok',
+    '    type: openvpn',
+    '    server: 5.6.7.8',
+    '    port: 1194',
+    '    proto: udp',
+    '    ca: "-----BEGIN CERTIFICATE-----x"',
+    '    cert: "CERT"',
+    '    key: "KEY"',
+    '  - name: o-bad-no-ca',
+    '    type: openvpn',
+    '    server: 5.6.7.8',
+    '    port: 1194',
+    '  - name: o-bad-half-cert',
+    '    type: openvpn',
+    '    server: 5.6.7.8',
+    '    port: 1194',
+    '    ca: "-----BEGIN CERTIFICATE-----x"',
+    '    cert: "CERT"',
+  ].join('\n')
+  const parsed = m.parseSubscriptionText(yaml)
+  eq(parsed.proxies.map(p => p.name).join(','), 'm-ok,o-ok')
+  eq(parsed.proxies.map(p => p.type).join(','), 'masque,openvpn')
+})
+
 fs.rmSync(tmp, { recursive: true, force: true })
 console.log('\n==============================')
 console.log('PASS=' + pass + ' FAIL=' + fail)

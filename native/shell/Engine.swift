@@ -356,9 +356,16 @@ final class NativeEngine: NSObject, ObservableObject {
         }
         RemoteLinkManager.shared.syncFromSettings(settings())
         if wantConnected {
-            queue.async { _ = self.connectInternal() }
+            queue.async {
+                // 先与上次遗留的系统代理对账（清掉崩溃/强杀残留），再启动内核与重新接管
+                SysProxyManager.shared.reconcileStaleOnLaunch(port: self.mixedPort())
+                _ = self.connectInternal()
+            }
         } else {
-            queue.async { self.refreshCoreState() }
+            queue.async {
+                SysProxyManager.shared.reconcileStaleOnLaunch(port: self.mixedPort())
+                self.refreshCoreState()
+            }
         }
         AppLog.log("native shell bootstrapped, wantConnected=\(wantConnected)")
     }
@@ -431,7 +438,7 @@ final class NativeEngine: NSObject, ObservableObject {
         }
         let waited = sem.wait(timeout: .now() + 3)
         AppLog.log("forceQuitCleanup: restore waited=\(waited == .success)")
-        if waited == .timedOut { AppLog.log("forceQuitCleanup: restore timed out (continuing quit)") }
+        if waited == .timedOut { AppLog.log("forceQuitCleanup: restore timed out; detached proxy guard will finish restore") }
         if HelperBridge.status().ksEnabled { _ = HelperBridge.command("KILLSWITCH 0", timeout: 3) }
         let deadline = Date().addingTimeInterval(2)
         let ports = [mixedPort(), ControllerHTTP.controllerPort]
@@ -513,6 +520,8 @@ final class NativeEngine: NSObject, ObservableObject {
         if !FileManager.default.fileExists(atPath: configFilePath()) {
             if !runWorker(["rebuild"], timeout: 120) { return false }
         }
+        // 清理残留的同 userData 内核（旧进程/切换内核/控制器不可达），避免占住 mixed/controller 端口导致新内核被误判启动失败
+        stopStaleCoreProcesses()
         let started = tunOn ? startCoreViaHelper() : startCoreDirect()
         if !started {
             if !tunOn { _ = SysProxyManager.shared.restore(currentPort: mixedPort()) }
@@ -521,11 +530,20 @@ final class NativeEngine: NSObject, ObservableObject {
         }
         let ready = waitForCore(timeout: 22)
         if !ready {
+            // 启动失败绝不能留下半活的内核进程，更不能让系统代理继续指向它
+            if tunOn { _ = HelperBridge.command("STOP", timeout: 6) } else { stopDirectChild() }
             lock.lock()
-            lastError = "内核启动后控制器未就绪"
+            coreRunning = false
+            corePid = 0
+            sysProxyActive = false
+            tunActive = false
+            lastError = "内核启动后控制器未就绪，已停止内核并还原系统代理"
             lastAction = "start-failed"
             lock.unlock()
-            publishFlags(lastErr: "内核启动后控制器未就绪")
+            savePid(0)
+            _ = SysProxyManager.shared.restore(currentPort: mixedPort())
+            publishFlags(lastErr: "内核启动后控制器未就绪，已停止内核并还原系统代理")
+            refreshUIFlags()
             return false
         }
         corePid = tunOn ? helperCorePid() : (corePid > 0 ? corePid : findCorePid())
@@ -618,6 +636,27 @@ final class NativeEngine: NSObject, ObservableObject {
             self.uiSysProxyActive = false
         }
         AppLog.log("disconnected restored=\(restored)")
+        if !restored { scheduleProxyRestoreRetry(attempt: 1) }
+    }
+
+    /// 断开/关闭系统代理时若 networksetup 被高负载拖到超时：应用仍在前台也持续补做还原，绝不让浏览器一直指着死端口。
+    private func scheduleProxyRestoreRetry(attempt: Int) {
+        guard attempt <= 6 else { return }
+        queue.asyncAfter(deadline: .now() + Double(attempt) * 3) { [weak self] in
+            guard let self = self else { return }
+            let s = self.settings()
+            let tunOn = ((s["tun"] as? [String: Any])?["enable"] as? Bool) ?? false
+            if tunOn || ((s["sysProxyOn"] as? Bool) ?? false) { return }
+            let ok = SysProxyManager.shared.restore(currentPort: self.mixedPort())
+            if !ok {
+                self.scheduleProxyRestoreRetry(attempt: attempt + 1)
+                return
+            }
+            self.lock.lock(); self.sysProxyActive = false; self.lastError = ""; self.lock.unlock()
+            self.refreshUIFlags()
+            self.publishFlags(lastErr: "")
+            AppLog.log("disconnected proxy restore retry succeeded attempt=\(attempt)")
+        }
     }
 
     private func setBusy(_ text: String) {
@@ -882,14 +921,28 @@ final class NativeEngine: NSObject, ObservableObject {
         if ok {
             if tunOn { corePid = helperCorePid() } else if corePid <= 0 { corePid = findCorePid() }
             savePid(corePid)
-            let ks = kernelKind()
-            _ = ks
             if !tunOn {
                 let spOn = (settings()["sysProxyOn"] as? Bool) ?? true
                 if spOn { _ = SysProxyManager.shared.apply(port: sysProxyApplyPort()) }
             }
             syncNodeAndModeFromCore()
             publishFlags(lastErr: "")
+        } else {
+            // 重启失败：停掉未就绪的新内核并还原系统代理，避免浏览器继续指着死端口断网
+            if tunOn || HelperBridge.status().coreAlive { _ = HelperBridge.command("STOP", timeout: 6) }
+            stopDirectChild()
+            lock.lock()
+            coreRunning = false
+            corePid = 0
+            sysProxyActive = false
+            tunActive = false
+            lastError = "内核重启后控制器未就绪，已停止内核并还原系统代理"
+            lastAction = "restart-failed"
+            lock.unlock()
+            savePid(0)
+            _ = SysProxyManager.shared.restore(currentPort: mixedPort())
+            publishFlags(lastErr: "内核重启后控制器未就绪，已停止内核并还原系统代理")
+            refreshUIFlags()
         }
         return ok
     }
@@ -1479,11 +1532,13 @@ final class NativeEngine: NSObject, ObservableObject {
             // sing-box 或 scene 模式：更新设置后走 worker 全量重建 + 热重载/重启
             _ = self.updateSettings(["mode": normalized])
             if self.runWorker(["rebuild"], timeout: 120) {
-                if self.coreRunning { _ = self.hotReloadOrRestart() }
+                var applyOk = true
+                if self.coreRunning { applyOk = self.hotReloadOrRestart() }
                 self.mode = normalized
                 self.refreshCoreState()
                 self.syncNodeAndModeFromCore()
-                DispatchQueue.main.async { completion?(true, "") }
+                let msg = applyOk ? "" : (self.lastErrorSnapshot().isEmpty ? "模式已保存，但应用到运行内核失败" : self.lastErrorSnapshot())
+                DispatchQueue.main.async { completion?(applyOk, msg) }
             } else {
                 let err = self.lastErrorSnapshot()
                 DispatchQueue.main.async { completion?(false, err) }
@@ -1500,15 +1555,26 @@ final class NativeEngine: NSObject, ObservableObject {
                     let ok = SysProxyManager.shared.apply(port: self.mixedPort())
                     self.sysProxyOn = true
                     self.sysProxyActive = ok || SysProxyManager.shared.ownProxyActive(self.mixedPort())
+                    if !self.sysProxyActive {
+                        self.lock.lock(); self.lastError = "系统代理写入失败，请检查网络设置"; self.lock.unlock()
+                        self.publishFlags(lastErr: "系统代理写入失败，请检查网络设置")
+                    }
                 }
             } else {
-                _ = SysProxyManager.shared.restore(currentPort: self.mixedPort())
+                let restored = SysProxyManager.shared.restore(currentPort: self.mixedPort())
                 self.sysProxyOn = false
                 self.sysProxyActive = SysProxyManager.shared.ownProxyActive(self.mixedPort())
+                if !restored || self.sysProxyActive {
+                    self.lock.lock(); self.lastError = "系统代理还原尚未完成，正在自动重试"; self.lock.unlock()
+                    self.publishFlags(lastErr: "系统代理还原尚未完成，正在自动重试")
+                    self.scheduleProxyRestoreRetry(attempt: 1)
+                } else {
+                    self.lock.lock(); self.lastError = ""; self.lock.unlock()
+                }
             }
             self.refreshUIFlags()
             let err = self.lastErrorSnapshot()
-            DispatchQueue.main.async { completion?(self.sysProxyActive == on || !on, err) }
+            DispatchQueue.main.async { completion?(on ? self.sysProxyActive : !self.sysProxyActive, err) }
         }
     }
 
@@ -1675,14 +1741,25 @@ final class NativeEngine: NSObject, ObservableObject {
                 corePid = findCorePid()
                 savePid(corePid)
                 lock.lock(); coreRunning = true; lock.unlock()
+                let proxyOk = SysProxyManager.shared.apply(port: sysProxyApplyPort())
+                lock.lock()
+                sysProxyOn = true; sysProxyActive = proxyOk; tunActive = false
+                let errMsg = lastError.isEmpty ? "TUN 启动失败，已自动回退到系统代理并恢复网络" : (lastError + "（已自动回退系统代理）")
+                lastError = errMsg
+                lock.unlock()
+            } else {
+                // 回退内核也没起来：绝不把系统代理指向死端口，直接还原代理保证用户还能上网
+                stopDirectChild()
+                _ = SysProxyManager.shared.restore(currentPort: mixedPort())
+                _ = updateSettings(["sysProxyOn": false, "nativeConnected": false])
+                lock.lock()
+                wantConnected = false; guardRunning = false
+                coreRunning = false; corePid = 0; sysProxyOn = false; sysProxyActive = false; tunActive = false
+                lastError = "TUN 启动失败，且普通内核回退失败，已还原系统代理避免断网"
+                lock.unlock()
             }
-            let proxyOk = SysProxyManager.shared.apply(port: sysProxyApplyPort())
-            lock.lock()
-            sysProxyOn = true; sysProxyActive = proxyOk; tunActive = false
-            let errMsg = lastError.isEmpty ? "TUN 启动失败，已自动回退到系统代理并恢复网络" : (lastError + "（已自动回退系统代理）")
-            lastError = errMsg
-            lock.unlock()
             refreshUIFlags()
+            publishFlags(lastErr: lastErrorSnapshot())
             return false
         } else {
             // 关闭 TUN：先停掉持有 utun 的 helper 内核并确认路由释放，再拉起普通内核并恢复系统代理
@@ -1711,6 +1788,31 @@ final class NativeEngine: NSObject, ObservableObject {
                 savePid(corePid)
                 lock.lock(); coreRunning = true; lock.unlock()
             }
+        }
+        var coreReady = ControllerHTTP.request("GET", "/version", timeout: 3).status == 200
+        if !coreReady {
+            // 进程还在但控制器没响应：清掉卡死内核后重启一次，避免关闭 TUN 直接失败
+            stopDirectChild()
+            lock.lock(); coreRunning = false; corePid = 0; lock.unlock()
+            if startCoreDirect() && waitForCore(timeout: 12) {
+                corePid = findCorePid() > 0 ? findCorePid() : 0
+                savePid(corePid)
+                lock.lock(); coreRunning = true; lock.unlock()
+                coreReady = ControllerHTTP.request("GET", "/version", timeout: 3).status == 200
+            }
+        }
+        if !coreReady {
+            // 没有可用的非提权内核就不能把系统代理指过去，否则关闭 TUN 后网页直接打不开
+            stopDirectChild()
+            _ = SysProxyManager.shared.restore(currentPort: mixedPort())
+            _ = updateSettings(["sysProxyOn": false])
+            lock.lock()
+            coreRunning = false; corePid = 0; sysProxyOn = false; sysProxyActive = false; tunActive = false
+            lastError = "关闭 TUN 后普通内核未就绪，已还原系统代理避免断网"
+            lock.unlock()
+            refreshUIFlags()
+            publishFlags(lastErr: lastErrorSnapshot())
+            return false
         }
         let ok = SysProxyManager.shared.apply(port: sysProxyApplyPort())
         _ = updateSettings(["sysProxyOn": true, "nativeConnected": true])

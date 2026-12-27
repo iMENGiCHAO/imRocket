@@ -65,6 +65,7 @@ async function main(): Promise<any> {
         { url: argVal(args, '--url'), name: argVal(args, '--name'), content: argVal(args, '--content') },
         loadSettings(), { coreRunning }
       )
+      await ensureGeoData()
       const built = writeConfigValidated(loadSettings())
       return { ...res, proxyCount: built.proxyCount, configChanged: built.changed, configPath: built.path }
     })
@@ -72,12 +73,29 @@ async function main(): Promise<any> {
   }
   if (cmd === 'refresh-sub') {
     const id = argVal(args, '--id')
-    const r = await withSubsRollback(async () => {
-      const one = await refreshSubscriptionCore(id, loadSettings(), { coreRunning })
+    const subsFile = subsFilePath()
+    const existedBefore = fs.existsSync(subsFile)
+    const beforeBytes = existedBefore ? fs.readFileSync(subsFile) : null
+    let one: Awaited<ReturnType<typeof refreshSubscriptionCore>>
+    try {
+      one = await refreshSubscriptionCore(id, loadSettings(), { coreRunning })
+    } catch (e: any) {
+      // refreshSubscriptionCore 已把 lastError/failCount/lastAttemptAt 落盘；这里直接返回失败，
+      // 不能再回滚 subscriptions.json，否则界面永远看不到真实失败原因
+      return { ok: false, error: String((e && e.message) || e) }
+    }
+    try {
+      await ensureGeoData()
       const built = writeConfigValidated(loadSettings())
       return { ...one, ok: true, proxyCount: built.proxyCount, configChanged: built.changed, configPath: built.path }
-    })
-    return r
+    } catch (e: any) {
+      // 新内容能解析但内核预校验失败：回滚订阅内容，保留旧配置可用
+      try {
+        if (existedBefore && beforeBytes) fs.writeFileSync(subsFile, beforeBytes)
+        else if (fs.existsSync(subsFile)) fs.unlinkSync(subsFile)
+      } catch { /* 尽力回滚 */ }
+      throw e
+    }
   }
   if (cmd === 'update-subs') {
     const idList = argVal(args, '--id').split(',').map((s) => s.trim()).filter(Boolean)
@@ -89,6 +107,7 @@ async function main(): Promise<any> {
       let proxyCount = -1
       // 内容有实际变化才重新生成配置；全都没变时跳过写入减少内核热载抖动
       if (u.contentChangedCount > 0) {
+        await ensureGeoData()
         const built = writeConfigValidated(loadSettings())
         configChanged = built.changed
         proxyCount = built.proxyCount
@@ -113,7 +132,11 @@ async function main(): Promise<any> {
     if (args.includes('--headers-json')) {
       try { payload.headers = JSON.parse(argVal(args, '--headers-json', '{}')) } catch { return { ok: false, message: '请求头参数不是合法 JSON' } }
     }
-    return updateSubscriptionMetaCore(payload)
+    const res = updateSubscriptionMetaCore(payload)
+    if (!res.ok) return res
+    // 进程间 stdout 只回传元信息，避免把整份订阅正文（可达数百 KB）塞进 IPC/日志
+    const { content, ...meta } = res.sub as any
+    return { ...res, sub: meta }
   }
   if (cmd === 'remove-sub') {
     const id = argVal(args, '--id')

@@ -1728,7 +1728,7 @@ export function parseSubscriptionText(text: string): { proxies: any[]; rules: st
 /** 当前随包内核（mihomo）真正支持的出站类型白名单：未知协议不进入节点列表/配置，避免拖垮整份配置或虚增节点数 */
 export const MIHOMO_PROXY_TYPES = new Set([
   'ss', 'ssr', 'vmess', 'vless', 'trojan', 'hysteria', 'hysteria2', 'tuic', 'anytls',
-  'snell', 'wireguard', 'http', 'socks5', 'mieru', 'zerotier', 'ssh'
+  'snell', 'wireguard', 'http', 'socks5', 'mieru', 'zerotier', 'ssh', 'masque', 'openvpn'
 ])
 
 /** 类型别名归一（不区分大小写），返回 mihomo 认识的小写类型 */
@@ -1838,8 +1838,22 @@ export function isValidProxy(p: any): boolean {
   if (p.type === 'tuic' && ((!p.uuid || !p.password) && !p.token)) return false
   // snell 必须有 psk
   if (p.type === 'snell' && !p.psk) return false
+  // masque：mihomo 要求本地 wireguard 密钥与地址，缺一会让整份配置预校验失败
+  if (p.type === 'masque') {
+    if (!p['private-key'] || !p['public-key'] || !p.ip) return false
+  }
+  // openvpn：ca 必填；证书与私钥必须成对出现（只有其一会被内核拒绝）
+  if (p.type === 'openvpn') {
+    if (!p.ca) return false
+    const hasCert = !!p.cert, hasKey = !!p.key
+    if (hasCert !== hasKey) return false
+    if (p.proto && !['tcp', 'udp'].includes(String(p.proto).toLowerCase())) return false
+  }
   // 传输层只保留 mihomo 支持的形态，避免一个 kcp/quic 老节点拖垮整份配置
-  if (p.network && !['tcp', 'ws', 'grpc', 'h2', 'http', 'xhttp'].includes(String(p.network).toLowerCase())) return false
+  const net = String(p.network || '').toLowerCase()
+  if (p.type === 'masque') {
+    if (net && !['h2', 'h3', 'http', 'https'].includes(net)) return false
+  } else if (net && !['tcp', 'ws', 'grpc', 'h2', 'http', 'xhttp'].includes(net)) return false
   return true
 }
 
@@ -2607,7 +2621,14 @@ export function buildConfig(allProxies: any[], subRules: string[], settings: any
   // 全局去重：场景里已有 GEOIP,CN,DIRECT 时不再重复追加（实测曾出现两条一模一样的）
   // 把 custom 拆成「模块规则区」与「其余区」：
   // 模块规则必须排在 LAN 直连之前（Shadowrocket 契约：模块规则优先级最高，测试 P0-3① 锁定 rules[0]）。
-  const subNativeRaw = splitRulesForMihomo(subRules || []).native.filter(ruleOk)
+  // 订阅自带规则可能引用它自己的 rule-providers（如 Warp.yaml 的 lan-ip/private/ads/cn-domain）；
+  // 我们不合并第三方远程规则集，必须丢弃这类悬空 RULE-SET 引用，否则内核预校验会失败并让整次导入回滚。
+  const activeProviderNames = new Set(activeProviders.map((r: any) => String(r.name)))
+  const hasMissingRuleSet = (r: string): boolean => {
+    const refs = Array.from(String(r || '').matchAll(/RULE-SET\s*,\s*([^,()\s]+)/gi)).map((m) => m[1])
+    return refs.some((n) => !activeProviderNames.has(n))
+  }
+  const subNativeRaw = splitRulesForMihomo(subRules || []).native.filter(ruleOk).filter((r) => !hasMissingRuleSet(r))
   // 订阅自带规则里若含 MATCH / GEOIP,CN：剥出来单独作为兜底候选，避免出现两条 MATCH 或两条 GEOIP,CN
   const subMatch = subNativeRaw.find(isMatchRule) || ''
   const subNative = Array.from(new Set(subNativeRaw.filter((r) => !isMatchRule(r) && r !== 'GEOIP,CN,DIRECT' && r !== 'GEOIP,CN,DIRECT,no-resolve')))
@@ -3671,7 +3692,12 @@ export function buildSingboxConfig(allProxies: any[], subRules: string[], settin
   } else {
     const allowedPolicies = new Set<string>(['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'COMPATIBLE', 'PROXY', 'AUTO', ...groupNames, ...extraNames])
     const ruleOk = (r: string): boolean => String(r).split(',').map((x) => x.trim()).some((t) => allowedPolicies.has(t))
-    const subNativeRaw = splitRulesForMihomo(subRules || []).native.filter(ruleOk)
+    const activeProviderNames = new Set(activeProviders.map((r: any) => String(r.name)))
+    const hasMissingRuleSet = (r: string): boolean => {
+      const refs = Array.from(String(r || '').matchAll(/RULE-SET\s*,\s*([^,()\s]+)/gi)).map((m) => m[1])
+      return refs.some((n) => !activeProviderNames.has(n))
+    }
+    const subNativeRaw = splitRulesForMihomo(subRules || []).native.filter(ruleOk).filter((r) => !hasMissingRuleSet(r))
     const subMatch = subNativeRaw.find(isMatchRule) || ''
     const subNative = Array.from(new Set(subNativeRaw.filter((r) => !isMatchRule(r) && r !== 'GEOIP,CN,DIRECT' && r !== 'GEOIP,CN,DIRECT,no-resolve')))
     const smartProxy = SMART_PROXY_RULES.filter((r) => !custom.includes(r) && !subNative.includes(r))

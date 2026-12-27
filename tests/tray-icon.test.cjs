@@ -87,23 +87,21 @@ test('通网状态图标：32x32 RGBA 真 PNG，透明圆角', () => {
   ok(img.px(16, 16)[3] > 200, '中心不透明')
 })
 
-test('通网状态：LOGO 图样转红（红底 + 白色火箭轮廓清晰，不是纯红色块）', () => {
+test('通网状态：LOGO 图样转红（红底 + 白色舷窗清晰，不是纯红色块）', () => {
   const s = stats(decodePng(icon.trayIconPng('connected', 32)))
   ok(s.n > 500, '不透明像素数 ' + s.n)
   ok(s.r > 220, '平均红 >220, got ' + s.r.toFixed(1))
   ok(s.r > s.g + 80 && s.r > s.b + 80, '红色主导 avg=' + [s.r, s.g, s.b].map(v => v.toFixed(0)).join(','))
   ok(s.blue < 10, '无蓝色残留, got ' + s.blue)
   ok(s.redPx > 600, '红色像素 ' + s.redPx)
-  ok(s.white > 80, '白色火箭图样像素 ' + s.white + '（必须保留 LOGO 图样）')
-  ok(s.orange < 5, '橙色尾焰已转红, got ' + s.orange)
+  ok(s.white > 8, '白色舷窗像素 ' + s.white + '（必须保留 LOGO 图样）')
 })
 
-test('未通状态：保持 LOGO 原色（蓝色背景 + 白色火箭 + 橙色尾焰）', () => {
+test('未通状态：保持 LOGO 原色（蓝色火箭 + 白色舷窗）', () => {
   const s = stats(decodePng(icon.trayIconPng('disconnected', 32)))
   ok(s.n > 500, '不透明像素数 ' + s.n)
   ok(s.blue > 200, '蓝色像素 ' + s.blue)
-  ok(s.white > 20, '白色火箭像素 ' + s.white)
-  ok(s.orange > 5, '橙色尾焰像素 ' + s.orange)
+  ok(s.white > 8, '白色舷窗像素 ' + s.white)
   ok(s.b > s.r + 80, '蓝通道主导 avg=' + [s.r, s.g, s.b].map(v => v.toFixed(0)).join(','))
 })
 

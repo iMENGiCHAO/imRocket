@@ -39,6 +39,10 @@ extraResources:
     to: icon.png
   - from: build/icon-dock.png
     to: icon-dock.png
+  - from: build/tray-normal.png
+    to: tray-normal.png
+  - from: build/tray-connected.png
+    to: tray-connected.png
   # 开源许可与第三方声明必须随包分发
   - from: resources/licenses
     to: licenses

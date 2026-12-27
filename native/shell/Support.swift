@@ -536,10 +536,24 @@ final class SysProxyManager {
     }
 
     private var snapshotPath: String { EnvPaths.userData + "/sysproxy-snapshot.json" }
+    private var ownPortsPath: String { EnvPaths.userData + "/sysproxy-own-ports.json" }
+    private var restoreScriptPath: String { EnvPaths.userData + "/sysproxy-restore.sh" }
+    private var generationPath: String { EnvPaths.userData + "/sysproxy-generation.txt" }
+    private var ownedCorePidPath: String { EnvPaths.userData + "/sysproxy-owned-core.pid" }
+    private var guardProc: Process?
+    private var guardPorts: Set<Int> = []
+    private var guardLoaded = false
+    private var guardGeneration = ""
+
+    /// 测试注入 fake networksetup 时不启动后台守护脚本，避免真机误写系统代理
+    private var isIsolatedTest: Bool { ProcessInfo.processInfo.environment["IMROCKET_NETWORKSETUP"] != nil }
+
+    private func nsResult(_ args: [String], timeout: Double = 15) -> Shell.Result {
+        Shell.run(EnvPaths.networksetup, args, timeout: timeout)
+    }
 
     private func ns(_ args: [String]) -> String {
-        let r = Shell.run(EnvPaths.networksetup, args, timeout: 15)
-        return r.stdout
+        nsResult(args).stdout
     }
 
     func serviceList() -> [String] {
@@ -569,16 +583,17 @@ final class SysProxyManager {
         var currentService = ""
         for line in orderOut.components(separatedBy: .newlines) {
             let t = line.trimmingCharacters(in: .whitespaces)
-            if t.hasPrefix("("), let closeIdx = t.firstIndex(of: ")") {
-                currentService = String(t[t.index(after: closeIdx)..<t.endIndex]).trimmingCharacters(in: .whitespaces)
-            } else if t.contains("Device:") {
-                if let r1 = t.range(of: "Device:") {
-                    let rest = String(t[r1.upperBound...]).trimmingCharacters(in: .whitespaces)
-                    let dev = rest.components(separatedBy: CharacterSet(charactersIn: "), \t")).first ?? ""
-                    if !dev.isEmpty && !currentService.isEmpty {
-                        serviceByDevice[dev] = currentService
-                    }
+            // 先处理硬件行（它同样以 "(" 开头），否则会把刚解析出的服务名覆盖成空
+            if let devRange = t.range(of: "Device:") {
+                let rest = String(t[devRange.upperBound...]).trimmingCharacters(in: .whitespaces)
+                let dev = rest.components(separatedBy: CharacterSet(charactersIn: "), \t")).first ?? ""
+                if !dev.isEmpty && !currentService.isEmpty {
+                    serviceByDevice[dev] = currentService
                 }
+                currentService = ""
+            } else if t.hasPrefix("("), let closeIdx = t.firstIndex(of: ")") {
+                let name = String(t[t.index(after: closeIdx)..<t.endIndex]).trimmingCharacters(in: .whitespaces)
+                if !name.isEmpty { currentService = name }
             }
         }
         if !iface.isEmpty, let svc = serviceByDevice[iface] { return svc }
@@ -614,17 +629,200 @@ final class SysProxyManager {
         return s == "127.0.0.1" || s == "localhost"
     }
 
+    private func isOwnAnyPort(_ st: State, _ ports: Set<Int>) -> Bool {
+        guard st.enabled else { return false }
+        let s = st.server.lowercased()
+        return (s == "127.0.0.1" || s == "localhost") && ports.contains(st.port)
+    }
+
     private func stateDict(_ st: State) -> [String: Any] {
         var server = st.server
         var port = st.port
         // 非启用态残留的 loopback 地址归一化为空，避免还原时隐式拉起回环地址
         let isLoop = server.lowercased() == "127.0.0.1" || server.lowercased() == "localhost"
         if isLoop && !st.enabled {
-            // 若当前是启用态的本应用代理，快照只在 apply 前合并已有快照时才会写入这里，此处仅兜底清回环
             server = ""
             port = 0
         }
         return ["enabled": st.enabled, "server": server, "port": port]
+    }
+
+    private func loadOwnPortsFile() -> Set<Int> {
+        let arr = JSONFile.readArray(ownPortsPath)
+        var out: Set<Int> = []
+        for item in arr {
+            if let p = item["port"] as? Int { out.insert(p) }
+            else if let p = (item["port"] as? NSNumber)?.intValue { out.insert(p) }
+        }
+        return out
+    }
+
+    private func loadOwnPortsIfNeeded() {
+        if !guardLoaded {
+            guardLoaded = true
+            guardPorts.formUnion(loadOwnPortsFile())
+        }
+    }
+
+    private func saveOwnPorts() {
+        let arr: [[String: Int]] = guardPorts.sorted().map { ["port": $0] }
+        _ = JSONFile.write(ownPortsPath, arr, permissions: 0o600)
+    }
+
+    private func knownPorts(currentPort: Int) -> Set<Int> {
+        loadOwnPortsIfNeeded()
+        var out = guardPorts
+        out.insert(currentPort)
+        return out
+    }
+
+    private func shQuote(_ raw: String) -> String {
+        "'" + raw.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    /// 生成可脱离 App 独立运行的还原脚本：只处理仍指向本应用端口的服务，
+    /// 外部程序后来开启的代理与快照里的原始代理都不会被误改。
+    private func recordOwnedCorePidLocked() {
+        let fm = FileManager.default
+        let pidFile = EnvPaths.userData + "/native-core.pid"
+        var pidVal = 0
+        if let data = try? Data(contentsOf: URL(fileURLWithPath: pidFile)),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let n = obj["pid"] as? NSNumber {
+            pidVal = n.intValue
+        }
+        if pidVal > 0 {
+            try? String(pidVal).write(toFile: ownedCorePidPath, atomically: true, encoding: .utf8)
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: ownedCorePidPath)
+        } else {
+            try? fm.removeItem(atPath: ownedCorePidPath)
+        }
+    }
+
+    private func writeRestoreScript(snapshot: [[String: Any]], ports: Set<Int>) {
+        let portPattern = ports.sorted().map(String.init).joined(separator: "|")
+        let nsPath = shQuote(EnvPaths.networksetup)
+        var lines: [String] = []
+        lines.append("#!/bin/sh")
+        lines.append("# iMrocket auto restore: only revert proxies still pointing at our loopback ports")
+        lines.append("GENFILE=\(shQuote(generationPath))")
+        lines.append("[ -z \"${IMROCKET_GUARD_GEN:-}\" ] || [ \"$(cat \"$GENFILE\" 2>/dev/null)\" = \"$IMROCKET_GUARD_GEN\" ] || exit 0")
+        lines.append("NS=\(nsPath)")
+        lines.append("PORTS_RE=\(shQuote(portPattern.isEmpty ? "0" : portPattern))")
+        lines.append("restore_one() {")
+        lines.append("  svc=\"$1\"; proto=\"$2\"; oe=\"$3\"; os=\"$4\"; op=\"$5\"")
+        lines.append("  case \"$proto\" in")
+        lines.append("    http) out=$(\"$NS\" -getwebproxy \"$svc\" 2>/dev/null) || return 1 ;;")
+        lines.append("    https) out=$(\"$NS\" -getsecurewebproxy \"$svc\" 2>/dev/null) || return 1 ;;")
+        lines.append("    socks) out=$(\"$NS\" -getsocksfirewallproxy \"$svc\" 2>/dev/null) || return 1 ;;")
+        lines.append("    *) return 0 ;;")
+        lines.append("  esac")
+        lines.append("  [ -n \"$out\" ] || return 1")
+        lines.append("  printf '%s\\n' \"$out\" | grep -q '^Enabled: Yes' || return 0")
+        lines.append("  printf '%s\\n' \"$out\" | grep -Eq '^Server: (127\\.0\\.0\\.1|localhost)$' || return 0")
+        lines.append("  printf '%s\\n' \"$out\" | grep -Eq \"^Port: ($PORTS_RE)$\" || return 0")
+        lines.append("  case \"$proto\" in")
+        lines.append("    http) setc=-setwebproxy; statec=-setwebproxystate ;;")
+        lines.append("    https) setc=-setsecurewebproxy; statec=-setsecurewebproxystate ;;")
+        lines.append("    socks) setc=-setsocksfirewallproxy; statec=-setsocksfirewallproxystate ;;")
+        lines.append("  esac")
+        lines.append("  if [ \"$oe\" = \"1\" ] && [ -n \"$os\" ] && [ \"$op\" != \"0\" ]; then")
+        lines.append("    \"$NS\" \"$setc\" \"$svc\" \"$os\" \"$op\" >/dev/null 2>&1 || return 1")
+        lines.append("    \"$NS\" \"$statec\" \"$svc\" on >/dev/null 2>&1 || return 1")
+        lines.append("  else")
+        lines.append("    \"$NS\" \"$statec\" \"$svc\" off >/dev/null 2>&1 || return 1")
+        lines.append("  fi")
+        lines.append("  return 0")
+        lines.append("}")
+        lines.append("RC=0")
+        for item in snapshot {
+            guard let svc = item["service"] as? String else { continue }
+            for p in Proto.allCases {
+                let entry = (item[p.dictKey] as? [String: Any]) ?? [:]
+                let eEnabled = ((entry["enabled"] as? Bool) ?? false) ? "1" : "0"
+                let eServer = (entry["server"] as? String) ?? ""
+                let ePort = (entry["port"] as? Int) ?? ((entry["port"] as? NSNumber)?.intValue ?? 0)
+                // 原始 loopback 地址不可作为恢复目标，统一清成关闭
+                let low = eServer.lowercased()
+                let cleanServer = (low == "127.0.0.1" || low == "localhost" || eServer.isEmpty || ePort <= 0) ? "" : eServer
+                let cleanPort = cleanServer.isEmpty ? 0 : ePort
+                lines.append("restore_one \(shQuote(svc)) \(shQuote(p.rawValue)) \(shQuote(eEnabled)) \(shQuote(cleanServer)) \(shQuote(String(cleanPort))) || RC=1")
+            }
+        }
+        let cfgA = EnvPaths.userData + "/config.yaml"
+        let cfgB = EnvPaths.userData + "/config.json"
+        lines.append("if [ \"$RC\" = \"0\" ]; then")
+        lines.append("  CP=$(cat \(shQuote(ownedCorePidPath)) 2>/dev/null)")
+        lines.append("  if [ -n \"$CP\" ] && kill -0 \"$CP\" 2>/dev/null; then")
+        lines.append("    CMD=$(ps -p \"$CP\" -o command= 2>/dev/null || true)")
+        lines.append("    case \"$CMD\" in")
+        lines.append("      *\(shQuote(cfgA))*|*\(shQuote(cfgB))*)")
+        lines.append("        kill -TERM \"$CP\" >/dev/null 2>&1 || true")
+        lines.append("        n=0; while kill -0 \"$CP\" 2>/dev/null && [ \"$n\" -lt 8 ]; do sleep 0.25; n=$((n+1)); done")
+        lines.append("        if kill -0 \"$CP\" 2>/dev/null; then kill -KILL \"$CP\" >/dev/null 2>&1 || true; fi")
+        lines.append("        ;;")
+        lines.append("    esac")
+        lines.append("  fi")
+        lines.append("  rm -f \(shQuote(ownedCorePidPath))")
+        lines.append("fi")
+        lines.append("exit $RC")
+        let script = lines.joined(separator: "\n") + "\n"
+        let fm = FileManager.default
+        try? fm.createDirectory(atPath: (restoreScriptPath as NSString).deletingLastPathComponent, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try? script.write(toFile: restoreScriptPath, atomically: true, encoding: .utf8)
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: restoreScriptPath)
+    }
+
+    /// 拉起独立守护进程：App 正常退出/崩溃/被强杀后，由它把系统代理恢复。
+    /// 只要 App 还活着就每 1 秒轻量检查一次；退出后循环重试直到所有本应用代理还原完成。
+    private func ensureGuardLocked(pid: Int32, snapshot: [[String: Any]], ports: Set<Int>) {
+        writeRestoreScript(snapshot: snapshot, ports: ports)
+        guard !isIsolatedTest else { return }
+        // 每次 App 进程会话使用独立 generation：旧实例被强杀后遗留的守护进程一旦发现 generation 已被新实例接管，
+        // 必须直接退出，绝不能用旧快照/旧脚本把新实例刚接管的系统代理关掉。
+        if guardGeneration.isEmpty {
+            guardGeneration = UUID().uuidString
+            try? guardGeneration.write(toFile: generationPath, atomically: true, encoding: .utf8)
+        }
+        if let p = guardProc, p.isRunning { return }
+        let cmd = """
+        APP_PID=\(pid)
+        RESTORE=\(shQuote(restoreScriptPath))
+        GEN=\(shQuote(guardGeneration))
+        GENFILE=\(shQuote(generationPath))
+        while kill -0 "$APP_PID" 2>/dev/null; do sleep 1; done
+        [ "$(cat "$GENFILE" 2>/dev/null)" = "$GEN" ] || exit 0
+        DEADLINE=$(( $(date +%s) + 900 ))
+        while true; do
+          [ "$(cat "$GENFILE" 2>/dev/null)" = "$GEN" ] || exit 0
+          IMROCKET_GUARD_GEN="$GEN" /bin/sh "$RESTORE" >/dev/null 2>&1 && exit 0
+          [ "$(date +%s)" -ge "$DEADLINE" ] && exit 1
+          sleep 2
+        done
+        """
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        p.arguments = ["-c", cmd]
+        p.currentDirectoryURL = URL(fileURLWithPath: "/")
+        p.standardInput = FileHandle.nullDevice
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        var env = ProcessInfo.processInfo.environment
+        env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
+        p.environment = env
+        do {
+            try p.run()
+            guardProc = p
+        } catch {
+            guardProc = nil
+        }
+    }
+
+    private func stopGuardLocked() {
+        if let p = guardProc, p.isRunning { p.terminate() }
+        guardProc = nil
+        guardGeneration = ""
+        try? FileManager.default.removeItem(atPath: generationPath)
     }
 
     @discardableResult
@@ -633,6 +831,7 @@ final class SysProxyManager {
         defer { lock.unlock() }
         let services = serviceList()
         if services.isEmpty { return false }
+        loadOwnPortsIfNeeded()
         let existing = loadSnapshotMap()
         var snap: [[String: Any]] = []
         for svc in services {
@@ -652,6 +851,12 @@ final class SysProxyManager {
             snap.append(item)
         }
         saveSnapshot(snap)
+        guardPorts.insert(port)
+        saveOwnPorts()
+        // 记录当前归属本应用的内核 PID：若 App 被强杀，退出守护在还原代理后同时收掉这个孤儿内核（只认快照时的 PID，避免误杀新实例内核）
+        recordOwnedCorePidLocked()
+        // 先立起独立还原守护，再做实际写入：即使写入过程中崩溃/被强杀也能自动恢复
+        ensureGuardLocked(pid: getpid(), snapshot: snap, ports: guardPorts)
         for svc in services {
             for p in Proto.allCases {
                 _ = ns([p.setCmd, svc, "127.0.0.1", String(port)])
@@ -665,31 +870,122 @@ final class SysProxyManager {
     func restore(currentPort: Int) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        let services = serviceList()
+        return restoreLocked(currentPort: currentPort)
+    }
+
+    private func restoreLocked(currentPort: Int) -> Bool {
+        let ports = knownPorts(currentPort: currentPort)
+        let snapArray = JSONFile.readArray(snapshotPath)
         let existing = loadSnapshotMap()
         let hasSnap = !existing.isEmpty
-        if !hasSnap && !ownProxyActive(currentPort) { return true }
+        let services: [String]
+        if hasSnap {
+            let fromSnap = snapArray.compactMap { $0["service"] as? String }
+            services = fromSnap.isEmpty ? serviceList() : fromSnap
+        } else {
+            services = serviceList()
+        }
+        if services.isEmpty { return false }
+        var allOk = true
+        var acted = 0
         for svc in services {
             for p in Proto.allCases {
                 let cur = getProxy(p, svc)
                 // 外部程序后来开启的非本机代理，绝不覆盖
-                if cur.enabled && !isOwn(cur, currentPort) { continue }
+                if cur.enabled && !isOwnAnyPort(cur, ports) { continue }
                 let entry = (existing[svc]?[p.dictKey] as? [String: Any]) ?? [:]
                 let eEnabled = (entry["enabled"] as? Bool) ?? false
                 let eServerRaw = (entry["server"] as? String) ?? ""
                 let ePort = (entry["port"] as? Int) ?? ((entry["port"] as? NSNumber)?.intValue ?? 0)
                 let isLoop = eServerRaw.lowercased() == "127.0.0.1" || eServerRaw.lowercased() == "localhost"
                 let cleanServer = (isLoop || eServerRaw.isEmpty || ePort <= 0) ? "" : eServerRaw
-                let cleanPort = cleanServer.isEmpty ? "0" : String(ePort)
-                _ = ns([p.stateCmd, svc, "off"])
-                if eEnabled && !cleanServer.isEmpty && cleanPort != "0" {
-                    _ = ns([p.setCmd, svc, cleanServer, cleanPort])
-                    _ = ns([p.stateCmd, svc, "on"])
+                let needOn = eEnabled && !cleanServer.isEmpty && ePort > 0
+                // 已经处于目标状态：跳过调用，降低高负载下 networksetup 阻塞概率
+                if !needOn {
+                    if !cur.enabled { continue }
+                } else if cur.enabled && cur.server == cleanServer && cur.port == ePort {
+                    continue
+                }
+                acted += 1
+                if needOn {
+                    let r1 = nsResult([p.setCmd, svc, cleanServer, String(ePort)], timeout: 5)
+                    let r2 = nsResult([p.stateCmd, svc, "on"], timeout: 5)
+                    if r1.status != 0 || r1.timedOut || r2.status != 0 || r2.timedOut { allOk = false }
+                } else {
+                    let r = nsResult([p.stateCmd, svc, "off"], timeout: 5)
+                    if r.status != 0 || r.timedOut { allOk = false }
                 }
             }
         }
+        if allOk && acted > 0 {
+            // 对刚操作过的服务做一次读回校验，防止 networksetup 返回成功但配置未落地
+            for svc in services {
+                for p in Proto.allCases {
+                    let cur = getProxy(p, svc)
+                    if isOwnAnyPort(cur, ports) { allOk = false }
+                }
+            }
+        }
+        if !allOk {
+            // 保留快照与守护脚本，退出后由后台守护重试 / 下次启动对账；守护进程若意外缺失则立即补起
+            AppLog.log("SysProxyManager.restore incomplete: keep snapshot for retry")
+            var guardSnap = snapArray
+            if guardSnap.isEmpty {
+                guardSnap = services.map { svc in
+                    var item: [String: Any] = ["service": svc]
+                    for p in Proto.allCases { item[p.dictKey] = ["enabled": false, "server": "", "port": 0] }
+                    return item
+                }
+            }
+            ensureGuardLocked(pid: getpid(), snapshot: guardSnap, ports: ports)
+            return false
+        }
         try? FileManager.default.removeItem(atPath: snapshotPath)
-        return !ownProxyActive(currentPort)
+        try? FileManager.default.removeItem(atPath: ownPortsPath)
+        try? FileManager.default.removeItem(atPath: ownedCorePidPath)
+        stopGuardLocked()
+        guardPorts.removeAll()
+        guardLoaded = true
+        return true
+    }
+
+    /// 启动时对账上次遗留：若快照/守护未完成还原，先把仍指向本应用的代理清掉再让引擎接管；
+    /// 若已无残留，清掉过期快照与端口记录，避免下次 apply 沿用错误基线。
+    func reconcileStaleOnLaunch(port: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        let snapArray = JSONFile.readArray(snapshotPath)
+        let ports = knownPorts(currentPort: port)
+        if snapArray.isEmpty {
+            if ownProxyActive(port) {
+                _ = restoreLocked(currentPort: port)
+            } else {
+                // 没有快照也没残留：清掉旧 generation，避免上一实例遗留守护进程事后误触
+                try? FileManager.default.removeItem(atPath: generationPath)
+                try? FileManager.default.removeItem(atPath: ownedCorePidPath)
+                guardGeneration = ""
+            }
+            return
+        }
+        let services = snapArray.compactMap { $0["service"] as? String }
+        var anyOwn = false
+        outer: for svc in services {
+            for p in Proto.allCases {
+                if isOwnAnyPort(getProxy(p, svc), ports) { anyOwn = true; break outer }
+            }
+        }
+        if !anyOwn {
+            try? FileManager.default.removeItem(atPath: snapshotPath)
+            try? FileManager.default.removeItem(atPath: ownPortsPath)
+            try? FileManager.default.removeItem(atPath: generationPath)
+            try? FileManager.default.removeItem(atPath: ownedCorePidPath)
+            guardGeneration = ""
+            guardPorts.removeAll()
+            guardLoaded = true
+            return
+        }
+        let ok = restoreLocked(currentPort: port)
+        AppLog.log("reconcileStaleOnLaunch: stale own proxy restored=\(ok)")
     }
 
     static func dictHasOwnProxy(_ raw: [String: Any], port: Int) -> Bool {
