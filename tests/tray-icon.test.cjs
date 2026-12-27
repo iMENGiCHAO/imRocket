@@ -1,4 +1,4 @@
-/* 状态栏托盘 LOGO：通网=整个 LOGO 变红；未通=正常 LOGO 原色
+/* 状态栏托盘 LOGO：通网=只把白色火箭变红、浅蓝背景保持原色；未通=原版 LOGO 原色
  * 运行: node tests/tray-icon.test.cjs
  */
 const fs = require('node:fs')
@@ -40,7 +40,6 @@ function decodePng(buf) {
     off += 12 + len
   }
   eq(colorType, 6, 'RGBA 色型')
-  ok(w === 32 && h === 32, '32x32 尺寸, got ' + w + 'x' + h)
   const raw = zlib.inflateSync(Buffer.concat(idats))
   const bpp = 4, stride = w * bpp
   const img = Buffer.alloc(h * stride)
@@ -82,26 +81,70 @@ function stats(img) {
 
 test('通网状态图标：32x32 RGBA 真 PNG，透明圆角', () => {
   const img = decodePng(icon.trayIconPng('connected', 32))
+  eq(img.w, 32, '宽 32'); eq(img.h, 32, '高 32')
   eq(img.px(0, 0)[3], 0, '左上角透明')
   eq(img.px(31, 31)[3], 0, '右下角透明')
   ok(img.px(16, 16)[3] > 200, '中心不透明')
 })
 
-test('通网状态：LOGO 图样转红（红底 + 白色舷窗清晰，不是纯红色块）', () => {
-  const s = stats(decodePng(icon.trayIconPng('connected', 32)))
-  ok(s.n > 500, '不透明像素数 ' + s.n)
-  ok(s.r > 220, '平均红 >220, got ' + s.r.toFixed(1))
-  ok(s.r > s.g + 80 && s.r > s.b + 80, '红色主导 avg=' + [s.r, s.g, s.b].map(v => v.toFixed(0)).join(','))
-  ok(s.blue < 10, '无蓝色残留, got ' + s.blue)
-  ok(s.redPx > 600, '红色像素 ' + s.redPx)
-  ok(s.white > 8, '白色舷窗像素 ' + s.white + '（必须保留 LOGO 图样）')
+test('通网状态：只把白色火箭转红，浅蓝圆角背景/蓝色舷窗/橙色尾焰保持原色', () => {
+  const cn = decodePng(icon.trayIconPng('connected', 32))
+  const nm = decodePng(icon.trayIconPng('disconnected', 32))
+  const s = stats(cn), sn = stats(nm)
+  ok(s.n === sn.n && s.n > 500, '不透明像素数一致 ' + s.n)
+  ok(s.redPx > 120, '红色火箭像素 ' + s.redPx)
+  ok(s.white === 0 && sn.white > 60, '白色箭体已转红 normal.white=' + sn.white + ' connected.white=' + s.white)
+  ok(s.blue > 650, '蓝色背景像素保留 ' + s.blue)
+  ok(s.orange === sn.orange && s.orange > 6, '橙色尾焰保持不变 ' + s.orange)
+  ok(cn.px(16, 16)[0] > 220 && cn.px(16, 16)[1] < 90 && cn.px(16, 16)[2] < 90, '火箭主体为红色')
+  ok(cn.px(23, 11)[0] > cn.px(23, 11)[1] + 100, '火箭头部为红色')
+  // 逐像素：超过一半的不透明像素必须与未连接图标完全一致（背景、圆角、舷窗、尾焰不动）
+  let same = 0, changedRed = 0, opaque = 0
+  for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
+    const a = cn.px(x, y), b = nm.px(x, y)
+    if (a[3] < 128) continue
+    opaque++
+    if (a[0] === b[0] && a[1] === b[1] && a[2] === b[2]) { same++; continue }
+    if (a[0] > a[1] + 40 && a[0] > a[2] + 40) changedRed++
+  }
+  ok(same > 550, '背景未改动像素 ' + same + '/' + opaque)
+  ok(changedRed > 130 && changedRed < 320, '仅火箭区域转红 ' + changedRed + ' 像素')
+  for (const [x, y] of [[16, 29], [28, 20], [8, 8]]) {
+    eq(cn.px(x, y), nm.px(x, y), '背景锚点 ' + x + ',' + y + ' 保持原色')
+  }
+  ok(cn.px(28, 20)[2] > cn.px(28, 20)[0] + 80, '右下角保持蓝色背景')
 })
 
-test('未通状态：保持 LOGO 原色（蓝色火箭 + 白色舷窗）', () => {
+test('原生 64px 托盘素材：connected 与 normal 同源，仅火箭变红', () => {
+  const cn = decodePng(fs.readFileSync(path.join(base, 'build/tray-connected.png')))
+  const nm = decodePng(fs.readFileSync(path.join(base, 'build/tray-normal.png')))
+  eq([cn.w, cn.h], [64, 64], '64x64 素材')
+  eq([nm.w, nm.h], [64, 64], '64x64 素材')
+  let red = 0, blue = 0, orange = 0, same = 0, opaque = 0
+  for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) {
+    const a = cn.px(x, y), b = nm.px(x, y)
+    eq(a[3], b[3], 'alpha 与 normal 一致')
+    if (a[3] < 128) continue
+    opaque++
+    if (a[0] === b[0] && a[1] === b[1] && a[2] === b[2]) same++
+    if (a[0] > 150 && a[1] < 110 && a[2] < 110) red++
+    if (a[2] > 170 && a[2] > a[0] + 60) blue++
+    if (a[0] > 200 && a[1] > 90 && a[1] < 190 && a[2] < 90) orange++
+  }
+  ok(red > 500, '红色火箭像素 ' + red)
+  ok(blue > 3000, '蓝色背景像素 ' + blue)
+  ok(orange > 30, '橙色尾焰保留 ' + orange)
+  ok(same > 2500, '未改动像素 ' + same + '/' + opaque)
+  for (const [x, y] of [[10, 32], [32, 58], [56, 40], [16, 16]]) eq(cn.px(x, y), nm.px(x, y), '背景锚点 ' + x + ',' + y + ' 保持原色')
+  ok(cn.px(32, 32)[0] > 220 && cn.px(32, 32)[1] < 90, '火箭主体为红色')
+})
+
+test('未通状态：保持 LOGO 原色（浅蓝背景 + 白色火箭 + 橙色尾焰）', () => {
   const s = stats(decodePng(icon.trayIconPng('disconnected', 32)))
   ok(s.n > 500, '不透明像素数 ' + s.n)
-  ok(s.blue > 200, '蓝色像素 ' + s.blue)
-  ok(s.white > 8, '白色舷窗像素 ' + s.white)
+  ok(s.blue > 650, '蓝色像素 ' + s.blue)
+  ok(s.white > 60, '白色火箭像素 ' + s.white)
+  ok(s.orange > 6, '橙色尾焰像素 ' + s.orange)
   ok(s.b > s.r + 80, '蓝通道主导 avg=' + [s.r, s.g, s.b].map(v => v.toFixed(0)).join(','))
 })
 

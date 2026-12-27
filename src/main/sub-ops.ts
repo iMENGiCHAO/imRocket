@@ -21,13 +21,18 @@ export interface AddSubResult {
 
 export interface SubUpdateFailure { id: string; name: string; error: string }
 
-/** 规范化订阅内容哈希（解析成节点数组后稳定序列化，忽略不同换行/注释/BOM 差异，只比真实节点变化） */
+/** 规范化订阅内容哈希（解析后稳定序列化，忽略换行/注释/BOM 差异）；
+ *  节点、策略组、分流规则任一发生真实变化都应视为内容更新，而不是只看节点数组。 */
 export function subscriptionContentHash(rawText: string): string {
   let canonical = String(rawText || '')
   try {
     const parsed = parseSubscriptionText(rawText)
     if (parsed && Array.isArray(parsed.proxies)) {
-      canonical = JSON.stringify(parsed.proxies)
+      canonical = JSON.stringify({
+        proxies: parsed.proxies,
+        groups: Array.isArray(parsed.groups) ? parsed.groups : [],
+        rules: Array.isArray(parsed.rules) ? parsed.rules : []
+      })
     }
   } catch { /* 解析失败按原始文本哈希 */ }
   return crypto.createHash('sha256').update(canonical).digest('hex').slice(0, 32)
@@ -327,6 +332,7 @@ export async function updateSubscriptionsCore(
       const isContentChanged = newHash !== oldHash
       if (isContentChanged || !s.content) s.content = fresh
       ;(s as any).contentHash = newHash
+      ;(s as any).lastCheckedAt = new Date().toISOString()
       s.nodeCount = filteredCount(parsed.proxies, s)
       markSubscriptionSuccess(s)
       ok++; changed++; updated++
@@ -334,6 +340,7 @@ export async function updateSubscriptionsCore(
       totalNodes += s.nodeCount
       nodeDeltaTotal += (s.nodeCount - prevCount)
     } catch (e: any) {
+      ;(s as any).lastCheckedAt = new Date().toISOString()
       markSubscriptionFailure(s, e)
       fail++; changed++
       failures.push({ id: s.id, name: safeSubName(s), error: String((e && e.message) || e || '未知错误') })

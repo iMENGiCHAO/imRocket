@@ -178,6 +178,8 @@ async function main() {
     const w = read('src/worker/index.ts')
     ok(w.includes("cmd === 'free-pool'") && w.includes('fetchFreePool') && w.includes('buildFreeSubContent') && w.includes('ensureGeoData()'), 'worker 缺 free-pool 命令或 geo')
     ok(w.includes('fetchFreeSourceText'), 'worker 未用代理优先抓取')
+    ok(w.includes('if (coreRunning) {') && w.includes('已测活并剔除超时节点'), 'free-pool 在阈值 0 时也必须自动测活剔除超时节点')
+    ok(read('native/shell/AppUI.swift').includes('仅测活'), '原生延迟过滤默认项应明确为仅测活')
     const so = read('src/main/sub-ops.ts')
     ok(so.includes('export async function fetchFreeSourceText') && so.includes('proxyUrl'), '缺 fetchFreeSourceText 代理优先实现')
     const idx = read('src/main/index.ts')
@@ -215,6 +217,48 @@ async function main() {
     // 反向注入：如果 worker 里没有热重载配置 / 未严格检查 status，这条测试守护的契约就会失效
     const w = read('src/worker/index.ts')
     ok(w.includes('setControllerPort(') && w.includes('/configs?force=true') && w.includes('probeDelaysStrict'), 'worker free-pool 缺端口同步/热重载/严格测活')
+  })
+
+  await test('原生免费源管理闭环：worker 命令 + Engine 方法 + 自适应管理弹窗', () => {
+    const w = read('src/worker/index.ts')
+    for (const cmd of ["cmd === 'free-sources'", "cmd === 'free-save-sources'", "cmd === 'free-reset-sources'", "cmd === 'free-test-source'"]) ok(w.includes(cmd), 'worker 缺 ' + cmd)
+    ok(w.includes('isAllowedFreeSourceUrl(url)') && w.includes('源地址重复') && w.includes('raw.length > 40'), 'free-save-sources 缺地址校验/去重/数量上限')
+    ok(w.includes('freePool.maxDelayMs') && w.includes('maxDelayMs'), 'free-pool 未持久化 maxDelayMs')
+    const eng = read('native/shell/Engine.swift')
+    for (const fn of ['func loadFreeSources', 'func saveFreeSources', 'func resetFreeSources', 'func testFreeSource']) ok(eng.includes(fn), 'Engine 缺 ' + fn)
+    ok(eng.includes('completion: ((Bool, String, Int, String) -> Void)?'), 'refreshFreePool 未回传每源统计')
+    const ui = read('native/shell/AppUI.swift')
+    for (const marker of ['管理采集源', 'freeSourcesView', '恢复默认源', '测试并保存', '添加采集源', '保存前会自动测试链接']) ok(ui.includes(marker), '原生 UI 缺 ' + marker)
+    ok(ui.includes('XModalHost(wideMode: wideMode, maxWidth: 540, maxHeight: 620'), '免费源管理弹窗未走统一自适应 XModalHost')
+  })
+
+  await test('免费源添加/编辑/单源测试与公开源规则一致：只允许公网 http(s)，测试不落盘', async () => {
+    ok(free.isAllowedFreeSourceUrl('https://raw.githubusercontent.com/a/b/main/x.yaml'))
+    ok(!free.isAllowedFreeSourceUrl('file:///etc/passwd'))
+    ok(!free.isAllowedFreeSourceUrl('http://127.0.0.1:1234/sub'))
+    ok(!free.isAllowedFreeSourceUrl('https://user:pass@example.com/sub'))
+    const raw = [
+      { id: 'x', name: '自定义', url: 'https://example.com/sub', enabled: true },
+      { id: 'dup', name: '重复', url: 'https://example.com/sub', enabled: true }
+    ]
+    const norm = free.normalizeFreeSources(raw)
+    eq(norm.length, 1)
+    eq(norm[0].url, 'https://example.com/sub')
+    ok(norm[0].id && norm[0].enabled === true)
+  })
+
+  await test('实时连接规则编辑闭环：统一校验/替换置顶/回滚 + 原生弹窗入口', () => {
+    const sup = read('native/shell/Support.swift')
+    ok(sup.includes('enum RouteRuleDraft') && sup.includes('static func build(type:') && sup.includes('static func applying(existing:'), '缺 RouteRuleDraft 纯校验逻辑')
+    ok(sup.includes('IP-CIDR6') && sup.includes('PROCESS-NAME') && sup.includes('inet_pton'), '规则校验未覆盖 IPv4/IPv6/进程名')
+    const eng = read('native/shell/Engine.swift')
+    ok(eng.includes('func saveCustomRule(type: String, value: String, target: String, originalRule: String?'), 'Engine 缺统一 saveCustomRule')
+    ok(eng.includes('back["customRules"] = oldRules'), '规则重建失败未按原始数组完整回滚')
+    ok(eng.includes('RouteRuleDraft.applying(existing: oldRules'), 'Engine 未使用统一替换置顶逻辑')
+    const ui = read('native/shell/AppUI.swift')
+    for (const marker of ['添加分流规则', '编辑分流规则', '编辑规则', '流量去向', '代理 PROXY', '直连 DIRECT', '拦截 REJECT', '生效规则预览', '匹配方式', '保存并生效']) ok(ui.includes(marker), '实时连接规则弹窗缺 ' + marker)
+    ok(ui.includes('engine.saveCustomRule(type: ruleType, value: ruleValue, target: ruleTarget, originalRule: ruleOriginal)'), 'UI 未调用统一规则保存')
+    ok(ui.includes('XModalHost(wideMode: wideMode, maxWidth: 480, maxHeight: 560'), '规则编辑弹窗未走统一自适应 XModalHost')
   })
 
   console.log('\nPASS=' + pass + ' FAIL=' + fail)

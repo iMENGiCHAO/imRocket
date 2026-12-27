@@ -431,9 +431,9 @@ async function confirmRemove() {
         <button class="btn btn-sm primary" :disabled="freeBusy" @click="refreshFreePool" aria-label="采集免费节点">{{ freeBusy ? '采集中…' : '采集免费节点' }}</button>
       </div>
       <div class="row">
-        <div class="row-main"><div class="row-sub">延迟过滤（开启后采集时测活，只保留低于阈值的节点）</div></div>
+        <div class="row-main"><div class="row-sub">延迟过滤（采集时自动测活剔除超时节点；选择阈值会同时限制延迟上限）</div></div>
         <select class="sr-inline-input" v-model.number="freeMaxDelay" aria-label="免费节点延迟过滤">
-          <option :value="0">不过滤</option>
+          <option :value="0">仅测活（不限延迟）</option>
           <option :value="300">≤ 300ms</option>
           <option :value="500">≤ 500ms</option>
           <option :value="800">≤ 800ms</option>

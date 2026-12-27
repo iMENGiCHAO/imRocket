@@ -95,6 +95,7 @@ final class NativeEngine: NSObject, ObservableObject {
     private var corePid: Int32 = 0
     private var coreVersion = ""
     private var wantConnected = false
+    private var terminating = false
     private var mode = "rule"
     private var currentNode = ""
     private var groupNow = "PROXY"
@@ -145,6 +146,26 @@ final class NativeEngine: NSObject, ObservableObject {
     }
 
     private func mixedPort() -> Int { ControllerHTTP.mixedPort() }
+
+    /// 本应用可能写入系统代理的全部端口：mixed 端口 + 增强规则通道端口（默认 7898）。
+    /// 还原/核验必须同时覆盖两者，避免增强端口切换后把 127.0.0.1:7898 误判为外部代理而漏还原。
+    private func allOwnProxyPorts() -> [Int] {
+        let s = settings()
+        let mp = s["mitm"] as? [String: Any]
+        let ep = (mp?["port"] as? Int) ?? (mp?["port"] as? NSNumber)?.intValue ?? 7898
+        return [mixedPort(), ep]
+    }
+
+    private func proxyActiveAny() -> Bool {
+        SysProxyManager.shared.ownProxyActiveAny(allOwnProxyPorts())
+    }
+
+    @discardableResult
+    private func restoreSysProxy() -> Bool {
+        let ps = allOwnProxyPorts()
+        let primary = ps.first ?? mixedPort()
+        return SysProxyManager.shared.restore(currentPort: primary, extraPorts: Array(ps.dropFirst()))
+    }
 
     /// 系统代理写入端口：若增强规则通道（重写/脚本/UA规则）开启且 7898 增强端口真实存活则走它，否则回退 mihomo mixed 端口，绝不指向死端口。
     private func sysProxyApplyPort() -> Int {
@@ -358,12 +379,12 @@ final class NativeEngine: NSObject, ObservableObject {
         if wantConnected {
             queue.async {
                 // 先与上次遗留的系统代理对账（清掉崩溃/强杀残留），再启动内核与重新接管
-                SysProxyManager.shared.reconcileStaleOnLaunch(port: self.mixedPort())
+                SysProxyManager.shared.reconcileStaleOnLaunch(port: self.mixedPort(), extraPorts: Array(self.allOwnProxyPorts().dropFirst()))
                 _ = self.connectInternal()
             }
         } else {
             queue.async {
-                SysProxyManager.shared.reconcileStaleOnLaunch(port: self.mixedPort())
+                SysProxyManager.shared.reconcileStaleOnLaunch(port: self.mixedPort(), extraPorts: Array(self.allOwnProxyPorts().dropFirst()))
                 self.refreshCoreState()
             }
         }
@@ -419,6 +440,7 @@ final class NativeEngine: NSObject, ObservableObject {
     /// shutdownForQuit 排队等不到；此时必须在 .terminateNow 之前直接停内核/Studio、还原系统代理，绝不留孤儿。
     func forceQuitCleanup() {
         AppLog.log("forceQuitCleanup: begin")
+        lock.lock(); terminating = true; wantConnected = false; guardRunning = false; lock.unlock()
         // 1) 最优先：停内核 + 退 Studio（必须快，绝不能被 networksetup 的 15 秒超时拖死）
         _ = HelperBridge.command("STOP", timeout: 4)
         stopStaleCoreProcesses()
@@ -432,8 +454,8 @@ final class NativeEngine: NSObject, ObservableObject {
         // 2) 还原系统代理：独立线程限时等待 3 秒（系统负载高时 networksetup 可能 15 秒不返回，
         //    绝不能因此让退出卡死或留下内核/Studio 孤儿）
         let sem = DispatchSemaphore(value: 0)
-        DispatchQueue.global(qos: .utility).async {
-            _ = SysProxyManager.shared.restore(currentPort: self.mixedPort())
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            _ = self?.restoreSysProxy()
             sem.signal()
         }
         let waited = sem.wait(timeout: .now() + 3)
@@ -447,6 +469,7 @@ final class NativeEngine: NSObject, ObservableObject {
     }
 
     func shutdownForQuit(completion: @escaping () -> Void) {
+        lock.lock(); terminating = true; wantConnected = false; guardRunning = false; lock.unlock()
         queue.async {
             self.wantConnected = false
             // 退出时若正在下载内核：结束下载子进程，绝不留孤儿 worker
@@ -490,6 +513,7 @@ final class NativeEngine: NSObject, ObservableObject {
 
     private func connectInternal() -> Bool {
         lock.lock()
+        if terminating { lock.unlock(); return false }
         wantConnected = true
         guardRunning = true
         lock.unlock()
@@ -524,11 +548,19 @@ final class NativeEngine: NSObject, ObservableObject {
         stopStaleCoreProcesses()
         let started = tunOn ? startCoreViaHelper() : startCoreDirect()
         if !started {
-            if !tunOn { _ = SysProxyManager.shared.restore(currentPort: mixedPort()) }
+            if !tunOn { _ = restoreSysProxy() }
             updateSysProxyAndCoreFlags()
             return false
         }
         let ready = waitForCore(timeout: 22)
+        lock.lock(); let aborted = terminating; lock.unlock()
+        if aborted {
+            if tunOn { _ = HelperBridge.command("STOP", timeout: 6) } else { stopDirectChild() }
+            lock.lock(); coreRunning = false; corePid = 0; sysProxyActive = false; tunActive = false; lock.unlock()
+            savePid(0)
+            _ = restoreSysProxy()
+            return false
+        }
         if !ready {
             // 启动失败绝不能留下半活的内核进程，更不能让系统代理继续指向它
             if tunOn { _ = HelperBridge.command("STOP", timeout: 6) } else { stopDirectChild() }
@@ -541,7 +573,7 @@ final class NativeEngine: NSObject, ObservableObject {
             lastAction = "start-failed"
             lock.unlock()
             savePid(0)
-            _ = SysProxyManager.shared.restore(currentPort: mixedPort())
+            _ = restoreSysProxy()
             publishFlags(lastErr: "内核启动后控制器未就绪，已停止内核并还原系统代理")
             refreshUIFlags()
             return false
@@ -570,8 +602,8 @@ final class NativeEngine: NSObject, ObservableObject {
             lock.unlock()
             _ = updateSettings(["sysProxyOn": false])
             // TUN 开启前先把可能残留的系统代理还原掉，避免双重代理
-            if SysProxyManager.shared.ownProxyActive(sysProxyApplyPort()) {
-                _ = SysProxyManager.shared.restore(currentPort: mixedPort())
+            if proxyActiveAny() {
+                _ = restoreSysProxy()
             }
             lock.lock()
             proxyRestores += 1
@@ -611,8 +643,7 @@ final class NativeEngine: NSObject, ObservableObject {
         }
         stopDirectChild()
         // 2. 还原系统代理（外部后来开启的代理不覆盖）
-        let port = mixedPort()
-        let restored = SysProxyManager.shared.restore(currentPort: port)
+        let restored = restoreSysProxy()
         // 3. 清理断网保护 pf 锚点（若曾启用 killswitch）
         if HelperBridge.status().ksEnabled {
             _ = HelperBridge.command("KILLSWITCH 0", timeout: 6)
@@ -621,7 +652,7 @@ final class NativeEngine: NSObject, ObservableObject {
         coreRunning = false
         corePid = 0
         coreVersion = ""
-        sysProxyActive = SysProxyManager.shared.ownProxyActive(port)
+        sysProxyActive = proxyActiveAny()
         tunActive = false
         lastAction = "disconnected"
         if !restored && sysProxyActive { lastError = "系统代理还原异常" }
@@ -647,7 +678,7 @@ final class NativeEngine: NSObject, ObservableObject {
             let s = self.settings()
             let tunOn = ((s["tun"] as? [String: Any])?["enable"] as? Bool) ?? false
             if tunOn || ((s["sysProxyOn"] as? Bool) ?? false) { return }
-            let ok = SysProxyManager.shared.restore(currentPort: self.mixedPort())
+            let ok = self.restoreSysProxy()
             if !ok {
                 self.scheduleProxyRestoreRetry(attempt: attempt + 1)
                 return
@@ -687,7 +718,7 @@ final class NativeEngine: NSObject, ObservableObject {
             self.uiExitIp = ex
             self.uiLastError = er
             self.uiLastAction = la
-            self.uiConnected = (cr && (sp ? sa : true)) || (cr && ta)
+            self.uiConnected = cr && ((sp && sa) || (te && ta))
         }
     }
 
@@ -940,7 +971,7 @@ final class NativeEngine: NSObject, ObservableObject {
             lastAction = "restart-failed"
             lock.unlock()
             savePid(0)
-            _ = SysProxyManager.shared.restore(currentPort: mixedPort())
+            _ = restoreSysProxy()
             publishFlags(lastErr: "内核重启后控制器未就绪，已停止内核并还原系统代理")
             refreshUIFlags()
         }
@@ -1008,8 +1039,7 @@ final class NativeEngine: NSObject, ObservableObject {
     }
 
     private func refreshCoreState() {
-        let port = mixedPort()
-        let spActive = SysProxyManager.shared.ownProxyActive(port)
+        let spActive = proxyActiveAny()
         let tunOn = ((settings()["tun"] as? [String: Any])?["enable"] as? Bool) ?? false
         let tunAct = checkTunActive()
         lock.lock()
@@ -1153,8 +1183,8 @@ final class NativeEngine: NSObject, ObservableObject {
         let tunOn = ((settings()["tun"] as? [String: Any])?["enable"] as? Bool) ?? false
         lock.lock(); tunEnabled = tunOn; lock.unlock()
         if !tunOn && ((settings()["sysProxyOn"] as? Bool) ?? true) {
-            let ownAny = SysProxyManager.shared.ownProxyActive(sysProxyApplyPort())
-            let ownActiveSvc = SysProxyManager.shared.ownProxyOnActiveService(mixedPort())
+            let ownAny = proxyActiveAny()
+            let ownActiveSvc = SysProxyManager.shared.ownProxyOnActiveService(sysProxyApplyPort())
             lock.lock(); sysProxyActive = ownAny; lock.unlock()
             if !ownActiveSvc {
                 let ok = SysProxyManager.shared.apply(port: sysProxyApplyPort())
@@ -1332,27 +1362,48 @@ final class NativeEngine: NSObject, ObservableObject {
         }
     }
 
-    /// 从连接一键生成规则：把 host 加入 customRules（DOMAIN-SUFFIX），重建并热载，立即生效
+    /// 读取用户自定义规则（实时连接页据此识别当前连接命中的规则能否直接编辑）
+    func loadCustomRules(completion: @escaping ([String]) -> Void) {
+        queue.async {
+            let s = JSONFile.readDict(self.settingsPath)
+            let rules = (s["customRules"] as? [String]) ?? []
+            DispatchQueue.main.async { completion(rules) }
+        }
+    }
+
+    /// 从连接一键生成规则（默认 DOMAIN-SUFFIX / IP-CIDR → PROXY），交由统一规则保存链路校验并热载
     func addCustomRule(forHost host: String, target: String = "PROXY", completion: ((Bool, String) -> Void)? = nil) {
-        let h = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let h = host.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !h.isEmpty else { DispatchQueue.main.async { completion?(false, "无主机名") }; return }
+        let isV6 = h.contains(":")
+        let isIp = isV6 || h.range(of: "^[0-9]{1,3}(\\.[0-9]{1,3}){3}$", options: .regularExpression) != nil
+        saveCustomRule(type: isIp ? (isV6 ? "IP-CIDR6" : "IP-CIDR") : "DOMAIN-SUFFIX",
+                       value: h, target: target, originalRule: nil, completion: completion)
+    }
+
+    /// 添加或编辑一条分流规则：支持域名/域名后缀/关键字/IP 段/进程名 → 代理/直连/拦截。
+    /// 同类型同匹配内容会被替换并置顶，保证新目标立即优先生效；重建失败时严格回滚原规则表。
+    func saveCustomRule(type: String, value: String, target: String, originalRule: String? = nil, completion: ((Bool, String) -> Void)? = nil) {
+        let built = RouteRuleDraft.build(type: type, value: value, target: target)
+        guard let rule = built.rule else {
+            DispatchQueue.main.async { completion?(false, built.error ?? "规则格式不正确") }
+            return
+        }
         queue.async {
             var s = JSONFile.readDict(self.settingsPath)
-            var rules = (s["customRules"] as? [String]) ?? []
-            let isIp = h.range(of: "^[0-9.]+$", options: .regularExpression) != nil
-            let rule = (isIp ? "IP-CIDR," + h + "/32," : "DOMAIN-SUFFIX," + h + ",") + target
-            if rules.contains(where: { $0.replacingOccurrences(of: " ", with: "").lowercased() == rule.lowercased() }) {
-                DispatchQueue.main.async { completion?(true, "规则已存在") }
+            let oldRules = (s["customRules"] as? [String]) ?? []
+            let nextRules = RouteRuleDraft.applying(existing: oldRules, rule: rule, originalRule: originalRule)
+            if nextRules == oldRules && oldRules.first == rule {
+                DispatchQueue.main.async { completion?(true, "规则未变化") }
                 return
             }
-            rules.insert(rule, at: 0)
-            s["customRules"] = rules
+            s["customRules"] = nextRules
             _ = JSONFile.write(self.settingsPath, s, permissions: 0o600)
-            let built = self.runWorkerRaw(["rebuild"], timeout: 90)
-            guard built.ok else {
-                // 回滚：还原原规则表，避免半成品
+            let builtConfig = self.runWorkerRaw(["rebuild"], timeout: 90)
+            guard builtConfig.ok else {
+                // 严格回滚到保存前的完整规则表，不能按字符串过滤（否则可能误删同值旧规则）
                 var back = JSONFile.readDict(self.settingsPath)
-                back["customRules"] = rules.filter { $0 != rule }
+                back["customRules"] = oldRules
                 _ = JSONFile.write(self.settingsPath, back, permissions: 0o600)
                 let msg = self.lastErrorSnapshot()
                 DispatchQueue.main.async { completion?(false, msg.isEmpty ? "配置无效，已回滚" : msg) }
@@ -1362,7 +1413,7 @@ final class NativeEngine: NSObject, ObservableObject {
             self.refreshCoreState()
             DispatchQueue.main.async {
                 self.dataRevision += 1
-                completion?(applied, applied ? "已添加规则：" + rule : "规则已保存但热载失败")
+                completion?(applied, applied ? "已生效规则：" + rule : "规则已保存但热载失败")
             }
         }
     }
@@ -1508,9 +1559,14 @@ final class NativeEngine: NSObject, ObservableObject {
         autoUpdateBusy = true
         defer { autoUpdateBusy = false }
         let res = runWorkerRaw(["update-subs", "--due-only", "1", "--via", "auto", "--core-running", coreRunning ? "1" : "0"], timeout: 240)
-        if res.ok, let o = res.obj, ((o["updated"] as? Int) ?? 0) > 0 {
-            lock.lock(); lastAction = "auto-update-subs"; lock.unlock()
-            reloadAfterWorkerChange()
+        if res.ok, let o = res.obj {
+            let changedCnt = (o["contentChanged"] as? Int) ?? (o["contentChanged"] as? NSNumber)?.intValue ?? 0
+            if changedCnt > 0 {
+                lock.lock(); lastAction = "auto-update-subs"; lock.unlock()
+                reloadAfterWorkerChange()
+            } else {
+                DispatchQueue.main.async { self.dataRevision += 1 }
+            }
         }
     }
 
@@ -1548,22 +1604,36 @@ final class NativeEngine: NSObject, ObservableObject {
 
     func setSystemProxy(_ on: Bool, completion: ((Bool, String) -> Void)? = nil) {
         queue.async {
+            self.lock.lock(); let quitting = self.terminating; self.lock.unlock()
+            if quitting {
+                DispatchQueue.main.async { completion?(false, "应用正在退出") }
+                return
+            }
+            let tunOn = ((self.settings()["tun"] as? [String: Any])?["enable"] as? Bool) ?? false
+            if on && tunOn {
+                let msg = "TUN 增强模式已开启，请先关闭 TUN 再开启系统代理"
+                self.lock.lock(); self.lastError = msg; self.lock.unlock()
+                self.publishFlags(lastErr: msg)
+                DispatchQueue.main.async { completion?(false, msg) }
+                return
+            }
             _ = self.updateSettings(["sysProxyOn": on])
             if on {
                 if !self.coreRunning { _ = self.connectInternal() }
                 else {
-                    let ok = SysProxyManager.shared.apply(port: self.mixedPort())
+                    let applyPort = self.sysProxyApplyPort()
+                    let ok = SysProxyManager.shared.apply(port: applyPort)
                     self.sysProxyOn = true
-                    self.sysProxyActive = ok || SysProxyManager.shared.ownProxyActive(self.mixedPort())
+                    self.sysProxyActive = ok || SysProxyManager.shared.ownProxyActive(applyPort)
                     if !self.sysProxyActive {
                         self.lock.lock(); self.lastError = "系统代理写入失败，请检查网络设置"; self.lock.unlock()
                         self.publishFlags(lastErr: "系统代理写入失败，请检查网络设置")
                     }
                 }
             } else {
-                let restored = SysProxyManager.shared.restore(currentPort: self.mixedPort())
+                let restored = self.restoreSysProxy()
                 self.sysProxyOn = false
-                self.sysProxyActive = SysProxyManager.shared.ownProxyActive(self.mixedPort())
+                self.sysProxyActive = self.proxyActiveAny()
                 if !restored || self.sysProxyActive {
                     self.lock.lock(); self.lastError = "系统代理还原尚未完成，正在自动重试"; self.lock.unlock()
                     self.publishFlags(lastErr: "系统代理还原尚未完成，正在自动重试")
@@ -1641,6 +1711,8 @@ final class NativeEngine: NSObject, ObservableObject {
     }
 
     private func setTunSync(_ on: Bool, stack: String? = nil) -> Bool {
+        lock.lock(); let quitting = terminating; lock.unlock()
+        if quitting { return false }
         let prevTun = (self.settings()["tun"] as? [String: Any]) ?? [:]
         let prevEnabled = (prevTun["enable"] as? Bool) ?? false
         var tunDict = prevTun
@@ -1685,8 +1757,8 @@ final class NativeEngine: NSObject, ObservableObject {
                 Thread.sleep(forTimeInterval: 1.2)
                 if on {
                     _ = self.updateSettings(["sysProxyOn": false, "nativeConnected": true])
-                    if SysProxyManager.shared.ownProxyActive(sysProxyApplyPort()) {
-                        _ = SysProxyManager.shared.restore(currentPort: mixedPort())
+                    if proxyActiveAny() {
+                        _ = restoreSysProxy()
                     }
                     self.lock.lock()
                     self.wantConnected = true; self.coreRunning = true; self.sysProxyOn = false; self.sysProxyActive = false
@@ -1712,7 +1784,7 @@ final class NativeEngine: NSObject, ObservableObject {
                 stopDirectChild()
                 _ = HelperBridge.command("STOP", timeout: 10)
             }
-            _ = SysProxyManager.shared.restore(currentPort: mixedPort())
+            _ = restoreSysProxy()
             lock.lock(); corePid = 0; self.sysProxyActive = false; self.sysProxyOn = false; lock.unlock()
             let started = startCoreViaHelper() && waitForCore(timeout: 22)
             if started {
@@ -1750,7 +1822,7 @@ final class NativeEngine: NSObject, ObservableObject {
             } else {
                 // 回退内核也没起来：绝不把系统代理指向死端口，直接还原代理保证用户还能上网
                 stopDirectChild()
-                _ = SysProxyManager.shared.restore(currentPort: mixedPort())
+                _ = restoreSysProxy()
                 _ = updateSettings(["sysProxyOn": false, "nativeConnected": false])
                 lock.lock()
                 wantConnected = false; guardRunning = false
@@ -1775,7 +1847,7 @@ final class NativeEngine: NSObject, ObservableObject {
 
     private func restoreSystemProxyAfterTunClose() -> Bool {
         if !wantConnected && !((settings()["nativeConnected"] as? Bool) ?? false) {
-            _ = SysProxyManager.shared.restore(currentPort: mixedPort())
+            _ = restoreSysProxy()
             _ = updateSettings(["sysProxyOn": false])
             lock.lock(); sysProxyOn = false; sysProxyActive = false; tunActive = false; coreRunning = false; corePid = 0; lock.unlock()
             refreshUIFlags()
@@ -1804,7 +1876,7 @@ final class NativeEngine: NSObject, ObservableObject {
         if !coreReady {
             // 没有可用的非提权内核就不能把系统代理指过去，否则关闭 TUN 后网页直接打不开
             stopDirectChild()
-            _ = SysProxyManager.shared.restore(currentPort: mixedPort())
+            _ = restoreSysProxy()
             _ = updateSettings(["sysProxyOn": false])
             lock.lock()
             coreRunning = false; corePid = 0; sysProxyOn = false; sysProxyActive = false; tunActive = false
@@ -2678,7 +2750,10 @@ final class NativeEngine: NSObject, ObservableObject {
             let r = self.runWorkerRaw(["refresh-sub", "--id", id, "--core-running", self.coreRunning ? "1" : "0"], timeout: 120)
             var ok = r.ok
             var msg = ""
-            if let o = r.obj {
+            if !r.ok {
+                let e = self.lastErrorSnapshot()
+                msg = e.isEmpty ? "更新失败：请检查网络或链接后重试" : e
+            } else if let o = r.obj {
                 let name = String(describing: o["name"] ?? "订阅")
                 let n = (o["nodeCount"] as? Int) ?? (o["nodeCount"] as? NSNumber)?.intValue ?? 0
                 let delta = (o["nodeDelta"] as? Int) ?? (o["nodeDelta"] as? NSNumber)?.intValue ?? 0
@@ -2766,15 +2841,85 @@ final class NativeEngine: NSObject, ObservableObject {
     }
 
     /// 免费节点池采集（复用一次性 worker 的 free-pool 子命令，与 Electron 工具箱同一实现）
-    func refreshFreePool(maxDelayMs: Int = 0, completion: ((Bool, String, Int) -> Void)? = nil) {
+    func refreshFreePool(maxDelayMs: Int = 0, completion: ((Bool, String, Int, String) -> Void)? = nil) {
         queue.async {
             self.setBusy("正在采集免费节点…")
             let r = self.runWorkerRaw(["free-pool", "--max-delay", String(max(0, maxDelayMs)), "--core-running", self.coreRunning ? "1" : "0"], timeout: 300)
             if r.ok { self.reloadAfterWorkerChange() }
             self.setBusy("")
             let count = (r.obj?["count"] as? Int) ?? (r.obj?["count"] as? NSNumber)?.intValue ?? 0
+            let srcs = (r.obj?["sources"] as? [[String: Any]]) ?? []
+            let srcOk = srcs.filter { (($0["ok"] as? Bool) ?? false) }.count
+            let note = String((r.obj?["note"] as? String) ?? "")
+            let detail = srcs.isEmpty ? "" : "（\(srcOk)/\(srcs.count) 个源可用）" + (note.isEmpty ? "" : " · " + note)
             let err = self.lastErrorSnapshot()
-            DispatchQueue.main.async { completion?(r.ok, r.ok ? "" : err, count) }
+            DispatchQueue.main.async { completion?(r.ok, r.ok ? "" : err, count, detail) }
+        }
+    }
+
+    /// 读取免费源配置（缺省时由 worker 回落内置默认源，并附带每个源上次采集结果）
+    func loadFreeSources(completion: @escaping ([String: Any]?, String) -> Void) {
+        queue.async {
+            let r = self.runWorkerRaw(["free-sources"], timeout: 30)
+            let err = r.ok ? "" : self.lastErrorSnapshot()
+            DispatchQueue.main.async { completion(r.ok ? r.obj : nil, err) }
+        }
+    }
+
+    /// 保存免费源列表与/或延迟过滤阈值（sources 传 nil 时只改阈值；worker 统一校验公网地址与去重）
+    func saveFreeSources(_ sources: [[String: Any]]? = nil, maxDelayMs: Int? = nil, completion: ((Bool, String) -> Void)? = nil) {
+        var args: [String] = ["free-save-sources"]
+        if let list = sources {
+            let clean: [[String: Any]] = list.map { item in
+                let enabled = (item["enabled"] as? Bool) ?? true
+                return [
+                    "id": String((item["id"] as? String) ?? ""),
+                    "name": String((item["name"] as? String) ?? ""),
+                    "url": String((item["url"] as? String) ?? ""),
+                    "enabled": enabled
+                ]
+            }
+            guard JSONSerialization.isValidJSONObject(clean),
+                  let data = try? JSONSerialization.data(withJSONObject: clean),
+                  let json = String(data: data, encoding: .utf8) else {
+                DispatchQueue.main.async { completion?(false, "免费源参数编码失败") }
+                return
+            }
+            args += ["--json", json]
+        }
+        if let md = maxDelayMs { args += ["--max-delay", String(max(0, md))] }
+        if sources == nil && maxDelayMs == nil {
+            DispatchQueue.main.async { completion?(false, "没有需要保存的免费源设置") }
+            return
+        }
+        queue.async {
+            let r = self.runWorkerRaw(args, timeout: 30)
+            let err = r.ok ? "" : self.lastErrorSnapshot()
+            DispatchQueue.main.async { completion?(r.ok, err) }
+        }
+    }
+
+    /// 恢复内置默认免费源（删除用户自定义 sources，让 worker 回落默认源）
+    func resetFreeSources(completion: ((Bool, String) -> Void)? = nil) {
+        queue.async {
+            let r = self.runWorkerRaw(["free-reset-sources"], timeout: 30)
+            let err = r.ok ? "" : self.lastErrorSnapshot()
+            DispatchQueue.main.async { completion?(r.ok, err) }
+        }
+    }
+
+    /// 测试单个免费源：真实抓取并解析节点数，不修改任何订阅或当前节点
+    func testFreeSource(url: String, completion: ((Bool, Int, Int, String) -> Void)? = nil) {
+        let u = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !u.isEmpty else { DispatchQueue.main.async { completion?(false, 0, 0, "请填写免费源链接") }; return }
+        queue.async {
+            let r = self.runWorkerRaw(["free-test-source", "--url", u], timeout: 45)
+            let obj = r.obj ?? [:]
+            let count = (obj["count"] as? Int) ?? (obj["count"] as? NSNumber)?.intValue ?? 0
+            let ms = (obj["ms"] as? Int) ?? (obj["ms"] as? NSNumber)?.intValue ?? 0
+            let ok = r.ok && ((obj["ok"] as? Bool) ?? true) && count > 0
+            let msg = ok ? "" : ((obj["error"] as? String) ?? self.lastErrorSnapshot())
+            DispatchQueue.main.async { completion?(ok, count, ms, msg) }
         }
     }
 

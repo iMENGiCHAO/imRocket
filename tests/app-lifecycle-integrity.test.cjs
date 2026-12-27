@@ -8,7 +8,7 @@ const idx = fs.readFileSync(path.join(ROOT, 'src/main/index.ts'), 'utf8')
 const appVue = fs.readFileSync(path.join(ROOT, 'src/renderer/src/App.vue'), 'utf8')
 
 // 1. 生命周期完全互联：状态栏/原生壳退出 -> 通知所有 Studio 退出
-const quitBlock = eng.slice(eng.indexOf('func shutdownForQuit'), eng.indexOf('func shutdownForQuit') + 1200)
+const quitBlock = eng.slice(eng.indexOf('func shutdownForQuit'), eng.indexOf('func shutdownForQuit') + 2400)
 ok(quitBlock.includes('QUIT') && quitBlock.includes('studio.sock') && quitBlock.includes('pkill'), '原生壳退出必须同时终止运行中的 Studio 工具箱（绝不留下孤立窗口）')
 ok(idx.includes("cmd === 'QUIT'") && idx.includes('app.quit()') && idx.includes('app.exit(0)'), 'Studio studio.sock 收到 QUIT 时走标准 app.quit 清理流程并带硬退出兜底（不提前置 quitting 防重入）')
 

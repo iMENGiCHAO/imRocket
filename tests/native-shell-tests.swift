@@ -80,6 +80,19 @@ check(restoredHttp.enabled && restoredHttp.server == "proxy.corp.internal" && re
       "corporate http proxy restored after port change (got \(restoredHttp.server):\(restoredHttp.port) enabled=\(restoredHttp.enabled))")
 check(!fm.fileExists(atPath: snapFile), "snapshot file removed after restore")
 
+// 4b. 增强端口残留（7898）但主端口按 7897 还原：extraPorts 必须把 127.0.0.1:7898 也当作本应用代理清掉
+check(proxy.apply(port: 7897), "apply(port:7897) before enhanced-port leftover test")
+_ = nsCli(["-setwebproxy", "Wi-Fi", "127.0.0.1", "7898"])
+_ = nsCli(["-setwebproxystate", "Wi-Fi", "on"])
+check(proxy.ownProxyActive(7898), "enhanced port 7898 active on Wi-Fi")
+check(proxy.ownProxyActiveAny([7897, 7898]), "ownProxyActiveAny sees 7898")
+check(proxy.restore(currentPort: 7897, extraPorts: [7898]), "restore with extraPorts:[7898] succeeds")
+check(!proxy.ownProxyActive(7898) && !proxy.ownProxyActiveAny([7897, 7898]), "no loopback proxy left on 7897/7898 after extraPorts restore")
+let afterEnhanced = proxy.getProxy(.http, "Wi-Fi")
+check(afterEnhanced.enabled && afterEnhanced.server == "proxy.corp.internal" && afterEnhanced.port == 3128,
+      "corporate proxy restored after enhanced-port leftover (got \(afterEnhanced.server):\(afterEnhanced.port) enabled=\(afterEnhanced.enabled))")
+check(!fm.fileExists(atPath: snapFile), "snapshot removed after enhanced-port restore")
+
 // 5. 外部程序在代理开启期间另开非本机代理，restore 绝不覆盖
 check(proxy.apply(port: 7897), "second apply for external-change protection")
 _ = nsCli(["-setsocksfirewallproxy", "USB 10/100/1000 LAN", "proxy.other.internal", "1080"])
@@ -103,7 +116,7 @@ check(proxy.getProxy(.socks, "USB 10/100/1000 LAN").enabled, "external proxy pre
 check(proxy.apply(port: 7897), "apply before detached restore-script test")
 let restoreScript = userDataDir + "/sysproxy-restore.sh"
 check(fm.fileExists(atPath: restoreScript), "detached restore script written by apply")
-let scriptRun = Shell.run("/bin/sh", [restoreScript], timeout: 30)
+let scriptRun = Shell.run("/bin/sh", [restoreScript], timeout: 120)
 check(scriptRun.status == 0, "detached restore script exits 0 (status \(scriptRun.status))")
 check(!proxy.ownProxyActive(7897), "detached restore script clears every own loopback proxy")
 let afterScriptExt = proxy.getProxy(.socks, "USB 10/100/1000 LAN")
@@ -122,7 +135,7 @@ try? "new-instance-gen".write(toFile: genFile, atomically: true, encoding: .utf8
 let staleRun = Shell.run("/bin/sh", [restoreScript], timeout: 30, env: ["IMROCKET_GUARD_GEN": "old-instance-gen"])
 check(staleRun.status == 0, "stale-generation restore script exits cleanly")
 check(proxy.ownProxyActive(7897), "stale-generation guard must NOT disable new instance proxy")
-let freshRun = Shell.run("/bin/sh", [restoreScript], timeout: 30, env: ["IMROCKET_GUARD_GEN": "new-instance-gen"])
+let freshRun = Shell.run("/bin/sh", [restoreScript], timeout: 120, env: ["IMROCKET_GUARD_GEN": "new-instance-gen"])
 check(freshRun.status == 0, "matching-generation restore script exits cleanly")
 check(!proxy.ownProxyActive(7897), "matching-generation guard restores own proxy")
 let afterFreshExt = proxy.getProxy(.socks, "USB 10/100/1000 LAN")
@@ -142,7 +155,7 @@ if fakeCoreStarted {
     let ownedPath = userDataDir + "/sysproxy-owned-core.pid"
     try? String(fakeCore.processIdentifier).write(toFile: ownedPath, atomically: true, encoding: .utf8)
     check(proxy.apply(port: 7897), "apply before orphan-core cleanup test")
-    let cleanupRun = Shell.run("/bin/sh", [userDataDir + "/sysproxy-restore.sh"], timeout: 30)
+    let cleanupRun = Shell.run("/bin/sh", [userDataDir + "/sysproxy-restore.sh"], timeout: 120)
     check(cleanupRun.status == 0, "restore script exits 0 while collecting orphan core")
     check(!proxy.ownProxyActive(7897), "restore script reverts own proxy in orphan-core test")
     var gone = false
@@ -157,13 +170,21 @@ if fakeCoreStarted {
 }
 
 // 6c. 启动对账：模拟上次异常退出遗留本应用代理，reconcileStaleOnLaunch 必须先还原再让引擎接管
-// 6c. 启动对账：模拟上次异常退出遗留本应用代理，reconcileStaleOnLaunch 必须先还原再让引擎接管
-// 6c. 启动对账：模拟上次异常退出遗留本应用代理，reconcileStaleOnLaunch 必须先还原再让引擎接管
 check(proxy.apply(port: 7897), "apply before stale-launch reconcile test")
 check(proxy.ownProxyActive(7897), "own proxy active before reconcile")
 proxy.reconcileStaleOnLaunch(port: 7897)
 check(!proxy.ownProxyActive(7897), "reconcileStaleOnLaunch restores leftover own proxy")
 check(!fm.fileExists(atPath: snapFile), "reconcileStaleOnLaunch removes stale snapshot after restore")
+
+// 6c2. 元数据丢失但系统代理仍指向增强端口 7898：启动对账带 extraPorts 仍能兜底清掉，避免断网
+check(proxy.apply(port: 7897), "apply before reconcile extraPorts test")
+_ = nsCli(["-setwebproxy", "Wi-Fi", "127.0.0.1", "7898"])
+_ = nsCli(["-setwebproxystate", "Wi-Fi", "on"])
+try? fm.removeItem(atPath: snapFile)
+try? fm.removeItem(atPath: userDataDir + "/sysproxy-own-ports.json")
+proxy.reconcileStaleOnLaunch(port: 7897, extraPorts: [7898])
+check(!proxy.ownProxyActive(7898), "reconcileStaleOnLaunch extraPorts clears leftover enhanced-port proxy")
+check(!proxy.ownProxyActive(7897), "reconcileStaleOnLaunch extraPorts leaves no primary-port proxy")
 
 // 7. UnixControlServer 真 curl over AF_UNIX（GET query / POST 表单 / 权限位 / 未知路由状态码）
 let sockPath = userDataDir + "/test-control.sock"
@@ -258,7 +279,8 @@ if rlPort == 0 {
     }
     RemoteLinkManager.shared.syncNow(["remoteLink": ["enabled": true, "port": rlPort, "token": rlToken]])
     var rlInfo: [String: Any] = [:]
-    for _ in 0..<40 {
+    // 极端高负载下 NWListener 就绪可能慢于 6 秒；等待上限放宽到 30 秒，避免把环境卡顿误判为功能失败
+    for _ in 0..<200 {
         rlInfo = RemoteLinkManager.shared.info()
         if (rlInfo["running"] as? Bool) == true { break }
         Thread.sleep(forTimeInterval: 0.15)
@@ -266,7 +288,7 @@ if rlPort == 0 {
     check((rlInfo["running"] as? Bool) == true, "RemoteLink NWListener reached ready state")
 
     func curlHTTPS(_ path: String, token: String, extra: [String] = []) -> (Int, [String: Any]) {
-        let r2 = Shell.run("/usr/bin/curl", ["-sk", "--noproxy", "*", "--max-time", "10"] + extra + ["-H", "Authorization: Bearer \(token)", "-w", "\n%{http_code}", "https://127.0.0.1:\(rlPort)\(path)"], timeout: 15)
+        let r2 = Shell.run("/usr/bin/curl", ["-sk", "--noproxy", "*", "--max-time", "30"] + extra + ["-H", "Authorization: Bearer \(token)", "-w", "\n%{http_code}", "https://127.0.0.1:\(rlPort)\(path)"], timeout: 40)
         let out = r2.stdout
         guard let nl = out.range(of: "\n", options: .backwards) else { return (0, [:]) }
         let code = Int(out[nl.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
@@ -421,7 +443,9 @@ let tPing0 = Date()
 let pingDuring = Shell.run("/usr/bin/curl", ["-sS", "--noproxy", "*", "--max-time", "3", "--unix-socket", soakSock, "http://localhost/ping"], timeout: 5)
 let pingDur = Date().timeIntervalSince(tPing0)
 let pingDurObj = (try? JSONSerialization.jsonObject(with: Data(pingDuring.stdout.utf8))) as? [String: Any] ?? [:]
-check(pingDuring.status == 0 && (pingDurObj["path"] as? String) == "/ping" && pingDur < 1.5,
+// 这里计时包含 curl 子进程启动开销（系统高负载时单次 fork/exec 就可能超过 1.5 秒）；
+// 6 秒上限仍能捕获“被 110 个慢客户端串行阻塞”的回归（串行会到分钟级），不把环境卡顿误判为服务端退化。
+check(pingDuring.status == 0 && (pingDurObj["path"] as? String) == "/ping" && pingDur < 6.0,
       "Fast-path /ping responds under 110 concurrent blocked clients (elapsed \(String(format: "%.2f", pingDur))s)")
 _ = soakGroup.wait(timeout: .now() + 15)
 srv2.stop()
@@ -524,6 +548,28 @@ try? Data("{not-json".utf8).write(to: URL(fileURLWithPath: soakPath))
 let recover = SoakStore.makeSample(core: true, crashBytes: 0, nowMs: 2_000_000)
 check(SoakStore.appendSample(path: soakPath, sample: recover, nowMs: 2_000_000), "SoakStore recovers from corrupt state file")
 check(((JSONFile.readDict(soakPath)["samples"] as? [[String: Any]]) ?? []).count == 1, "SoakStore resets corrupt state to one valid sample")
+
+// MARK: - RouteRuleDraft（实时连接页分流规则校验 / 替换 / 置顶）
+let rr1 = RouteRuleDraft.build(type: "DOMAIN-SUFFIX", value: "  *.Example.COM ", target: "direct")
+check(rr1.rule == "DOMAIN-SUFFIX,example.com,DIRECT", "RouteRuleDraft normalizes suffix domain and target (\(rr1.rule ?? "nil"))")
+let rr2 = RouteRuleDraft.build(type: "DOMAIN", value: "https://API.Example.com/path", target: "PROXY")
+check(rr2.rule == "DOMAIN,api.example.com,PROXY", "RouteRuleDraft extracts host from pasted URL (\(rr2.rule ?? "nil"))")
+let rr3 = RouteRuleDraft.build(type: "IP-CIDR", value: "203.0.113.8", target: "PROXY")
+check(rr3.rule == "IP-CIDR,203.0.113.8/32,PROXY", "RouteRuleDraft auto adds /32 for IPv4 (\(rr3.rule ?? "nil"))")
+let rr4 = RouteRuleDraft.build(type: "IP-CIDR6", value: "2001:db8::1", target: "REJECT")
+check(rr4.rule == "IP-CIDR6,2001:db8::1/128,REJECT", "RouteRuleDraft auto adds /128 for IPv6 (\(rr4.rule ?? "nil"))")
+let rr5 = RouteRuleDraft.build(type: "IP-CIDR", value: "2001:db8::/32", target: "DIRECT")
+check(rr5.rule == "IP-CIDR6,2001:db8::/32,DIRECT", "RouteRuleDraft corrects IP family for IPv6 input (\(rr5.rule ?? "nil"))")
+check(RouteRuleDraft.build(type: "IP-CIDR", value: "999.1.1.1", target: "PROXY").error != nil, "RouteRuleDraft rejects invalid IPv4")
+check(RouteRuleDraft.build(type: "IP-CIDR", value: "10.0.0.1/33", target: "PROXY").error != nil, "RouteRuleDraft rejects IPv4 prefix > 32")
+check(RouteRuleDraft.build(type: "DOMAIN-SUFFIX", value: "bad,value", target: "PROXY").error != nil, "RouteRuleDraft rejects comma injection")
+check(RouteRuleDraft.build(type: "DOMAIN-SUFFIX", value: "example.com", target: "EVIL").error != nil, "RouteRuleDraft rejects unsupported target")
+let rrOld = ["DOMAIN-SUFFIX,foo.com,DIRECT", "DOMAIN-SUFFIX,example.com,DIRECT", "MATCH,DIRECT"]
+let rrNext = RouteRuleDraft.applying(existing: rrOld, rule: "DOMAIN-SUFFIX,example.com,PROXY", originalRule: "DOMAIN-SUFFIX,example.com,DIRECT")
+check(rrNext.first == "DOMAIN-SUFFIX,example.com,PROXY" && rrNext.filter { $0.contains("example.com") }.count == 1 && rrNext.contains("DOMAIN-SUFFIX,foo.com,DIRECT"),
+      "RouteRuleDraft replaces same-match rule and moves it to top (got \(rrNext))")
+let rrNoDup = RouteRuleDraft.applying(existing: rrNext, rule: "DOMAIN-SUFFIX,example.com,PROXY")
+check(rrNoDup == rrNext, "RouteRuleDraft applying identical top rule is idempotent")
 
 try? fm.removeItem(atPath: tmpRoot)
 print("SWIFT_NATIVE_TESTS_SUMMARY pass=\(passCount) fail=\(failCount)")

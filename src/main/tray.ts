@@ -87,7 +87,7 @@ function trayIcon(status: TrayStatus): Electron.NativeImage {
   return trayIconCache[status] as Electron.NativeImage
 }
 function currentTrayStatus(): TrayStatus {
-  // 通了 = 内核在跑 且 有可用节点（大爷口径：有节点有网络）→ 整个 LOGO 变红；否则保持原色
+  // 通了 = 内核在跑 且 有可用节点 → 只把白色火箭变红，浅蓝背景保持原色；否则保持原色
   return trayState.running && trayState.hasNode ? 'connected' : 'disconnected'
 }
 function applyTrayImage(): void {

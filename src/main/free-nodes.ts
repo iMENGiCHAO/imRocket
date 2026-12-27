@@ -32,6 +32,8 @@ export function isAllowedFreeSourceUrl(url: string): boolean {
   let u: URL
   try { u = new URL(String(url || '').trim()) } catch { return false }
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return false
+  // 免费源链接不允许内嵌账号密码，避免凭据写入配置或日志
+  if (u.username || u.password) return false
   const host = u.hostname.toLowerCase()
   if (process.env.IMROCKET_ALLOW_LOCAL_FREE_SOURCES === '1' && (host === '127.0.0.1' || host === 'localhost' || host === '::1')) return true
   if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) return false

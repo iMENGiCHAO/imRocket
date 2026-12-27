@@ -2073,6 +2073,8 @@ export const EN_DICT: Record<string, string> = {
   "采集免费节点": "Fetch Free Nodes",
   "采集中…": "Collecting…",
   "延迟过滤（开启后采集时测活，只保留低于阈值的节点）": "Latency filter (probes nodes during fetch and keeps those below the threshold)",
+  "延迟过滤（采集时自动测活剔除超时节点；选择阈值会同时限制延迟上限）": "Latency filter (live-probes and removes dead nodes on fetch; setting a threshold also caps latency)",
+  "仅测活（不限延迟）": "Probe only (no latency limit)",
   "不过滤": "No filter",
   "免费节点来自公开共享，稳定性与隐私无法保证，请勿用于登录或支付等敏感场景。": "Free nodes come from public sharing; stability and privacy are not guaranteed — avoid login or payment.",
   "免费节点采集失败": "Failed to collect free nodes",

@@ -163,6 +163,9 @@ test('无路径且带显式端口的 http URL 识别为 HTTP 代理节点内容'
   eq(m.parseSubscriptionText(r.value).proxies[0].type, 'http')
 })
 test('带账号密码的 https 代理链接识别为节点内容', () => {
+  eq(m.detectImportInput('https://sub.example.com:8443').kind, 'url')
+  eq(m.detectImportInput('https://sub.example.com:8443/').kind, 'url')
+  eq(m.detectImportInput('http://proxy.example.com:8080').kind, 'url')
   eq(m.detectImportInput('https://user:pass@proxy.example.com:443').kind, 'content')
 })
 test('节点 URI / 多行链接 / base64 / Clash YAML 识别为内容', () => {

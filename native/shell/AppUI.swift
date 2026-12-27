@@ -674,7 +674,7 @@ struct MainShellView: View {
         case .nodes:
             NodesTabView(engine: engine, wideMode: wideMode)
         case .conns:
-            ConnectionsTabView(engine: engine)
+            ConnectionsTabView(engine: engine, wideMode: wideMode)
         case .subs:
             SubsTabView(engine: engine, wideMode: wideMode)
         case .settings:
@@ -709,8 +709,26 @@ struct MainShellView: View {
 
 struct ConnectionsTabView: View {
     @ObservedObject var engine: NativeEngine
+    var wideMode: Bool = false
     @State private var query = ""
     @State private var toastMsg = ""
+    @State private var customRules: [String] = []
+    @State private var ruleOpen = false
+    @State private var ruleOriginal: String? = nil
+    @State private var ruleType = "DOMAIN-SUFFIX"
+    @State private var ruleValue = ""
+    @State private var ruleTarget = "PROXY"
+    @State private var ruleError = ""
+    @State private var ruleSaving = false
+
+    private let ruleTypeOptions: [(String, String)] = [
+        ("DOMAIN-SUFFIX", "域名后缀（含子域名）"),
+        ("DOMAIN", "精确域名"),
+        ("DOMAIN-KEYWORD", "域名关键字"),
+        ("IP-CIDR", "IPv4 / IPv4 段"),
+        ("IP-CIDR6", "IPv6 / IPv6 段"),
+        ("PROCESS-NAME", "进程名")
+    ]
 
     private var filtered: [ConnectionRow] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
@@ -780,7 +798,18 @@ struct ConnectionsTabView: View {
         .coordinateSpace(name: "imrocketScroll")
         .background(XTheme.pageBg)
         .xToast($toastMsg)
-        .onAppear { engine.fetchConnections() }
+        .overlay {
+            if ruleOpen {
+                XModalHost(wideMode: wideMode, maxWidth: 480, maxHeight: 560, onClose: { if !ruleSaving { ruleOpen = false } }) {
+                    ruleEditorView
+                }
+            }
+        }
+        .animation(.spring(response: 0.30, dampingFraction: 0.86), value: ruleOpen)
+        .onAppear {
+            engine.fetchConnections()
+            loadCustomRules()
+        }
         .onDisappear { engine.uiConnectionRows = [] }
         .task {
             while !Task.isCancelled {
@@ -792,7 +821,8 @@ struct ConnectionsTabView: View {
     }
 
     private func connectionRow(_ r: ConnectionRow) -> some View {
-        HStack(alignment: .top, spacing: 10) {
+        let hitRule = customRule(for: r)
+        return HStack(alignment: .top, spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(r.port.isEmpty ? r.host : r.host + ":\(r.port)")
                     .font(.system(size: 13, weight: .semibold))
@@ -819,16 +849,236 @@ struct ConnectionsTabView: View {
                     }
                 }
                 .buttonStyle(XSecondaryButtonStyle(height: 26))
-                Button("＋规则") {
-                    engine.addCustomRule(forHost: r.host) { ok, msg in
-                        toastMsg = msg
-                    }
+                Button(hitRule == nil ? "＋规则" : "编辑规则") {
+                    openRuleEditor(for: r)
                 }
                 .buttonStyle(XSecondaryButtonStyle(height: 26))
-                .help("为这个域名添加 DOMAIN-SUFFIX 规则并立即热载")
+                .help(hitRule == nil ? "为这个连接添加分流规则：可选匹配方式与代理 / 直连 / 拦截" : "直接编辑命中当前连接的自定义规则")
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 10)
+    }
+
+    // MARK: 规则识别 / 编辑
+
+    private func normalizedRuleType(_ raw: String) -> String {
+        let k = raw.uppercased().replacingOccurrences(of: "-", with: "").replacingOccurrences(of: "_", with: "")
+        switch k {
+        case "DOMAIN": return "DOMAIN"
+        case "DOMAINSUFFIX": return "DOMAIN-SUFFIX"
+        case "DOMAINKEYWORD": return "DOMAIN-KEYWORD"
+        case "IPCIDR": return "IP-CIDR"
+        case "IPCIDR6": return "IP-CIDR6"
+        case "PROCESSNAME": return "PROCESS-NAME"
+        default: return raw.uppercased()
+        }
+    }
+
+    private func customRule(for row: ConnectionRow) -> String? {
+        let text = row.rule.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        let comps = text.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true).map(String.init)
+        guard let first = comps.first else { return nil }
+        let type = normalizedRuleType(first)
+        let payload = comps.count > 1 ? comps[1].trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        for rule in customRules {
+            let parts = rule.split(separator: ",", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+            guard parts.count >= 3 else { continue }
+            if parts[0].uppercased() == type && parts[1].caseInsensitiveCompare(payload) == .orderedSame { return rule }
+        }
+        return nil
+    }
+
+    private func loadCustomRules() {
+        engine.loadCustomRules { rules in self.customRules = rules }
+    }
+
+    private func openRuleEditor(for row: ConnectionRow) {
+        ruleError = ""
+        if let existing = customRule(for: row) {
+            ruleOriginal = existing
+            let parts = existing.split(separator: ",", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+            ruleType = parts.count > 0 ? parts[0].uppercased() : "DOMAIN-SUFFIX"
+            ruleValue = parts.count > 1 ? parts[1] : row.host
+            ruleTarget = parts.count > 2 ? parts[2].uppercased() : "PROXY"
+        } else {
+            ruleOriginal = nil
+            let h = row.host.trimmingCharacters(in: .whitespacesAndNewlines)
+            let isV6 = h.contains(":")
+            let isV4 = h.range(of: "^[0-9]{1,3}(\\.[0-9]{1,3}){3}$", options: .regularExpression) != nil
+            ruleType = isV6 ? "IP-CIDR6" : (isV4 ? "IP-CIDR" : "DOMAIN-SUFFIX")
+            if isV6 && !h.contains("/") { ruleValue = h + "/128" }
+            else if isV4 && !h.contains("/") { ruleValue = h + "/32" }
+            else { ruleValue = h }
+            ruleTarget = "PROXY"
+        }
+        ruleOpen = true
+    }
+
+    private var rulePreview: String {
+        let built = RouteRuleDraft.build(type: ruleType, value: ruleValue, target: ruleTarget)
+        if let r = built.rule { return r }
+        return "\(ruleType),\(ruleValue.isEmpty ? "…" : ruleValue),\(ruleTarget)"
+    }
+
+    private func saveRuleDraft() {
+        guard !ruleSaving else { return }
+        ruleError = ""
+        let built = RouteRuleDraft.build(type: ruleType, value: ruleValue, target: ruleTarget)
+        if let err = built.error { ruleError = err; return }
+        ruleSaving = true
+        engine.saveCustomRule(type: ruleType, value: ruleValue, target: ruleTarget, originalRule: ruleOriginal) { ok, msg in
+            ruleSaving = false
+            if ok {
+                ruleOpen = false
+                toastMsg = msg
+                loadCustomRules()
+                engine.fetchConnections()
+            } else {
+                ruleError = msg.isEmpty ? "保存失败，已回滚原规则" : msg
+            }
+        }
+    }
+
+    private var ruleEditorTitle: String {
+        ruleOriginal == nil ? "添加分流规则" : "编辑分流规则"
+    }
+
+    private var ruleSaveButtonTitle: String {
+        ruleSaving ? "保存中…" : "保存并生效"
+    }
+
+    @ViewBuilder
+    private var ruleEditorHeader: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(ruleEditorTitle).font(.system(size: 18, weight: .bold))
+            Text("选择匹配方式和流量去向；保存后规则置顶并立即热载，无需重启连接")
+                .font(.system(size: 11.5)).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var ruleTypeSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("匹配方式").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(.secondary)
+            Picker("匹配方式", selection: $ruleType) {
+                ForEach(ruleTypeOptions, id: \.0) { opt in
+                    Text(opt.1).tag(opt.0)
+                }
+            }
+            .pickerStyle(.menu).labelsHidden().disabled(ruleSaving)
+        }
+    }
+
+    private var ruleValueSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("匹配内容").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(.secondary)
+            TextField(ruleValuePlaceholder, text: $ruleValue)
+                .textFieldStyle(.roundedBorder)
+                .disabled(ruleSaving)
+                .onSubmit { saveRuleDraft() }
+            Text(ruleValueHint).font(.system(size: 10.5)).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var ruleTargetSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("流量去向").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(.secondary)
+            Picker("流量去向", selection: $ruleTarget) {
+                Text("代理 PROXY").tag("PROXY")
+                Text("直连 DIRECT").tag("DIRECT")
+                Text("拦截 REJECT").tag("REJECT")
+            }
+            .pickerStyle(.segmented).labelsHidden().disabled(ruleSaving)
+            Text("代理：走当前代理组；直连：不经过内核节点；拦截：直接拒绝请求。")
+                .font(.system(size: 10.5)).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var rulePreviewSection: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text("生效规则预览").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(.secondary)
+            Text(rulePreview)
+                .font(.system(size: 12, weight: .medium))
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(10)
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            Text("规则会置于自定义规则最前；同匹配方式的旧规则会被替换，确保新去向立即生效。")
+                .font(.system(size: 10.5)).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder
+    private var ruleErrorBanner: some View {
+        if !ruleError.isEmpty {
+            HStack(alignment: .top, spacing: 7) {
+                Image(systemName: "exclamationmark.circle.fill").font(.system(size: 13)).foregroundStyle(.red)
+                Text(ruleError).font(.system(size: 12)).foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                Spacer(minLength: 0)
+            }
+            .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+    }
+
+    private var ruleEditorForm: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                ruleTypeSection
+                ruleValueSection
+                ruleTargetSection
+                rulePreviewSection
+                ruleErrorBanner
+            }
+            .padding(.vertical, 1)
+        }
+        .frame(maxHeight: 340)
+    }
+
+    private var ruleEditorFooter: some View {
+        HStack(spacing: 10) {
+            Spacer(minLength: 0)
+            Button("取消") { if !ruleSaving { ruleOpen = false } }
+                .buttonStyle(XSecondaryButtonStyle(height: 36)).disabled(ruleSaving)
+            Button(ruleSaveButtonTitle) { saveRuleDraft() }
+                .buttonStyle(XPrimaryButtonStyle(height: 36)).disabled(ruleSaving)
+        }
+    }
+
+    private var ruleEditorView: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ruleEditorHeader
+            ruleEditorForm
+            ruleEditorFooter
+        }
+        .padding(18)
+        .onExitCommand { if !ruleSaving { ruleOpen = false } }
+    }
+
+    private var ruleValuePlaceholder: String {
+        switch ruleType {
+        case "IP-CIDR": return "例如 203.0.113.8 或 203.0.113.0/24"
+        case "IP-CIDR6": return "例如 2001:db8::1 或 2001:db8::/32"
+        case "PROCESS-NAME": return "例如 Telegram 或 curl"
+        case "DOMAIN-KEYWORD": return "例如 example"
+        default: return "例如 example.com"
+        }
+    }
+
+    private var ruleValueHint: String {
+        switch ruleType {
+        case "DOMAIN-SUFFIX": return "匹配该域名及其全部子域名，自动转为小写并去掉 *./ 前缀。"
+        case "DOMAIN": return "只匹配这一个精确域名。"
+        case "DOMAIN-KEYWORD": return "域名中包含该关键字即命中。"
+        case "IP-CIDR", "IP-CIDR6": return "不写前缀长度时自动补 /32（IPv4）或 /128（IPv6），也可填写网段。"
+        case "PROCESS-NAME": return "按发起连接的进程名匹配，例如某个应用。"
+        default: return ""
+        }
     }
 }
 
@@ -2234,6 +2484,19 @@ struct SubsTabView: View {
     @State private var confirmRemoveName = ""
     @State private var freeBusy = false
     @State private var freeMaxDelay = 0
+    @State private var freeSourcesOpen = false
+    @State private var freeSources: [[String: Any]] = []
+    @State private var freeSourcesLoading = false
+    @State private var freeSourcesBusy = false
+    @State private var freeSourcesError = ""
+    @State private var freeFormOpen = false
+    @State private var freeEditIndex: Int? = nil
+    @State private var freeFormName = ""
+    @State private var freeFormUrl = ""
+    @State private var freeFormError = ""
+    @State private var freeFormBusy = false
+    @State private var freeTestingUrl = ""
+    @State private var freeTestResults: [String: [String: Any]] = [:]
 
     private var freePoolSub: [String: Any]? {
         subs.first { ($0["id"] as? String) == "free-pool" }
@@ -2243,6 +2506,9 @@ struct SubsTabView: View {
     }
     private var freePoolUpdated: String {
         String((freePoolSub?["updatedAt"] as? String) ?? "")
+    }
+    private var enabledFreeSourceCount: Int {
+        freeSources.filter { (($0["enabled"] as? Bool) ?? true) }.count
     }
 
     var body: some View {
@@ -2257,10 +2523,18 @@ struct SubsTabView: View {
                         }
                         VStack(alignment: .leading, spacing: 2) {
                             Text("免费节点池").font(.system(size: 14.5, weight: .semibold))
-                            Text(freePoolCount > 0 ? "已采集 \(freePoolCount) 个节点" : "聚合公开免费订阅源，去重校验后加入可用节点")
+                            Text(freeSourceSummary)
                                 .font(.system(size: 11.5)).foregroundStyle(.secondary)
+                                .lineLimit(1).truncationMode(.middle)
                         }
                         Spacer()
+                        Button {
+                            openFreeSources()
+                        } label: {
+                            Text("管理采集源").font(.system(size: 12, weight: .semibold))
+                        }
+                        .buttonStyle(XSecondaryButtonStyle(height: 30))
+                        .disabled(freeBusy)
                         Button {
                             runFreePool()
                         } label: {
@@ -2273,7 +2547,7 @@ struct SubsTabView: View {
                     HStack(spacing: 8) {
                         Text("延迟过滤").font(.system(size: 11.5)).foregroundStyle(.secondary)
                         Picker("延迟过滤", selection: $freeMaxDelay) {
-                            Text("不过滤").tag(0)
+                            Text("仅测活").tag(0)
                             Text("≤ 300ms").tag(300)
                             Text("≤ 500ms").tag(500)
                             Text("≤ 800ms").tag(800)
@@ -2282,7 +2556,7 @@ struct SubsTabView: View {
                         .pickerStyle(.menu).labelsHidden().frame(width: 130)
                         Spacer()
                     }
-                    Text("免费节点来自公开共享，稳定性与隐私无法保证，请勿用于登录或支付等敏感场景。")
+                    Text("采集时会自动测活并剔除超时节点；\"仅测活\"不限延迟，选择阈值则同时限制延迟上限。免费节点来自公开共享，请勿用于登录或支付等敏感场景。")
                         .font(.system(size: 10.5)).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -2355,11 +2629,17 @@ struct SubsTabView: View {
         }
         .coordinateSpace(name: "imrocketScroll")
         .background(XTheme.pageBg)
-        .onAppear { reload() }
+        .onAppear {
+            reload()
+            loadFreeSources()
+        }
         .refreshable {
             await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
                 engine.updateAllSubscriptions { _, _ in self.reload(); cont.resume() }
             }
+        }
+        .onChange(of: freeMaxDelay) { v in
+            engine.saveFreeSources(nil, maxDelayMs: v) { _, _ in }
         }
         .xToast($toastMsg)
         .overlay {
@@ -2367,10 +2647,17 @@ struct SubsTabView: View {
                 XModalHost(wideMode: wideMode, maxWidth: 440, maxHeight: 460, onClose: { if !busy { closeForm() } }) {
                     subscriptionFormView
                 }
+            } else if freeSourcesOpen {
+                XModalHost(wideMode: wideMode, maxWidth: 540, maxHeight: 620, onClose: {
+                    if !freeSourcesBusy && freeTestingUrl.isEmpty && !freeFormBusy { freeSourcesOpen = false }
+                }) {
+                    freeSourcesView
+                }
             }
         }
         .animation(.spring(response: 0.30, dampingFraction: 0.86), value: addOpen)
         .animation(.spring(response: 0.30, dampingFraction: 0.86), value: editTarget?["id"] as? String)
+        .animation(.spring(response: 0.30, dampingFraction: 0.86), value: freeSourcesOpen)
         .alert("移除这个订阅？", isPresented: Binding(get: { confirmRemoveId != nil }, set: { if !$0 { confirmRemoveId = nil } })) {
             Button("取消", role: .cancel) { confirmRemoveId = nil }
             Button("移除", role: .destructive) {
@@ -2455,9 +2742,20 @@ struct SubsTabView: View {
         .onExitCommand { if !busy { closeForm() } }
     }
 
+    private var freeSourceSummary: String {
+        if freePoolCount > 0 {
+            return "已采集 \(freePoolCount) 个节点 · \(enabledFreeSourceCount)/\(freeSources.count) 个采集源启用"
+        }
+        if !freeSources.isEmpty {
+            return "聚合公开免费订阅源 · \(enabledFreeSourceCount)/\(freeSources.count) 个采集源启用"
+        }
+        return "聚合公开免费订阅源，可手动添加和管理采集源"
+    }
+
     private func openAddForm() {
         formName = ""; formUrl = ""; formError = ""
         editTarget = nil
+        freeSourcesOpen = false
         addOpen = true
     }
 
@@ -2466,6 +2764,7 @@ struct SubsTabView: View {
         formUrl = (item["url"] as? String) ?? ""
         formError = ""
         addOpen = false
+        freeSourcesOpen = false
         editTarget = item
     }
 
@@ -2542,11 +2841,375 @@ struct SubsTabView: View {
     private func runFreePool() {
         guard !freeBusy else { return }
         freeBusy = true
-        engine.refreshFreePool(maxDelayMs: freeMaxDelay) { ok, msg, count in
+        engine.refreshFreePool(maxDelayMs: freeMaxDelay) { ok, msg, count, detail in
             freeBusy = false
-            toastMsg = ok ? "免费节点池已更新：\(count) 个节点" : "免费节点采集失败：\(msg)"
+            toastMsg = ok ? "免费节点池已更新：\(count) 个节点\(detail)" : "免费节点采集失败：\(msg)"
             reload()
+            loadFreeSources()
         }
+    }
+
+    // MARK: 免费源管理（添加 / 编辑 / 开关 / 单源测试 / 删除 / 恢复默认）
+
+    private func loadFreeSources() {
+        freeSourcesLoading = true
+        engine.loadFreeSources { obj, err in
+            freeSourcesLoading = false
+            guard let obj else {
+                if !err.isEmpty { freeSourcesError = err }
+                return
+            }
+            freeSources = (obj["sources"] as? [[String: Any]]) ?? []
+            let md = (obj["maxDelayMs"] as? Int) ?? (obj["maxDelayMs"] as? NSNumber)?.intValue ?? 0
+            if md != freeMaxDelay { freeMaxDelay = md }
+            freeSourcesError = ""
+        }
+    }
+
+    private func openFreeSources() {
+        addOpen = false
+        editTarget = nil
+        freeSourcesOpen = true
+        freeSourcesError = ""
+        freeFormOpen = false
+        freeFormError = ""
+        freeTestResults = [:]
+        loadFreeSources()
+    }
+
+    private func openFreeForm(edit index: Int? = nil) {
+        freeEditIndex = index
+        if let i = index, i >= 0, i < freeSources.count {
+            freeFormName = String((freeSources[i]["name"] as? String) ?? "")
+            freeFormUrl = String((freeSources[i]["url"] as? String) ?? "")
+        } else {
+            freeFormName = ""
+            freeFormUrl = ""
+        }
+        freeFormError = ""
+        freeFormOpen = true
+    }
+
+    private func persistFreeSources(_ list: [[String: Any]], successToast: String, completion: (() -> Void)? = nil) {
+        freeSourcesBusy = true
+        engine.saveFreeSources(list) { ok, msg in
+            freeSourcesBusy = false
+            if ok {
+                freeSources = list
+                if !successToast.isEmpty { toastMsg = successToast }
+                loadFreeSources()
+                completion?()
+            } else {
+                let text = msg.isEmpty ? "保存免费源失败，请稍后重试" : msg
+                if freeFormOpen { freeFormError = text } else { freeSourcesError = text }
+                toastMsg = text
+                loadFreeSources()
+            }
+        }
+    }
+
+    private func toggleFreeSource(_ index: Int) {
+        guard !freeSourcesBusy, index >= 0, index < freeSources.count else { return }
+        var list = freeSources
+        let enabled = (list[index]["enabled"] as? Bool) ?? true
+        list[index]["enabled"] = !enabled
+        persistFreeSources(list, successToast: enabled ? "已停用该采集源" : "已启用该采集源")
+    }
+
+    private func deleteFreeSource(_ index: Int) {
+        guard !freeSourcesBusy, index >= 0, index < freeSources.count else { return }
+        var list = freeSources
+        let removed = String((list[index]["name"] as? String) ?? "采集源")
+        list.remove(at: index)
+        persistFreeSources(list, successToast: "已删除采集源：\(removed)")
+    }
+
+    private func saveFreeForm() {
+        guard !freeFormBusy, !freeSourcesBusy else { return }
+        freeFormError = ""
+        var name = freeFormName.trimmingCharacters(in: .whitespacesAndNewlines)
+        var url = freeFormUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        if url.isEmpty { freeFormError = "请填写免费源链接"; return }
+        if url.rangeOfCharacter(from: .whitespacesAndNewlines) != nil { freeFormError = "免费源链接中不能包含空格或换行"; return }
+        if url.hasPrefix("//") { url = "https:" + url }
+        let lower = url.lowercased()
+        if !lower.hasPrefix("http://") && !lower.hasPrefix("https://") { freeFormError = "源地址需以 http:// 或 https:// 开头"; return }
+        guard let u = URL(string: url), let host = u.host, !host.isEmpty else { freeFormError = "源地址格式不正确，请检查后重试"; return }
+        if name.isEmpty { name = host }
+        let editingIndex = freeEditIndex
+        let skipIndex = editingIndex ?? -1
+        for (i, item) in freeSources.enumerated() where i != skipIndex {
+            if String((item["url"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == url {
+                freeFormError = "该链接已在采集源列表中，无需重复添加"; return
+            }
+        }
+        var oldUrl = ""
+        if let i = editingIndex, i >= 0, i < freeSources.count {
+            oldUrl = String((freeSources[i]["url"] as? String) ?? "")
+        }
+        // 新增或改动链接时先真实抓取解析，验证源可用后再入库，避免把死源写进列表
+        if editingIndex == nil || oldUrl != url {
+            freeFormBusy = true
+            engine.testFreeSource(url: url) { ok, count, ms, msg in
+                freeFormBusy = false
+                freeTestResults[url] = ["ok": ok, "count": count, "ms": ms, "error": msg]
+                if !ok {
+                    freeFormError = "该链接不可用：" + (msg.isEmpty ? "未解析到节点" : msg)
+                    return
+                }
+                var list = freeSources
+                if let i = editingIndex, i >= 0, i < list.count {
+                    var item = list[i]
+                    item["name"] = name
+                    item["url"] = url
+                    list[i] = item
+                } else {
+                    list.append(["id": "", "name": name, "url": url, "enabled": true])
+                }
+                persistFreeSources(list, successToast: editingIndex == nil ? "已添加采集源：\(count) 个节点" : "采集源已保存") {
+                    freeFormOpen = false
+                    freeEditIndex = nil
+                }
+            }
+        } else if let i = editingIndex, i >= 0, i < freeSources.count {
+            var list = freeSources
+            var item = list[i]
+            item["name"] = name
+            list[i] = item
+            persistFreeSources(list, successToast: "采集源已保存") {
+                freeFormOpen = false
+                freeEditIndex = nil
+            }
+        }
+    }
+
+    private func testFreeSourceRow(_ url: String) {
+        guard freeTestingUrl.isEmpty else { return }
+        freeTestingUrl = url
+        engine.testFreeSource(url: url) { ok, count, ms, msg in
+            freeTestingUrl = ""
+            freeTestResults[url] = ["ok": ok, "count": count, "ms": ms, "error": msg]
+            toastMsg = ok ? "该源可用：\(count) 个节点（\(ms)ms）" : "该源不可用：\(msg)"
+        }
+    }
+
+    private func resetFreeSources() {
+        guard !freeSourcesBusy else { return }
+        freeSourcesBusy = true
+        engine.resetFreeSources { ok, msg in
+            freeSourcesBusy = false
+            if ok {
+                toastMsg = "已恢复默认免费源"
+                freeFormOpen = false
+                freeEditIndex = nil
+                loadFreeSources()
+            } else {
+                freeSourcesError = msg.isEmpty ? "恢复默认失败" : msg
+            }
+        }
+    }
+
+    private func freeSourceStatus(_ item: [String: Any]) -> (text: String, ok: Bool?, testing: Bool) {
+        let url = String((item["url"] as? String) ?? "")
+        if !url.isEmpty, freeTestingUrl == url { return ("测试中…", nil, true) }
+        let report: [String: Any]? = freeTestResults[url] ?? (item["last"] as? [String: Any])
+        if let r = report {
+            let ok = (r["ok"] as? Bool) ?? false
+            let count = (r["count"] as? Int) ?? (r["count"] as? NSNumber)?.intValue ?? 0
+            let ms = (r["ms"] as? Int) ?? (r["ms"] as? NSNumber)?.intValue ?? 0
+            if ok {
+                return ("\(freeTestResults[url] != nil ? "测试" : "上次")：\(count) 个节点" + (ms > 0 ? " · \(ms)ms" : ""), true, false)
+            }
+            let err = String((r["error"] as? String) ?? "")
+            return ((freeTestResults[url] != nil ? "测试失败：" : "上次失败：") + (err.isEmpty ? "未解析到节点" : err), false, false)
+        }
+        return (((item["enabled"] as? Bool) ?? true) ? "待采集" : "已停用", nil, false)
+    }
+
+    private func freeStatusColor(_ ok: Bool?) -> Color {
+        if ok == true { return XTheme.blue }
+        if ok == false { return Color.red }
+        return Color.secondary
+    }
+
+    private var freeFormHeaderHint: String {
+        freeFormWillTest ? "保存前会自动测试链接" : "仅更新名称，不改变链接"
+    }
+
+    private var freeFormSaveTitle: String {
+        if freeFormBusy { return "测试并保存中…" }
+        return freeFormWillTest ? "测试并保存" : "保存"
+    }
+
+    @ViewBuilder
+    private var freeSourcesHeader: some View {
+        HStack(alignment: .top) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("管理采集源").font(.system(size: 18, weight: .bold))
+                Text("手动添加、编辑、测试或停用免费节点源头；采集时只抓取已启用的源，去重校验后加入免费节点池")
+                    .font(.system(size: 11.5)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            Button("添加源") { openFreeForm(edit: nil) }
+                .buttonStyle(XPrimaryButtonStyle(height: 30))
+                .disabled(freeSourcesBusy || freeFormBusy)
+        }
+    }
+
+    @ViewBuilder
+    private var freeSourcesErrorBanner: some View {
+        if !freeSourcesError.isEmpty {
+            Text(freeSourcesError)
+                .font(.system(size: 11.5)).foregroundStyle(.red)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(9).frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        }
+    }
+
+    @ViewBuilder
+    private var freeSourcesEmptyState: some View {
+        if freeSourcesLoading && freeSources.isEmpty {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("正在读取采集源…").font(.system(size: 12)).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .center).padding(.vertical, 24)
+        } else if freeSources.isEmpty {
+            VStack(spacing: 8) {
+                Image(systemName: "tray").font(.system(size: 24)).foregroundStyle(.secondary)
+                Text("当前没有采集源，请添加或恢复默认源").font(.system(size: 12)).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity).padding(.vertical, 24)
+        }
+    }
+
+    @ViewBuilder
+    private var freeSourcesList: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                freeSourcesEmptyState
+                if !freeSources.isEmpty {
+                    ForEach(Array(freeSources.enumerated()), id: \.offset) { idx, item in
+                        freeSourceRow(idx, item)
+                    }
+                }
+                if freeFormOpen { freeSourceForm }
+            }
+            .padding(.vertical, 1)
+        }
+        .frame(maxHeight: 340)
+    }
+
+    @ViewBuilder
+    private var freeSourcesFooter: some View {
+        HStack(spacing: 10) {
+            Button("恢复默认源") { resetFreeSources() }
+                .buttonStyle(XSecondaryButtonStyle(height: 34))
+                .disabled(freeSourcesBusy || freeFormBusy || !freeTestingUrl.isEmpty)
+            Spacer(minLength: 0)
+            Button("完成") { freeSourcesOpen = false }
+                .buttonStyle(XPrimaryButtonStyle(height: 34))
+                .disabled(freeSourcesBusy || freeFormBusy || !freeTestingUrl.isEmpty)
+        }
+        Text("采集时会自动测活并剔除超时节点；\"仅测活\"不限延迟，选择阈值则同时限制延迟上限。免费节点来自公开共享，请勿用于登录或支付等敏感场景。")
+            .font(.system(size: 10.5)).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var freeSourcesView: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            freeSourcesHeader
+            freeSourcesErrorBanner
+            freeSourcesList
+            freeSourcesFooter
+        }
+        .padding(18)
+        .onExitCommand { if !freeSourcesBusy && freeTestingUrl.isEmpty && !freeFormBusy { freeSourcesOpen = false } }
+    }
+
+    private func freeSourceRow(_ index: Int, _ item: [String: Any]) -> some View {
+        let enabled = (item["enabled"] as? Bool) ?? true
+        let url = String((item["url"] as? String) ?? "")
+        let name = String((item["name"] as? String) ?? url)
+        let st = freeSourceStatus(item)
+        return HStack(alignment: .top, spacing: 8) {
+            freeSourceToggle(index, enabled: enabled)
+            freeSourceRowInfo(name: name, url: url, statusText: st.text, statusOk: st.ok)
+            Spacer(minLength: 4)
+            freeSourceRowActions(index, url: url)
+        }
+        .padding(10)
+        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(XTheme.hairline, lineWidth: 0.5))
+        .opacity(enabled ? 1 : 0.62)
+    }
+
+    private func freeSourceToggle(_ index: Int, enabled: Bool) -> some View {
+        Button { toggleFreeSource(index) } label: {
+            Image(systemName: enabled ? "checkmark.circle.fill" : "circle")
+                .font(.system(size: 16)).foregroundStyle(enabled ? XTheme.blue : Color.secondary)
+        }
+        .buttonStyle(.plain).disabled(freeSourcesBusy).help(enabled ? "停用该采集源" : "启用该采集源")
+    }
+
+    private func freeSourceRowInfo(name: String, url: String, statusText: String, statusOk: Bool?) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(name).font(.system(size: 12.5, weight: .semibold)).lineLimit(1)
+            Text(url).font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            Text(statusText).font(.system(size: 10.5)).foregroundStyle(freeStatusColor(statusOk)).lineLimit(2)
+        }
+    }
+
+    private func freeSourceRowActions(_ index: Int, url: String) -> some View {
+        HStack(spacing: 5) {
+            Button(freeTestingUrl == url ? "…" : "测试") { testFreeSourceRow(url) }
+                .buttonStyle(XSecondaryButtonStyle(height: 24))
+                .disabled(!freeTestingUrl.isEmpty || freeSourcesBusy)
+            Button("编辑") { openFreeForm(edit: index); freeSourcesError = "" }
+                .buttonStyle(XSecondaryButtonStyle(height: 24))
+                .disabled(freeSourcesBusy || freeFormBusy)
+            Button("删除") { deleteFreeSource(index) }
+                .buttonStyle(XSecondaryButtonStyle(height: 24))
+                .disabled(freeSourcesBusy || freeFormBusy)
+        }
+    }
+
+    @ViewBuilder
+    private var freeSourceForm: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(freeEditIndex == nil ? "添加采集源" : "编辑采集源").font(.system(size: 12.5, weight: .semibold))
+                Spacer()
+                Text(freeFormHeaderHint).font(.system(size: 10.5)).foregroundStyle(.secondary)
+            }
+            TextField("名称（可选，默认取域名）", text: $freeFormName)
+                .textFieldStyle(.roundedBorder).disabled(freeFormBusy)
+            TextField("https:// 免费节点源（订阅 / Base64 / Clash YAML）", text: $freeFormUrl)
+                .textFieldStyle(.roundedBorder).disabled(freeFormBusy)
+            if !freeFormError.isEmpty {
+                Text(freeFormError).font(.system(size: 11)).foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 8) {
+                Spacer()
+                Button("取消") { freeFormOpen = false; freeEditIndex = nil; freeFormError = "" }
+                    .buttonStyle(XSecondaryButtonStyle(height: 28)).disabled(freeFormBusy)
+                Button(freeFormSaveTitle) { saveFreeForm() }
+                    .buttonStyle(XPrimaryButtonStyle(height: 28)).disabled(freeFormBusy || freeSourcesBusy)
+            }
+        }
+        .padding(10)
+        .background(XTheme.blue.opacity(0.07), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(XTheme.blue.opacity(0.25), lineWidth: 0.8))
+    }
+
+    private var freeFormWillTest: Bool {
+        guard let i = freeEditIndex else { return true }
+        guard i >= 0, i < freeSources.count else { return true }
+        let currentURL = String((freeSources[i]["url"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return currentURL != freeFormUrl.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func refreshAll() {
@@ -3268,7 +3931,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         engine.openStudioPresenter = { [weak self] args in self?.openStudioFromShell(extraArgs: args) }
         reloadHotkeys()
 
-        // 菜单栏图标：统一使用蓝色火箭品牌图标，通网后整体转为红色火箭
+        // 菜单栏图标：统一使用品牌火箭 LOGO；连接生效后只把白色火箭主体变红，浅蓝圆角背景保持原色
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem = item
         if let btn = item.button {

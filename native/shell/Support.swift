@@ -39,6 +39,99 @@ enum EnvPaths {
     }
 }
 
+// MARK: - 分流规则草稿（实时连接页添加/编辑规则共用，纯逻辑便于单测）
+
+struct RouteRuleBuildResult {
+    let rule: String?
+    let type: String
+    let value: String
+    let error: String?
+}
+
+enum RouteRuleDraft {
+    static let types = ["DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD", "IP-CIDR", "IP-CIDR6", "PROCESS-NAME"]
+    static let targets = ["PROXY", "DIRECT", "REJECT"]
+
+    private static func validIPv4(_ host: String) -> Bool {
+        var addr = in_addr()
+        return host.withCString { inet_pton(AF_INET, $0, &addr) } == 1
+    }
+
+    private static func validIPv6(_ host: String) -> Bool {
+        var addr = in6_addr()
+        return host.withCString { inet_pton(AF_INET6, $0, &addr) } == 1
+    }
+
+    /// 校验并归一化一条规则：域名自动小写/去通配前缀，IP 自动补齐 /32 或 /128 并按地址族纠正类型
+    static func build(type: String, value: String, target: String) -> RouteRuleBuildResult {
+        let t = type.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        var v = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tg = target.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        func fail(_ msg: String, _ t2: String) -> RouteRuleBuildResult {
+            RouteRuleBuildResult(rule: nil, type: t2, value: v, error: msg)
+        }
+        guard types.contains(t) else { return fail("不支持的规则类型", t) }
+        guard targets.contains(tg) else { return fail("规则目标只支持代理 / 直连 / 拦截", t) }
+        guard !v.isEmpty else { return fail("匹配内容不能为空", t) }
+        if v.contains(",") || v.rangeOfCharacter(from: .newlines) != nil { return fail("匹配内容不能包含逗号或换行", t) }
+        if t == "PROCESS-NAME" {
+            return RouteRuleBuildResult(rule: "\(t),\(v),\(tg)", type: t, value: v, error: nil)
+        }
+        if v.contains("://") {
+            if let u = URL(string: v), let h = u.host, !h.isEmpty { v = h } else { return fail("地址格式不正确", t) }
+        }
+        if t == "IP-CIDR" || t == "IP-CIDR6" {
+            if v.hasPrefix("[") && v.hasSuffix("]") { v = String(v.dropFirst().dropLast()) }
+            if v.rangeOfCharacter(from: .whitespaces) != nil { return fail("IP 地址不能包含空格", t) }
+            let parts = v.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+            if parts.count > 2 { return fail("IP 段格式应为 IP/前缀长度", t) }
+            var host = parts[0]
+            if host.hasPrefix("[") && host.hasSuffix("]") { host = String(host.dropFirst().dropLast()) }
+            if host.contains("%") { host = String(host.split(separator: "%").first ?? "") }
+            let isV6 = host.contains(":")
+            let actualType = isV6 ? "IP-CIDR6" : "IP-CIDR"
+            guard isV6 ? validIPv6(host) : validIPv4(host) else { return fail("IP 地址不合法", actualType) }
+            let maxBits = isV6 ? 128 : 32
+            var prefix = maxBits
+            if parts.count == 2 {
+                guard !parts[1].isEmpty, parts[1].allSatisfy({ $0.isNumber }), let n = Int(parts[1]), n >= 0, n <= maxBits else {
+                    return fail("前缀长度必须在 0-\(maxBits)", actualType)
+                }
+                prefix = n
+            }
+            let clean = "\(host)/\(prefix)"
+            return RouteRuleBuildResult(rule: "\(actualType),\(clean),\(tg)", type: actualType, value: clean, error: nil)
+        }
+        v = v.lowercased()
+        if t == "DOMAIN-SUFFIX" {
+            while v.hasPrefix("*.") || v.hasPrefix(".") {
+                v = String(v.dropFirst(v.hasPrefix("*.") ? 2 : 1))
+            }
+        }
+        if v.rangeOfCharacter(from: .whitespaces) != nil || v.contains("/") || v.isEmpty {
+            return fail("域名格式不正确", t)
+        }
+        if v.contains(":") { return fail("域名规则不能填写端口或 IPv6 地址", t) }
+        return RouteRuleBuildResult(rule: "\(t),\(v),\(tg)", type: t, value: v, error: nil)
+    }
+
+    /// 同类型同匹配内容视为同一条规则（目标可被编辑替换）
+    static func matchKey(_ rule: String) -> String? {
+        let parts = rule.split(separator: ",", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+        guard parts.count >= 2, !parts[0].isEmpty, !parts[1].isEmpty else { return nil }
+        return parts[0].uppercased() + "," + parts[1].lowercased()
+    }
+
+    /// 应用保存：替换原规则/同匹配规则并置顶，保证新目标立即优先生效；失败时调用方可按原数组回滚
+    static func applying(existing: [String], rule: String, originalRule: String? = nil) -> [String] {
+        var out = existing
+        if let orig = originalRule, !orig.isEmpty { out.removeAll { $0 == orig } }
+        if let key = matchKey(rule) { out.removeAll { matchKey($0) == key } }
+        out.insert(rule, at: 0)
+        return out
+    }
+}
+
 // MARK: - 轻量日志（限制文件体积，避免长期运行日志膨胀）
 
 enum AppLog {
@@ -669,10 +762,11 @@ final class SysProxyManager {
         _ = JSONFile.write(ownPortsPath, arr, permissions: 0o600)
     }
 
-    private func knownPorts(currentPort: Int) -> Set<Int> {
+    private func knownPorts(currentPort: Int, extraPorts: [Int] = []) -> Set<Int> {
         loadOwnPortsIfNeeded()
         var out = guardPorts
         out.insert(currentPort)
+        for p in extraPorts where p > 0 { out.insert(p) }
         return out
     }
 
@@ -867,14 +961,14 @@ final class SysProxyManager {
     }
 
     @discardableResult
-    func restore(currentPort: Int) -> Bool {
+    func restore(currentPort: Int, extraPorts: [Int] = []) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        return restoreLocked(currentPort: currentPort)
+        return restoreLocked(currentPort: currentPort, extraPorts: extraPorts)
     }
 
-    private func restoreLocked(currentPort: Int) -> Bool {
-        let ports = knownPorts(currentPort: currentPort)
+    private func restoreLocked(currentPort: Int, extraPorts: [Int] = []) -> Bool {
+        let ports = knownPorts(currentPort: currentPort, extraPorts: extraPorts)
         let snapArray = JSONFile.readArray(snapshotPath)
         let existing = loadSnapshotMap()
         let hasSnap = !existing.isEmpty
@@ -951,14 +1045,14 @@ final class SysProxyManager {
 
     /// 启动时对账上次遗留：若快照/守护未完成还原，先把仍指向本应用的代理清掉再让引擎接管；
     /// 若已无残留，清掉过期快照与端口记录，避免下次 apply 沿用错误基线。
-    func reconcileStaleOnLaunch(port: Int) {
+    func reconcileStaleOnLaunch(port: Int, extraPorts: [Int] = []) {
         lock.lock()
         defer { lock.unlock() }
         let snapArray = JSONFile.readArray(snapshotPath)
-        let ports = knownPorts(currentPort: port)
+        let ports = knownPorts(currentPort: port, extraPorts: extraPorts)
         if snapArray.isEmpty {
-            if ownProxyActive(port) {
-                _ = restoreLocked(currentPort: port)
+            if ownProxyActiveAny(ports) {
+                _ = restoreLocked(currentPort: port, extraPorts: extraPorts)
             } else {
                 // 没有快照也没残留：清掉旧 generation，避免上一实例遗留守护进程事后误触
                 try? FileManager.default.removeItem(atPath: generationPath)
@@ -984,7 +1078,7 @@ final class SysProxyManager {
             guardLoaded = true
             return
         }
-        let ok = restoreLocked(currentPort: port)
+        let ok = restoreLocked(currentPort: port, extraPorts: extraPorts)
         AppLog.log("reconcileStaleOnLaunch: stale own proxy restored=\(ok)")
     }
 
@@ -1023,6 +1117,14 @@ final class SysProxyManager {
         return false
     }
 
+    /// 任一已知本应用端口（如 mixed 7897 与增强端口 7898）是否仍在系统代理上生效
+    func ownProxyActiveAny<S: Sequence>(_ ports: S) -> Bool where S.Element == Int {
+        for p in Set(ports) where p > 0 {
+            if ownProxyActive(p) { return true }
+        }
+        return false
+    }
+
     func ownProxyOnActiveService(_ port: Int) -> Bool {
         // SCDynamicStore 的全局代理键即为当前主用网络服务的生效配置，直接复用
         if ProcessInfo.processInfo.environment["IMROCKET_NETWORKSETUP"] == nil {
@@ -1030,9 +1132,17 @@ final class SysProxyManager {
         }
         lock.lock()
         defer { lock.unlock() }
-        guard let svc = activeServiceName() else { return ownProxyActive(port) }
-        for p in Proto.allCases {
-            if isOwn(getProxy(p, svc), port) { return true }
+        if let svc = activeServiceName() {
+            for p in Proto.allCases {
+                if isOwn(getProxy(p, svc), port) { return true }
+            }
+            return false
+        }
+        // 无法解析主用服务时退回全服务扫描（持有 lock 时不能重入 ownProxyActive）
+        for svc in serviceList() {
+            for p in Proto.allCases {
+                if isOwn(getProxy(p, svc), port) { return true }
+            }
         }
         return false
     }

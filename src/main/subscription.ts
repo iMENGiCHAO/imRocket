@@ -328,9 +328,12 @@ function looksLikeHttpProxyUri(uri: string): boolean {
     const hasPath = pathname !== '/' && pathname !== ''
     if (hasPath || u.search || u.hash) return false
     const hasCred = !!u.username || !!u.password
-    const authority = uri.replace(/^https?:\/\//i, '').split(/[/?#]/)[0]
-    const explicitPort = /:\d+$/.test(authority)
-    return hasCred || explicitPort
+    if (hasCred) return true
+    // 无账号密码时，只有 http + IP 字面量 + 显式端口才当作 HTTP 代理节点；
+    // https://sub.example.com:8443 这类域名端口地址更可能是订阅链接，不能再误判成代理节点。
+    const host = u.hostname.replace(/^\[|\]$/g, '')
+    const isIP = /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(':')
+    return u.protocol === 'http:' && isIP && !!u.port
   } catch { return false }
 }
 

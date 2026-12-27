@@ -5,12 +5,12 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { loadSettings, saveSettings } from '../main/store'
-import { loadSubs, saveSubContent, proxyMeta } from '../main/subscription'
+import { loadSubs, saveSubContent, proxyMeta, parseSubscriptionText } from '../main/subscription'
 import { applyNodePatch, getNodeDetail } from '../main/node-edit'
 import { writeConfigValidated } from '../main/config-build'
 import { addSubscriptionCore, refreshSubscriptionCore, updateSubscriptionsCore, fetchFreeSourceText, updateSubscriptionMetaCore } from '../main/sub-ops'
 import { ensureGeoData, ensurePersistentHelperForCurrentSettings, apiRequestRaw, configPath, getControllerPort, getControllerSecret, setControllerPort, setKernel, setMixedPort } from '../main/core'
-import { fetchFreePool, buildFreeSubContent, filterByDelay, resolveFreeSources, probeDelaysStrict, FREE_POOL_SUB_ID, FREE_POOL_SUB_NAME } from '../main/free-nodes'
+import { fetchFreePool, buildFreeSubContent, filterByDelay, resolveFreeSources, normalizeFreeSources, isAllowedFreeSourceUrl, probeDelaysStrict, FREE_NODE_SOURCES, FREE_POOL_SUB_ID, FREE_POOL_SUB_NAME } from '../main/free-nodes'
 import { DEFAULT_MIXED_PORT, DEFAULT_DELAY_TEST_URL } from '../main/defaults'
 
 function argVal(args: string[], key: string, def = ''): string {
@@ -124,11 +124,11 @@ async function main(): Promise<any> {
   }
   if (cmd === 'update-sub-meta') {
     const id = argVal(args, '--id')
-    const name = argVal(args, '--name')
-    const url = argVal(args, '--url')
-    const hasUa = args.includes('--user-agent')
-    const payload: any = { id, name, url }
-    if (hasUa) payload.userAgent = argVal(args, '--user-agent')
+    const payload: any = { id }
+    // 只更新显式传入的字段：缺省 --url/--name 不应把订阅链接或名称清空
+    if (args.includes('--name')) payload.name = argVal(args, '--name')
+    if (args.includes('--url')) payload.url = argVal(args, '--url')
+    if (args.includes('--user-agent')) payload.userAgent = argVal(args, '--user-agent')
     if (args.includes('--headers-json')) {
       try { payload.headers = JSON.parse(argVal(args, '--headers-json', '{}')) } catch { return { ok: false, message: '请求头参数不是合法 JSON' } }
     }
@@ -182,10 +182,81 @@ async function main(): Promise<any> {
     return r
   }
 
+  if (cmd === 'free-sources') {
+    const st: any = loadSettings()
+    const configured = !!(st.freePool && Array.isArray(st.freePool.sources))
+    const sources = resolveFreeSources(st)
+    const pool: any = (loadSubs().find((x) => x.id === FREE_POOL_SUB_ID) as any)?.pool
+    const lastByUrl: Record<string, any> = {}
+    for (const r of (pool && Array.isArray(pool.sources) ? pool.sources : [])) lastByUrl[String(r.url || '')] = r
+    return {
+      ok: true,
+      configured,
+      custom: configured,
+      maxDelayMs: Number(st?.freePool?.maxDelayMs) || 0,
+      defaults: FREE_NODE_SOURCES.map((x) => ({ id: x.id, name: x.name, url: x.url })),
+      sources: sources.map((x) => ({ ...x, last: lastByUrl[String(x.url || '')] || null }))
+    }
+  }
+  if (cmd === 'free-save-sources') {
+    const st: any = loadSettings()
+    const rawJson = argVal(args, '--json')
+    const hasDelay = args.includes('--max-delay')
+    const nextDelay = Math.max(0, Number(argVal(args, '--max-delay', '0')) || 0)
+    if (rawJson) {
+      let raw: any
+      try { raw = JSON.parse(rawJson) } catch { return { ok: false, error: '免费源参数不是合法 JSON' } }
+      if (!Array.isArray(raw)) return { ok: false, error: '免费源参数格式错误' }
+      if (raw.length > 40) return { ok: false, error: '免费源最多 40 个' }
+      const seen = new Set<string>()
+      for (const item of raw) {
+        const url = String((item && item.url) || '').trim()
+        if (!isAllowedFreeSourceUrl(url)) return { ok: false, error: '源地址不合法（仅支持公网 http/https，且不能内嵌账号密码）：' + (url || '空链接') }
+        if (seen.has(url)) return { ok: false, error: '源地址重复：' + url }
+        seen.add(url)
+      }
+      const next = normalizeFreeSources(raw)
+      st.freePool = { ...(st.freePool || {}), sources: next, ...(hasDelay ? { maxDelayMs: nextDelay } : {}) }
+      saveSettings(st)
+      return { ok: true, sources: next, maxDelayMs: Number(st.freePool.maxDelayMs) || 0 }
+    }
+    if (hasDelay) {
+      st.freePool = { ...(st.freePool || {}), maxDelayMs: nextDelay }
+      saveSettings(st)
+      return { ok: true, maxDelayMs: nextDelay }
+    }
+    return { ok: false, error: '缺少免费源列表参数' }
+  }
+  if (cmd === 'free-reset-sources') {
+    const st: any = loadSettings()
+    if (st.freePool) delete st.freePool.sources
+    saveSettings(st)
+    return { ok: true, sources: resolveFreeSources(st).map((x) => ({ ...x })) }
+  }
+  if (cmd === 'free-test-source') {
+    const url = argVal(args, '--url').trim()
+    if (!isAllowedFreeSourceUrl(url)) return { ok: false, count: 0, ms: 0, error: '链接不合法（仅支持公网 http(s) 地址，且不能内嵌账号密码）' }
+    const st = loadSettings()
+    const started = Date.now()
+    try {
+      const text = await fetchFreeSourceText(url, st, coreRunning, 20000)
+      const parsed = parseSubscriptionText(String(text || ''))
+      const count = Array.isArray(parsed.proxies) ? parsed.proxies.length : 0
+      return { ok: count > 0, count, ms: Date.now() - started, error: count ? '' : '解析后没有节点' }
+    } catch (e: any) {
+      return { ok: false, count: 0, ms: Date.now() - started, error: String((e && e.message) || e) }
+    }
+  }
+
   if (cmd === 'free-pool') {
     const maxDelayMs = Number(argVal(args, '--max-delay', '0')) || 0
     await ensureGeoData()
     const st = loadSettings()
+    // 记住用户选择的延迟过滤阈值，下次打开或采集时保持一致
+    if ((Number((st as any).freePool?.maxDelayMs) || 0) !== maxDelayMs) {
+      ;(st as any).freePool = { ...((st as any).freePool || {}), maxDelayMs }
+      saveSettings(st)
+    }
     // 先同步控制器端口与内核种类：否则 apiGet/重载默认打 9090（打到别的实例或连接拒绝）
     setControllerPort(Number(st.controllerPort) || 9090)
     setMixedPort(Number(st.mixedPort) || DEFAULT_MIXED_PORT)
@@ -216,8 +287,8 @@ async function main(): Promise<any> {
       let probed = 0
       let aliveCount = 0
       let filteredByDelay = false
-      let reloadNote = ''
-      if (coreRunning && maxDelayMs > 0) {
+      let reloadNote = coreRunning ? '' : '内核未运行，未进行测活（仅完成去重与格式校验）'
+      if (coreRunning) {
         // 根因修复：worker 只写了磁盘配置，必须让运行中的内核重载，否则内核里没有新节点（/delay 全 404）
         try {
           await apiRequestRaw('PUT', '/configs?force=true', JSON.stringify({ path: configPath() }), 'application/json')
@@ -245,11 +316,15 @@ async function main(): Promise<any> {
         })
         probed = pnames.length
         aliveCount = ac
-        const alive = filterByDelay(finalProxies, delays, maxDelayMs)
+        // 即使阈值设为 0（不限延迟）也执行测活，只保留真实存活节点，避免死节点混入免费池
+        const alive = maxDelayMs > 0
+          ? filterByDelay(finalProxies, delays, maxDelayMs)
+          : finalProxies.filter((p: any) => (Number(delays[String(p.name || '')]) || 0) > 0)
         if (alive.length > 0) {
           finalProxies = alive
           built = await savePool(finalProxies, probed)
           filteredByDelay = true
+          if (maxDelayMs <= 0) reloadNote = '已测活并剔除超时节点'
           try { await apiRequestRaw('PUT', '/configs?force=true', JSON.stringify({ path: configPath() }), 'application/json') } catch { /* 尽力热载 */ }
         } else {
           // 全灭/未加载：明确返回说明，绝不假装测活通过
@@ -258,7 +333,9 @@ async function main(): Promise<any> {
           filteredByDelay = false
           reloadNote = !loaded
             ? '新节点未加载进内核，测活全部失败（已保留全部节点未过滤）'
-            : '测活无节点达到延迟阈值 ' + maxDelayMs + 'ms（全部超时），已保留全部节点未过滤'
+            : (maxDelayMs > 0
+              ? '测活无节点达到延迟阈值 ' + maxDelayMs + 'ms（全部超时），已保留全部节点未过滤'
+              : '测活无节点响应（全部超时），已保留全部节点未过滤')
         }
       }
       return { ok: true, rawCount: pool.rawCount, duplicateCount: pool.duplicateCount, invalidCount: pool.invalidCount, count: finalProxies.length, probed, aliveCount, filteredByDelay, note: reloadNote, sources: pool.sources, proxyCount: built.proxyCount, configChanged: built.configChanged }

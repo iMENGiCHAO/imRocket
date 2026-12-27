@@ -13,7 +13,7 @@
 | 系统代理防漂移 | ✅ | `native/shell/Support.swift`、`Engine.swift` | 快照/还原/外部覆盖保护，异常退出自动还原网络 |
 | 订阅更新与筛选 | ✅ | `src/main/subscription.ts`、`src/main/streams.ts`、`src/worker/index.ts`（list-nodes） | 代理优先抓取、失败回退直连、退避重试、正则筛选、节点排序；原生壳未连接时也能浏览已导入节点，导入后首页 / 节点页立即刷新，点击自动连接并切换 |
 | 单节点详情与编辑 | ✅ | `native/shell/AppUI.swift`、`native/shell/Engine.swift`、`src/worker/index.ts`（node-detail / node-update）、`src/main/node-edit.ts` | 原生详情卡片随侧边栏展开/收起自适应居中或底部形态；可编辑名称、服务器、端口、UUID/密码/用户名/加密/flow/传输、SNI、TLS、跳过证书校验、UDP；写回订阅并热重载，改名同步引用；仅保留底部关闭入口；TLS 走 IP 且无 SNI 时告警并支持从节点名一键补全 SNI |
-| 免费节点池 | ✅ | `src/main/free-nodes.ts` | 公开源聚合去重 → 真内核测活过滤 → 写入内置订阅 |
+| 免费节点池 | ✅ | `src/main/free-nodes.ts`、`src/worker/index.ts`（free-sources / free-save-sources / free-reset-sources / free-test-source）、`native/shell/AppUI.swift` | 公开源聚合去重 → 真内核测活过滤（默认“仅测活”也会剔除超时节点，可选延迟上限）→ 写入内置订阅；原生与工具箱均可手动添加/编辑/启停/单源测试/删除/恢复默认采集源，保存前真实抓取验证，拒绝私网与非 http(s) 链接 |
 | 协议覆盖 | ✅ 主流 | mihomo / sing-box | SS / SSR / VMess / VLESS / Trojan / Hysteria2 / TUIC / AnyTLS / WireGuard / AmneziaWG / ZeroTier / Mieru / Snell / SSH 等；AmneziaWG / ZeroTier / Mieru 仅 mihomo（sing-box 跳过并给出原因） |
 
 ## 二、分流与规则
@@ -47,7 +47,7 @@
 | 能力 | 状态 | 说明 |
 | --- | --- | --- |
 | 原生 SwiftUI / AppKit 常驻壳 | ✅ | 主窗口、菜单栏、内核生命周期、TUN 与代理守护均在原生层；后台常驻 RSS 约 35MB 量级 |
-| 原生「连接」页 | ✅ | 直读内核 `/connections`：规则命中、节点链、进程、上下行；搜索、单条断开、一键加规则 |
+| 原生「连接」页 | ✅ | 直读内核 `/connections`：规则命中、节点链、进程、上下行；搜索、单条断开；规则编辑弹窗可选匹配方式（域名后缀/精确域名/域名关键字/IPv4/IPv6/进程名）与去向（代理/直连/拦截），支持命中自定义规则时直接改去向，保存后置顶热载，重建失败完整回滚；原生订阅与免费源弹窗统一随侧边栏自适应 |
 | ⌘K 命令面板 | ✅ | 模糊搜索页面 / 节点 / 开关 / 模式并一步执行 |
 | 首页服务器列表 | ✅ | 实时速率曲线、节点列表、国旗头像、延迟胶囊、下拉刷新、左滑操作 |
 | 紧凑悬浮底栏 | ✅ | 滚动收缩为首页图标胶囊（仅图标不显示文字），回顶展开（AppKit `boundsDidChange` 驱动） |
