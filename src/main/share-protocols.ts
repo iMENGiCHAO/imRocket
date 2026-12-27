@@ -3,7 +3,7 @@
  * 与 subscription.ts 的 parseNodeUri / toNodeUri 对称，保证 parse -> to -> parse 可逆。
  */
 
-export const PROTO_URI_RE = /^(vmess|vless|ss|ssr|trojan|hysteria2?|hy2?|tuic|anytls|snell|socks5h?|socks|https?|wireguard|awg|amneziawg):\/\//im
+export const PROTO_URI_RE = /^(vmess|vless|ss|ssr|trojan|hysteria2?|hy2?|tuic|anytls|snell|socks5h?|socks|https?|wireguard|awg|amneziawg|ssh):\/\//im
 
 /** 宽松 base64 解码：兼容 URL-safe、缺失 padding 和换行空白 */
 export function b64DecodeLoose(s: string): string {
@@ -18,6 +18,10 @@ function b64u(s: string): string {
 
 function b64uDecode(s: string): string {
   return b64DecodeLoose(s)
+}
+
+function safeDecodeText(s: string): string {
+  try { return decodeURIComponent(s) } catch { return s }
 }
 
 function boolParam(q: URLSearchParams, ...keys: string[]): boolean {
@@ -185,10 +189,10 @@ export function parseExtraUri(uri: string): any | null {
         type: 'hysteria2',
         server: u.hostname,
         port: Number(u.port || 443),
-        password: decodeURIComponent(u.username || '') || q.get('password') || '',
+        password: decodeURIComponent(u.username || '') || q.get('password') || q.get('auth') || '',
         udp: true
       }
-      const sni = q.get('sni') || q.get('peer')
+      const sni = q.get('sni') || q.get('peer') || q.get('peer')
       if (sni) proxy.sni = sni
       if (boolParam(q, 'insecure', 'allowInsecure', 'allow_insecure', 'skip-cert-verify')) proxy['skip-cert-verify'] = true
       const obfs = q.get('obfs')
@@ -209,17 +213,32 @@ export function parseExtraUri(uri: string): any | null {
     if (u0.startsWith('tuic://')) {
       const u = new URL(u0)
       const q = u.searchParams
+      const user = decodeURIComponent(u.username || '')
+      const pass = decodeURIComponent(u.password || '')
       const proxy: any = {
         name: decodeURIComponent(u.hash.slice(1)) || 'tuic-node',
         type: 'tuic',
         server: u.hostname,
         port: Number(u.port || 443),
-        uuid: decodeURIComponent(u.username || ''),
-        password: decodeURIComponent(u.password || ''),
         udp: true
       }
       const token = q.get('token')
-      if (token && !proxy.password) proxy.token = token
+      if (token && !pass) {
+        // TUIC v4：token 可能在 query，也可能直接写在 userinfo 里
+        proxy.token = token
+      } else if (user && pass) {
+        proxy.uuid = user
+        proxy.password = pass
+      } else if (user) {
+        // 只有 userinfo 没有密码：按 TUIC v4 token 处理，避免误判为缺字段
+        proxy.token = user
+      } else if (q.get('uuid') && (q.get('password') || pass)) {
+        proxy.uuid = q.get('uuid') || ''
+        proxy.password = q.get('password') || pass
+      } else {
+        proxy.uuid = user
+        proxy.password = pass
+      }
       const sni = q.get('sni'); if (sni) proxy.sni = sni
       const alpn = splitAlpn(q.get('alpn')); if (alpn) proxy.alpn = alpn
       const cc = q.get('congestion_control') || q.get('congestion-controller'); if (cc) proxy['congestion-controller'] = cc
@@ -265,9 +284,14 @@ export function parseExtraUri(uri: string): any | null {
     }
     if (u0.startsWith('ssr://')) {
       const body = u0.slice('ssr://'.length).split('#')[0]
-      const qIdx = body.indexOf('/?')
-      const main = qIdx >= 0 ? body.slice(0, qIdx) : body
-      const dec = b64uDecode(main)
+      let qIdx = body.indexOf('/?')
+      let main = qIdx >= 0 ? body.slice(0, qIdx) : body
+      if (qIdx < 0) {
+        const qi = body.indexOf('?')
+        if (qi >= 0) { qIdx = qi - 1; main = body.slice(0, qi) }
+      }
+      main = main.replace(/\/+$/, '')
+      const dec = b64uDecode(safeDecodeText(main))
       const parts = dec.split(':')
       if (parts.length < 6) return null
       const proxy: any = {
@@ -282,7 +306,8 @@ export function parseExtraUri(uri: string): any | null {
         udp: true
       }
       if (qIdx >= 0) {
-        const params = new URLSearchParams(body.slice(qIdx + 2))
+        const qsStart = body.indexOf('?', qIdx >= 0 ? qIdx : 0)
+        const params = new URLSearchParams(body.slice(qsStart + 1))
         const remarks = params.get('remarks')
         if (remarks) proxy.name = b64uDecode(remarks)
         const op = params.get('obfsparam')
@@ -290,6 +315,22 @@ export function parseExtraUri(uri: string): any | null {
         const pp = params.get('protoparam')
         if (pp) proxy['protocol-param'] = b64uDecode(pp)
       }
+      return proxy
+    }
+    if (/^ssh:\/\//i.test(u0)) {
+      const u = new URL(u0)
+      const proxy: any = {
+        name: decodeURIComponent(u.hash.slice(1)) || 'ssh-node',
+        type: 'ssh',
+        server: u.hostname,
+        port: Number(u.port || 22),
+        username: decodeURIComponent(u.username || ''),
+        password: decodeURIComponent(u.password || '')
+      }
+      const q = u.searchParams
+      const pk = q.get('privateKey') || q.get('private-key') || q.get('key')
+      if (pk) proxy['private-key'] = pk
+      if (q.get('hostKeyAlgorithms') || q.get('host-key-algorithms')) proxy['host-key-algorithms'] = q.get('hostKeyAlgorithms') || q.get('host-key-algorithms')
       return proxy
     }
     if (u0.startsWith('socks5://') || u0.startsWith('socks://') || u0.startsWith('socks5h://')) {

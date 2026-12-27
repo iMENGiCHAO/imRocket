@@ -66,6 +66,41 @@ export async function fetchSubUrlSmart(
 }
 
 
+const SUB_UA_FALLBACKS = [DEFAULT_SUB_USER_AGENT, 'clash.meta/1.20.3', 'Shadowrocket/2.2.45', 'v2rayN/7.10.5']
+
+/** 只在“疑似 UA 被拒/返回 HTML/格式不对”时切换 UA 重试；超时、DNS、5xx 不重复请求，避免拖慢失败反馈 */
+function shouldFallbackUa(err: any): boolean {
+  const msg = String((err && err.message) || err || '')
+  return /HTTP (400|403|406|415|451)|HTML 页面|无法识别|无法解析|解析后没有可用节点|返回内容为空|不是节点配置/.test(msg)
+}
+
+/** 订阅下载 + 体检 + 解析：默认 UA 失败且像 UA 问题时，自动用常见订阅客户端 UA 回退一次 */
+export async function fetchSubContentSmart(
+  url: string, req: { userAgent: string; headers: Record<string, string> },
+  via: 'auto' | 'proxy' | 'direct', coreRunning: boolean, mixedPort: number
+): Promise<{ fetched: FetchResult; parsed: { proxies: any[]; rules: string[]; groups: any[] } }> {
+  const firstUa = req.userAgent || DEFAULT_SUB_USER_AGENT
+  const uas = Array.from(new Set([firstUa, ...SUB_UA_FALLBACKS.filter((x) => x !== firstUa)]))
+  let lastErr: any = null
+  for (let i = 0; i < uas.length; i++) {
+    try {
+      const fetched = await fetchSubUrlSmart(url, uas[i], via, req.headers, coreRunning, mixedPort)
+      const bad = checkSubContent(fetched.text)
+      if (bad) throw new Error(bad)
+      let parsed: any
+      try { parsed = parseSubscriptionText(fetched.text) } catch (e: any) {
+        throw new Error('无法解析订阅内容：' + (e.message || e))
+      }
+      if (!parsed.proxies.length) throw new Error('解析后没有可用节点，请检查链接或内容')
+      return { fetched, parsed }
+    } catch (e: any) {
+      lastErr = e
+      if (i >= uas.length - 1 || !shouldFallbackUa(e)) throw e
+    }
+  }
+  throw lastErr
+}
+
 /** 编辑订阅元信息：改备注名 / 订阅链接 / 订阅级 UA 与请求头（不重新下载，点更新时才拉取）
  *  订阅链接变更时清掉旧的失败退避与错误信息；free-pool 等本地订阅允许清空链接但保留节点内容。 */
 export function updateSubscriptionMetaCore(payload: {
@@ -158,17 +193,18 @@ export async function addSubscriptionCore(
   }
   let content = rawContent
   let usage: Subscription['usage']
+  let parsed: any = null
   if (fetchNeeded) {
     if (!/^https?:\/\//i.test(sourceUrl)) throw new Error('订阅链接必须以 http:// 或 https:// 开头')
     const req = resolveSubRequest(null, settings)
-    const fetched = await fetchSubUrlSmart(sourceUrl, req.userAgent, 'auto', req.headers, !!opts.coreRunning, mixedPort)
-    content = fetched.text
-    usage = parseUserInfo(fetched.headers['subscription-userinfo']) || undefined
+    const got = await fetchSubContentSmart(sourceUrl, req, 'auto', !!opts.coreRunning, mixedPort)
+    content = got.fetched.text
+    usage = parseUserInfo(got.fetched.headers['subscription-userinfo']) || undefined
+    parsed = got.parsed
   }
   const bad = checkSubContent(content)
   if (bad) throw new Error(bad)
-  let parsed: any
-  try { parsed = parseSubscriptionText(content) } catch (e: any) {
+  try { parsed = parsed || parseSubscriptionText(content) } catch (e: any) {
     throw new Error('无法解析导入内容：' + (e.message || e))
   }
   if (!parsed.proxies.length) throw new Error('解析后没有可用节点，请检查链接或内容')
@@ -220,14 +256,12 @@ export async function refreshSubscriptionCore(id: string, settings: any, opts: {
   if (s.url) {
     try {
       const req = resolveSubRequest(s, settings)
-      const fetched = await fetchSubUrlSmart(s.url, req.userAgent, 'auto', req.headers, !!opts.coreRunning, Number(settings.mixedPort) || DEFAULT_MIXED_PORT)
+      const got = await fetchSubContentSmart(s.url, req, 'auto', !!opts.coreRunning, Number(settings.mixedPort) || DEFAULT_MIXED_PORT)
+      const fetched = got.fetched
       const fresh = fetched.text
       const bad = checkSubContent(fresh)
       if (bad) throw new Error(bad)
-      let parsed: any
-      try { parsed = parseSubscriptionText(fresh) } catch (e: any) {
-        throw new Error('无法解析订阅内容：' + (e.message || e))
-      }
+      const parsed = got.parsed
       const freshUsage = parseUserInfo(fetched.headers['subscription-userinfo'])
       if (freshUsage) s.usage = freshUsage
       const newHash = subscriptionContentHash(fresh)
@@ -277,11 +311,12 @@ export async function updateSubscriptionsCore(
     if (opts.onlyDue && !isSubscriptionAutoDue(s, opts.now || Date.now(), Number(settings.autoUpdateMin) || 0)) continue
     try {
       const req = resolveSubRequest(s, settings)
-      const fetched = await fetchSubUrlSmart(s.url, req.userAgent, via, req.headers, !!opts.coreRunning, Number(settings.mixedPort) || DEFAULT_MIXED_PORT)
+      const got = await fetchSubContentSmart(s.url, req, via, !!opts.coreRunning, Number(settings.mixedPort) || DEFAULT_MIXED_PORT)
+      const fetched = got.fetched
       const fresh = fetched.text
       const bad = checkSubContent(fresh)
       if (bad) throw new Error(bad)
-      const parsed = parseSubscriptionText(fresh)
+      const parsed = got.parsed
       const freshUsage = parseUserInfo(fetched.headers['subscription-userinfo'])
       if (freshUsage) s.usage = freshUsage
       const prevCount = Number(s.nodeCount) || 0

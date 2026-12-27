@@ -471,7 +471,7 @@ async function confirmRemove() {
         <span class="chev"><Icon name="chevron-right" :size="18" /></span>
       </div>
     </div>
-    <div class="section-footer">支持 vmess / vless / ss / ssr / trojan / hysteria2 / tuic / anytls / snell / socks5 / http(s) 节点，以及 Clash/mihomo YAML、base64 节点列表和 SSD。</div>
+    <div class="section-footer">支持 vmess / vless / ss / ssr / trojan / hysteria2 / tuic / anytls / snell / socks5 / http(s) / wireguard 节点，以及 Clash/mihomo YAML、sing-box、V2Ray/Xray JSON、Surge、Quantumult X、Loon、base64 节点列表和 SSD。</div>
   </div>
 
   <!-- 订阅右键菜单 -->

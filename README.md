@@ -84,6 +84,7 @@
 - **TUN 与断网保护（无需 $99 证书）**：持久化特权助手（LaunchDaemon，一次授权免密启停）+ pf 断网保护 + 系统代理防漂移自愈 + 异常退出自动还原网络；mihomo 支持 mixed / mips / gVisor / system 四种 TUN 网络栈，切换热载生效。
 - **内核在线升级**：原生设置页「内核升级」— 下载进度条、SHA-256 校验、用户目录安装、失败自动回滚。
 - **免费节点池**：公开免费源聚合（去重 → 代理优先抓取 → 真内核测活延迟过滤 → 写入内置订阅），采集源可增删改 / 开关 / 单源测试 / 恢复默认。
+- **订阅格式兼容**：自动识别 Clash / mihomo YAML（含内联 `proxy-providers`）、sing-box、V2Ray / Xray JSON、Surge、Quantumult X、Loon、SSD、多层 base64 与裸 URI；订阅抓取遇到 UA 拦截或返回 HTML 时自动切换常见客户端 UA 重试，失败保留旧节点。
 
 ### 专业工具（按需工具箱）
 - Surge 风格脚本 / 模块、URL / Header / Body Rewrite、Map Local、MITM Inspector（HAR 导出 / cURL 复制 / 原字节重放）

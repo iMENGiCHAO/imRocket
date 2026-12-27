@@ -41,11 +41,16 @@
 
 - 远程订阅链接（HTTP/HTTPS）；
 - 单条或多条节点分享链接；
-- Clash / mihomo YAML 配置；
-- base64 节点列表；
+- Clash / mihomo YAML 配置（含 `proxy-providers` 内联 `payload` 节点）；
+- sing-box JSON / YAML 配置；
+- V2Ray / Xray JSON 配置（`outbounds` + `protocol` / `settings` / `streamSettings`）；
+- Surge、Quantumult X、Loon 配置中的节点段落；
+- base64 节点列表（支持 URL 编码、URL-safe、缺省 padding、双层 base64 以及 base64 包裹的 YAML / JSON / INI）；
 - SSD 订阅格式。
 
-支持的分享链接协议：`vmess://`、`vless://`、`ss://`、`ssr://`、`trojan://`、`hysteria://`、`hysteria2://` / `hy2://`、`tuic://`、`anytls://`、`snell://`、`socks5://` / `socks://`、`http://` / `https://`。
+支持的分享链接协议：`vmess://`、`vless://`、`ss://`、`ssr://`、`trojan://`、`hysteria://`、`hysteria2://` / `hy2://`、`tuic://`、`anytls://`、`snell://`、`socks5://` / `socks://`、`http://` / `https://`、`wireguard://` / `awg://` / `amneziawg://`、`ssh://`。
+
+订阅抓取默认使用设置里的 User-Agent；如果服务器以 403 / 406 / HTML 页面或无法识别的格式拒绝，会依次用常见订阅客户端 UA 重试，仍失败才报错，且不会覆盖已有节点。
 
 ### 2.2 选择节点并连接
 

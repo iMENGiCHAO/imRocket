@@ -982,64 +982,745 @@ function normalizeWireguardShape(raw: any): any {
   return p
 }
 
-export function parseSubscriptionText(text: string): { proxies: any[]; rules: string[]; groups: any[] } {
-  const t = (text || '').replace(/^\uFEFF/, '').trim()
-  if (!t) return { proxies: [], rules: [], groups: [] }
+/** 订阅格式解析扩展：Clash/mihomo YAML、sing-box、V2Ray/Xray JSON、Surge / Quantumult X / Loon、proxy-providers、多层 base64 */
+function _subStripText(raw: string): string {
+  return String(raw || '').replace(/^\uFEFF/, '').replace(/[\u200B-\u200D\u2060]/g, '').trim()
+}
+
+function _subDecodePercent(s: string): string {
+  try { return decodeURIComponent(s) } catch { return s }
+}
+
+function _subSplitCsv(s: string): string[] {
+  const out: string[] = []
+  let cur = '', quote = ''
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i]
+    if (quote) {
+      cur += c
+      if (c === quote) quote = ''
+    } else if (c === '"' || c === "'") {
+      quote = c; cur += c
+    } else if (c === ',') {
+      out.push(cur.trim()); cur = ''
+    } else cur += c
+  }
+  if (cur.trim() || out.length) out.push(cur.trim())
+  return out
+}
+
+function _subUnquote(s: unknown): string {
+  return String(s ?? '').trim().replace(/^["']|["']$/g, '').trim()
+}
+
+function _subSplitHostPort(hp: string): { server: string; port: number } {
+  let x = _subUnquote(hp).replace(/^https?:\/\//i, '').replace(/\/.*$/, '')
+  if (x.startsWith('[')) {
+    const m = x.match(/^\[([^\]]+)\]:(\d+)$/)
+    if (m) return { server: m[1], port: Number(m[2]) }
+  }
+  const i = x.lastIndexOf(':')
+  if (i <= 0) return { server: '', port: 0 }
+  return { server: x.slice(0, i).replace(/^\[|\]$/g, ''), port: Number(x.slice(i + 1)) }
+}
+
+function _subIsTruthy(v: unknown): boolean {
+  return ['1', 'true', 'yes', 'on'].includes(String(v ?? '').trim().toLowerCase())
+}
+
+function _subNormalizeList(list: any[]): any[] {
+  return (Array.isArray(list) ? list : [])
+    .filter((x) => x && typeof x === 'object')
+    .map(normalizeWireguardShape)
+    .map(normalizeAdvancedShape)
+    .filter(isValidProxy)
+}
+
+function _subProviderProxies(doc: any): any[] {
+  const out: any[] = []
+  if (!doc || typeof doc !== 'object') return out
+  const prov = doc['proxy-providers'] || doc.proxyProviders
+  if (!prov || typeof prov !== 'object' || Array.isArray(prov)) return out
+  for (const key of Object.keys(prov)) {
+    const p = (prov as any)[key]
+    if (!p || typeof p !== 'object') continue
+    if (Array.isArray(p.payload)) out.push(...p.payload)
+    if (Array.isArray(p.proxies)) out.push(...p.proxies)
+    if (p.payload && typeof p.payload === 'object' && Array.isArray(p.payload.proxies)) out.push(...p.payload.proxies)
+    if (p.payload && typeof p.payload === 'string') {
+      try {
+        const d = yaml.load(p.payload) as any
+        if (Array.isArray(d)) out.push(...d)
+        else if (d && Array.isArray(d.proxies)) out.push(...d.proxies)
+      } catch { /* ignore */ }
+    }
+  }
+  return out
+}
+
+function _subXrayApplyStream(proxy: any, stream: any): void {
+  if (!stream || typeof stream !== 'object') return
+  const security = String(stream.security || '').trim().toLowerCase()
+  const network = String(stream.network || 'tcp').trim().toLowerCase()
+  if (security === 'tls' || security === 'reality') {
+    proxy.tls = true
+    const ts: any = security === 'reality' ? (stream.realitySettings || stream.reality || {}) : (stream.tlsSettings || stream.tls || {})
+    const names = ts.serverNames || ts.serverName || ts.sni || ts.peekSni
+    const sni = Array.isArray(names) ? names[0] : names
+    if (sni) proxy.servername = String(sni)
+    if (Array.isArray(ts.alpn) && ts.alpn.length) proxy.alpn = ts.alpn.map(String)
+    const fp = ts.fingerprint || ts.fp
+    if (fp) proxy['client-fingerprint'] = String(fp)
+    if (ts.allowInsecure === true || ts.allowInsecure === 'true' || ts.skipCertVerify === true) proxy['skip-cert-verify'] = true
+    if (security === 'reality') {
+      const pbk = ts.publicKey || ts.public_key || ts.pbk || ''
+      const sid = ts.shortId || ts.short_id || ts.sid || ''
+      if (pbk && /^[A-Za-z0-9+/_=\-]{40,}$/.test(String(pbk))) {
+        proxy['reality-opts'] = { 'public-key': String(pbk), 'short-id': String(sid) }
+      }
+    }
+  }
+  if (network === 'ws' || network === 'websocket') {
+    const w: any = stream.wsSettings || stream.ws || {}
+    const ws: any = { path: w.path || '/' }
+    const host = w.host || (w.headers && (w.headers.Host || w.headers.host || w.headers.hostname))
+    if (host) ws.headers = { Host: Array.isArray(host) ? host.join(',') : String(host) }
+    if (w.maxEarlyData > 0) { ws['max-early-data'] = Number(w.maxEarlyData); ws['early-data-header-name'] = 'Sec-WebSocket-Protocol' }
+    proxy.network = 'ws'
+    proxy['ws-opts'] = ws
+  } else if (network === 'grpc') {
+    const g: any = stream.grpcSettings || stream.grpc || {}
+    proxy.network = 'grpc'
+    proxy['grpc-opts'] = { 'grpc-service-name': String(g.serviceName || g.service_name || '') }
+  } else if (network === 'httpupgrade') {
+    const h: any = stream.httpupgradeSettings || stream.httpupgrade || {}
+    const ws: any = { path: h.path || '/', 'v2ray-http-upgrade': true }
+    const host = h.host || (h.headers && (h.headers.Host || h.headers.host))
+    if (host) ws.headers = { Host: Array.isArray(host) ? host.join(',') : String(host) }
+    proxy.network = 'ws'
+    proxy['ws-opts'] = ws
+  } else if (network === 'xhttp' || network === 'splithttp') {
+    const x: any = stream.xhttpSettings || stream.splithttpSettings || stream.xhttp || {}
+    const xo: any = { path: x.path || '/' }
+    const host = x.host || (x.headers && (x.headers.Host || x.headers.host))
+    if (host) xo.host = Array.isArray(host) ? host.join(',') : String(host)
+    if (x.mode) xo.mode = String(x.mode)
+    proxy.network = 'xhttp'
+    proxy['xhttp-opts'] = xo
+  } else if (network === 'h2' || network === 'http') {
+    const hp: any = stream.httpSettings || stream.http || stream.h2Settings || {}
+    const host = hp.host || (hp.headers && (hp.headers.Host || hp.headers.host))
+    const hosts = Array.isArray(host) ? host.map(String) : (host ? String(host).split(',').map((v) => v.trim()).filter(Boolean) : [])
+    if (network === 'h2') {
+      const h2: any = { path: hp.path || '/' }
+      if (hosts.length) h2.host = hosts
+      proxy.network = 'h2'
+      proxy['h2-opts'] = h2
+    } else {
+      const ho: any = { path: [hp.path || '/'] }
+      if (hosts.length) ho.headers = { Host: hosts }
+      proxy.network = 'http'
+      proxy['http-opts'] = ho
+    }
+  } else if (network === 'tcp' || network === 'raw') {
+    const tcp: any = stream.rawSettings || stream.tcpSettings || {}
+    const hdr = tcp.header || {}
+    if (String(hdr.type || '').toLowerCase() === 'http') {
+      const req: any = hdr.request || {}
+      const hp: any = { path: Array.isArray(req.path) && req.path.length ? req.path.map(String) : [req.path || '/'] }
+      const host = req.headers && (req.headers.Host || req.headers.host)
+      if (host) hp.headers = { Host: Array.isArray(host) ? host.map(String) : [String(host)] }
+      proxy.network = 'http'
+      proxy['http-opts'] = hp
+    }
+  } else if (network && network !== 'tcp' && network !== 'none') {
+    // kcp / quic 等 mihomo 不支持的传输：保留 network，交给 isValidProxy 过滤，避免一个老节点拖垮整份配置
+    proxy.network = network
+  }
+}
+
+/** 解析 V2Ray / Xray JSON 配置（protocol + settings / streamSettings）为 mihomo 节点 */
+export function parseXrayConfig(input: any): any[] {
+  const doc = input && typeof input === 'object' ? input : {}
+  const outbounds = Array.isArray(doc.outbounds) ? doc.outbounds : []
+  const out: any[] = []
+  for (const o of outbounds) {
+    if (!o || typeof o !== 'object') continue
+    const protocol = String(o.protocol || '').trim().toLowerCase()
+    if (!protocol || o.type) continue
+    if (['freedom', 'blackhole', 'dns', 'loopback', 'selector', 'urltest', 'loadbalance'].includes(protocol)) continue
+    const st: any = o.settings && typeof o.settings === 'object' ? o.settings : {}
+    const stream: any = o.streamSettings && typeof o.streamSettings === 'object' ? o.streamSettings : {}
+    const tag = String(o.tag || '').trim()
+    let p: any = null
+    if (protocol === 'vmess' || protocol === 'vless') {
+      const vnext: any = Array.isArray(st.vnext) && st.vnext[0] ? st.vnext[0] : null
+      const user: any = (vnext && Array.isArray(vnext.users) && vnext.users[0]) ? vnext.users[0] : (st.user || {})
+      const server = String((vnext && vnext.address) || st.address || '').trim()
+      const port = Number((vnext && vnext.port) || st.port || 0)
+      if (!server || !port) continue
+      if (protocol === 'vmess') {
+        const scy = String(user.security || 'auto').toLowerCase()
+        p = {
+          name: tag || ('vmess-' + (out.length + 1)),
+          type: 'vmess', server, port,
+          uuid: String(user.id || user.uuid || ''),
+          alterId: Number(user.alterId || 0),
+          cipher: /^(aes-128-gcm|chacha20-poly1305|none|zero)$/.test(scy) ? scy : 'auto',
+          udp: true
+        }
+      } else {
+        p = {
+          name: tag || ('vless-' + (out.length + 1)),
+          type: 'vless', server, port,
+          uuid: String(user.id || user.uuid || ''),
+          udp: true
+        }
+        if (user.flow) p.flow = String(user.flow)
+        if (user.encryption && String(user.encryption).toLowerCase() !== 'none') p.encryption = String(user.encryption)
+      }
+      _subXrayApplyStream(p, stream)
+    } else if (protocol === 'trojan') {
+      const srv: any = (Array.isArray(st.servers) && st.servers[0]) ? st.servers[0] : st
+      const server = String(srv.address || srv.server || '').trim()
+      const port = Number(srv.port || 0)
+      const password = String(srv.password || '')
+      if (!server || !port || !password) continue
+      p = { name: tag || ('trojan-' + (out.length + 1)), type: 'trojan', server, port, password, udp: true }
+      _subXrayApplyStream(p, stream)
+    } else if (protocol === 'shadowsocks') {
+      const srv: any = (Array.isArray(st.servers) && st.servers[0]) ? st.servers[0] : st
+      const server = String(srv.address || srv.server || '').trim()
+      const port = Number(srv.port || 0)
+      const method = String(srv.method || srv.cipher || '')
+      const password = String(srv.password || '')
+      if (!server || !port || !method || !password) continue
+      p = { name: tag || ('ss-' + (out.length + 1)), type: 'ss', server, port, cipher: method, password, udp: true }
+    } else if (protocol === 'socks' || protocol === 'http') {
+      const srv: any = (Array.isArray(st.servers) && st.servers[0]) ? st.servers[0] : st
+      const users: any[] = Array.isArray(srv.users) && srv.users[0] ? srv.users : (Array.isArray(st.users) && st.users[0] ? st.users : [])
+      const user0: any = users[0] || {}
+      const server = String(srv.address || srv.server || st.address || '').trim()
+      const port = Number(srv.port || st.port || 0)
+      const username = String(user0.user || user0.username || srv.username || st.username || '')
+      const password = String(user0.pass || user0.password || srv.password || st.password || '')
+      if (!server || !port || (protocol === 'socks' && !username && !password)) continue
+      p = {
+        name: tag || (protocol + '-' + (out.length + 1)),
+        type: protocol === 'socks' ? 'socks5' : 'http',
+        server, port, udp: protocol === 'socks'
+      }
+      if (username) p.username = username
+      if (password) p.password = password
+      if (protocol === 'http') { _subXrayApplyStream(p, stream); if (p.tls && !p.sni) p.sni = p.servername || '' }
+      else if (String(stream.security || '').toLowerCase() === 'tls') { p.tls = true }
+      if (p.sni === '') delete p.sni
+    } else if (protocol === 'wireguard') {
+      const peer: any = Array.isArray(st.peers) && st.peers[0] ? st.peers[0] : null
+      const secret = st.secretKey || st.secret_key || st.privateKey || ''
+      if (!peer || !secret || !peer.publicKey) continue
+      const ep = _subSplitHostPort(String(peer.endpoint || ''))
+      if (!ep.server || !ep.port) continue
+      p = {
+        name: tag || ('wireguard-' + (out.length + 1)),
+        type: 'wireguard', server: ep.server, port: ep.port,
+        'private-key': String(secret), 'public-key': String(peer.publicKey), udp: true
+      }
+      const addrs: string[] = Array.isArray(st.address) ? st.address.map(String) : (st.address ? [String(st.address)] : [])
+      const v4 = addrs.find((a) => !a.includes(':'))
+      const v6 = addrs.find((a) => a.includes(':'))
+      if (v4) p.ip = v4.replace(/\/\d+$/, '')
+      if (v6) p.ipv6 = v6.replace(/\/\d+$/, '')
+      if (st.mtu) p.mtu = Number(st.mtu)
+      const reserved = Array.isArray(peer.reserved) && peer.reserved.length === 3 ? peer.reserved.map(Number) : null
+      if (reserved && reserved.every((n: number) => Number.isFinite(n))) p.reserved = reserved
+    }
+    if (p && p.server) out.push(p)
+  }
+  return _subNormalizeList(out)
+}
+
+function _subParseSurgeLine(line: string): any | null {
+  const eq = line.indexOf('=')
+  if (eq <= 0) return null
+  const name = line.slice(0, eq).trim()
+  if (!name || name.startsWith('#') || name.startsWith(';') || name.startsWith('//')) return null
+  const parts = _subSplitCsv(line.slice(eq + 1).trim())
+  if (parts.length < 3) return null
+  const typeRaw = _subUnquote(parts[0]).toLowerCase()
+  const typeMap: Record<string, string> = {
+    shadowsocks: 'ss', shadowsocksr: 'ssr', socks: 'socks5', socks5: 'socks5', http: 'http', https: 'http',
+    vmess: 'vmess', vless: 'vless', trojan: 'trojan', hysteria: 'hysteria', hysteria2: 'hysteria2', hy2: 'hysteria2',
+    tuic: 'tuic', snell: 'snell', anytls: 'anytls', wireguard: 'wireguard'
+  }
+  const type = typeMap[typeRaw] || typeRaw
+  const server = _subUnquote(parts[1])
+  const port = Number(_subUnquote(parts[2]))
+  if (!server || !Number.isFinite(port) || port <= 0 || port > 65535) return null
+  const kv: Record<string, string> = {}
+  const flags = new Set<string>()
+  let posCipher = '', posPassword = ''
+  for (let i = 3; i < parts.length; i++) {
+    const r = parts[i]
+    const j = r.indexOf('=')
+    if (j > 0) kv[r.slice(0, j).trim().toLowerCase()] = _subUnquote(r.slice(j + 1))
+    else if (r) {
+      flags.add(_subUnquote(r).toLowerCase())
+      // Loon：Shadowsocks, server, port, cipher, "password"
+      if (i === 3 && !posCipher) posCipher = _subUnquote(r)
+      else if (i === 4 && !posPassword) posPassword = _subUnquote(r)
+    }
+  }
+  const val = (...keys: string[]): string => {
+    for (const k of keys) { if (kv[k] !== undefined && kv[k] !== '') return kv[k] }
+    return ''
+  }
+  const truthy = (k: string): boolean => _subIsTruthy(kv[k]) || flags.has(k)
+  const p: any = { name, type, server, port, udp: true }
+  if (typeRaw === 'https') p.tls = true
+  if (type === 'ss') {
+    p.cipher = val('encrypt-method', 'method', 'cipher') || posCipher
+    p.password = val('password') || posPassword
+    if (!p.cipher || !p.password) return null
+    const obfs = val('obfs')
+    if (obfs && obfs !== 'plain' && obfs !== 'none') {
+      p.plugin = 'obfs'
+      p['plugin-opts'] = { mode: obfs === 'tls' ? 'tls' : 'http' }
+      if (val('obfs-host')) p['plugin-opts'].host = val('obfs-host')
+    }
+  } else if (type === 'ssr') {
+    p.cipher = val('encrypt-method', 'method', 'cipher') || posCipher
+    p.password = val('password') || posPassword
+    p.protocol = val('protocol') || 'origin'
+    p.obfs = val('obfs') || 'plain'
+    if (!p.cipher || !p.password) return null
+    if (val('protocol-param', 'protoparam')) p['protocol-param'] = val('protocol-param', 'protoparam')
+    if (val('obfs-param', 'obfsparam')) p['obfs-param'] = val('obfs-param', 'obfsparam')
+  } else if (type === 'vmess') {
+    p.uuid = val('username', 'uuid', 'id')
+    if (!p.uuid) return null
+    p.alterId = Number(val('vmess-aeid', 'alterid', 'aid') || 0) || 0
+    const c = val('encrypt-method', 'method', 'cipher')
+    p.cipher = /^(auto|aes-128-gcm|chacha20-poly1305|none|zero)$/i.test(c) ? c.toLowerCase() : 'auto'
+  } else if (type === 'vless') {
+    p.uuid = val('username', 'uuid', 'id')
+    if (!p.uuid) return null
+    if (val('flow')) p.flow = val('flow')
+  } else if (type === 'trojan') {
+    p.password = val('password')
+    if (!p.password) return null
+    p.tls = true
+  } else if (type === 'hysteria') {
+    p['auth-str'] = val('auth', 'auth-str', 'password')
+    if (!p['auth-str']) return null
+    if (val('upmbps', 'up')) p.up = val('upmbps', 'up')
+    if (val('downmbps', 'down')) p.down = val('downmbps', 'down')
+    if (val('protocol')) p.protocol = val('protocol')
+    if (val('obfs') && val('obfs') !== 'none') p.obfs = val('obfs')
+  } else if (type === 'hysteria2') {
+    p.password = val('password', 'auth')
+    if (!p.password) return null
+    p.tls = true
+    if (val('obfs') && val('obfs') !== 'none') {
+      p.obfs = val('obfs')
+      if (val('obfs-password')) p['obfs-password'] = val('obfs-password')
+    }
+    if (val('ports', 'mport')) p.ports = val('ports', 'mport')
+    if (Number(val('up')) > 0) p.up = Number(val('up'))
+    if (Number(val('down')) > 0) p.down = Number(val('down'))
+  } else if (type === 'tuic') {
+    const token = val('token')
+    const uuid = val('uuid', 'username')
+    const pw = val('password')
+    if (uuid && pw) { p.uuid = uuid; p.password = pw }
+    else if (token) p.token = token
+    else return null
+    p.tls = true
+    if (val('congestion-controller', 'congestion_control')) p['congestion-controller'] = val('congestion-controller', 'congestion_control')
+    if (val('udp-relay-mode', 'udp_relay_mode')) p['udp-relay-mode'] = val('udp-relay-mode', 'udp_relay_mode')
+  } else if (type === 'snell') {
+    p.psk = val('psk', 'password')
+    if (!p.psk) return null
+    const v = Number(val('version'))
+    if (Number.isFinite(v) && v > 0) p.version = v
+    const obfs = val('obfs')
+    if (obfs) {
+      const oo: any = { mode: obfs }
+      if (val('obfs-host')) oo.host = val('obfs-host')
+      p['obfs-opts'] = oo
+    }
+  } else if (type === 'socks5' || type === 'http') {
+    if (val('username', 'user')) p.username = val('username', 'user')
+    if (val('password')) p.password = val('password')
+  } else if (type === 'anytls') {
+    p.password = val('password')
+    if (!p.password) return null
+    p.tls = true
+  } else {
+    return null
+  }
+  const obfs = String(val('obfs')).toLowerCase()
+  const netStr = String(val('network', 'net')).toLowerCase()
+  const ws = truthy('ws') || truthy('websocket') || netStr === 'ws' || netStr === 'wss' || obfs === 'ws' || obfs === 'wss'
+  const tls = truthy('tls') || obfs === 'wss' || obfs === 'over-tls' || p.tls === true || (type === 'trojan' && !truthy('notls'))
+  if (tls) p.tls = true
+  if (type === 'http' && truthy('tls')) p.tls = true
+  if (ws) {
+    const wpath = val('ws-path', 'path', 'obfs-uri') || '/'
+    let hostHeader = val('ws-headers-host', 'ws-host', 'obfs-host', 'ws-host')
+    const wsh = val('ws-headers')
+    if (wsh) {
+      const hm = wsh.match(/host\s*:\s*([^|,;]+)/i)
+      if (hm) hostHeader = hm[1].trim()
+      else if (!hostHeader) hostHeader = wsh.trim()
+    }
+    if (!hostHeader) hostHeader = val('host')
+    const wso: any = { path: wpath }
+    if (hostHeader) wso.headers = { Host: hostHeader }
+    p.network = 'ws'
+    p['ws-opts'] = wso
+  } else if (netStr === 'grpc') {
+    p.network = 'grpc'
+    p['grpc-opts'] = { 'grpc-service-name': val('grpc-service-name', 'service-name') || '' }
+  } else if (netStr === 'h2') {
+    const h2: any = { path: val('path') || '/' }
+    const hh = val('host', 'ws-host'); if (hh) h2.host = hh.split(',').map((x) => x.trim()).filter(Boolean)
+    p.network = 'h2'; p['h2-opts'] = h2
+  }
+  const sni = val('sni', 'tls-host', 'peer', 'servername')
+  if (sni) {
+    if (['trojan', 'hysteria2', 'anytls', 'tuic', 'snell', 'hysteria'].includes(type)) p.sni = sni
+    else p.servername = sni
+  }
+  const tlsVerify = kv['tls-verification']
+  if (truthy('skip-cert-verify') || (tlsVerify !== undefined && ['0', 'false', 'no'].includes(tlsVerify.toLowerCase()))) p['skip-cert-verify'] = true
+  const alpn = val('alpn')
+  if (alpn) p.alpn = alpn.split(',').map((x) => x.trim()).filter(Boolean)
+  const fp = val('fingerprint', 'client-fingerprint'); if (fp) p['client-fingerprint'] = fp
+  const pbk = val('public-key', 'pbk', 'reality-opts-public-key')
+  if (pbk && type === 'vless') p['reality-opts'] = { 'public-key': pbk, 'short-id': val('short-id', 'sid', 'reality-opts-short-id') }
+  if (truthy('udp-relay') || truthy('udp')) p.udp = true
+  return p
+}
+
+function _subParseQuantumultLine(line: string): any | null {
+  const m = line.match(/^\s*(shadowsocksr|shadowsocks|vmess|vless|trojan|hysteria2|hysteria|tuic|anytls|snell|socks5|socks|https?)\s*=\s*(.+)$/i)
+  if (!m) return null
+  const typeRaw = m[1].toLowerCase()
+  const typeMap: Record<string, string> = {
+    shadowsocks: 'ss', shadowsocksr: 'ssr', socks: 'socks5', socks5: 'socks5', http: 'http', https: 'http',
+    vmess: 'vmess', vless: 'vless', trojan: 'trojan', hysteria: 'hysteria', hysteria2: 'hysteria2', tuic: 'tuic', anytls: 'anytls', snell: 'snell'
+  }
+  const type = typeMap[typeRaw] || typeRaw
+  const parts = _subSplitCsv(m[2])
+  if (!parts.length) return null
+  const hp = _subSplitHostPort(parts[0])
+  if (!hp.server || !hp.port) return null
+  const kv: Record<string, string> = {}
+  for (const r of parts.slice(1)) {
+    const j = r.indexOf('=')
+    if (j > 0) kv[r.slice(0, j).trim().toLowerCase()] = _subUnquote(r.slice(j + 1))
+  }
+  const val = (...keys: string[]): string => {
+    for (const k of keys) { if (kv[k] !== undefined && kv[k] !== '') return kv[k] }
+    return ''
+  }
+  const tag = val('tag') || 'qx-node'
+  const p: any = { name: tag, type, server: hp.server, port: hp.port, udp: true }
+  if (typeRaw === 'https') p.tls = true
+  if (type === 'ss') {
+    p.cipher = val('method', 'encrypt-method', 'cipher')
+    p.password = val('password')
+    if (!p.cipher || !p.password) return null
+    const obfs = val('obfs')
+    if (obfs && obfs !== 'plain' && obfs !== 'none') {
+      p.plugin = 'obfs'
+      p['plugin-opts'] = { mode: /tls/i.test(obfs) ? 'tls' : 'http' }
+      if (val('obfs-host')) p['plugin-opts'].host = val('obfs-host')
+    }
+  } else if (type === 'ssr') {
+    p.cipher = val('method', 'encrypt-method', 'cipher')
+    p.password = val('password')
+    if (!p.cipher || !p.password) return null
+    p.protocol = val('ssr-protocol', 'protocol') || 'origin'
+    p.obfs = val('obfs') || 'plain'
+    if (val('ssr-protocol-param', 'protocol-param')) p['protocol-param'] = val('ssr-protocol-param', 'protocol-param')
+    if (val('obfs-host', 'obfs-param')) p['obfs-param'] = val('obfs-host', 'obfs-param')
+  } else if (type === 'vmess') {
+    p.uuid = val('password', 'username', 'uuid', 'id')
+    if (!p.uuid) return null
+    p.alterId = Number(val('aeid', 'alterid', 'aid') || 0) || 0
+    const c = val('method', 'encrypt-method', 'cipher', 'security')
+    p.cipher = /^(auto|aes-128-gcm|chacha20-poly1305|none|zero)$/i.test(c) ? c.toLowerCase() : 'auto'
+  } else if (type === 'vless') {
+    p.uuid = val('password', 'username', 'uuid', 'id')
+    if (!p.uuid) return null
+    if (val('flow')) p.flow = val('flow')
+  } else if (type === 'trojan') {
+    p.password = val('password')
+    if (!p.password) return null
+    p.tls = true
+  } else if (type === 'hysteria') {
+    p['auth-str'] = val('auth', 'auth-str', 'password')
+    if (!p['auth-str']) return null
+    if (val('upmbps', 'up')) p.up = val('upmbps', 'up')
+    if (val('downmbps', 'down')) p.down = val('downmbps', 'down')
+  } else if (type === 'hysteria2') {
+    p.password = val('password', 'auth')
+    if (!p.password) return null
+    p.tls = true
+    if (val('obfs') && val('obfs') !== 'none') {
+      p.obfs = val('obfs')
+      if (val('obfs-password')) p['obfs-password'] = val('obfs-password')
+    }
+    if (Number(val('up')) > 0) p.up = Number(val('up'))
+    if (Number(val('down')) > 0) p.down = Number(val('down'))
+  } else if (type === 'tuic') {
+    const token = val('token'); const uuid = val('uuid', 'username'); const pw = val('password')
+    if (uuid && pw) { p.uuid = uuid; p.password = pw }
+    else if (token) p.token = token
+    else return null
+    p.tls = true
+  } else if (type === 'snell') {
+    p.psk = val('psk', 'password')
+    if (!p.psk) return null
+    const v = Number(val('version')); if (Number.isFinite(v) && v > 0) p.version = v
+    if (val('obfs')) {
+      p['obfs-opts'] = { mode: val('obfs') }
+      if (val('obfs-host')) p['obfs-opts'].host = val('obfs-host')
+    }
+  } else if (type === 'anytls') {
+    p.password = val('password')
+    if (!p.password) return null
+    p.tls = true
+  } else if (type === 'socks5' || type === 'http') {
+    if (val('username', 'user')) p.username = val('username', 'user')
+    if (val('password')) p.password = val('password')
+    if (val('over-tls') === 'true' || val('tls') === 'true') p.tls = true
+  } else return null
+  const obfs = val('obfs').toLowerCase()
+  const ws = obfs === 'ws' || obfs === 'wss' || val('network').toLowerCase() === 'ws'
+  const tls = p.tls === true || obfs === 'over-tls' || obfs === 'wss' || val('tls') === 'true'
+  if (tls) p.tls = true
+  if (ws) {
+    const wso: any = { path: val('obfs-uri', 'ws-path', 'path') || '/' }
+    const wh = val('obfs-host', 'ws-host', 'host', 'tls-host')
+    if (wh) wso.headers = { Host: wh }
+    p.network = 'ws'
+    p['ws-opts'] = wso
+  }
+  if (['trojan', 'hysteria2', 'anytls', 'tuic', 'snell', 'hysteria'].includes(type)) {
+    const sni = val('tls-host', 'sni', 'peer'); if (sni) p.sni = sni
+  } else {
+    const sni = val('tls-host', 'sni', 'peer'); if (sni) p.servername = sni
+  }
+  const tv = val('tls-verification')
+  if (tv && ['0', 'false', 'no'].includes(tv.toLowerCase())) p['skip-cert-verify'] = true
+  const alpn = val('alpn'); if (alpn) p.alpn = alpn.split(',').map((x) => x.trim()).filter(Boolean)
+  return p
+}
+
+function _subIniProxies(text: string): any[] {
+  const out: any[] = []
+  let inProxy = false
+  const lines = text.split(/\r?\n/)
+  for (const raw of lines) {
+    const line = raw.trim()
+    if (!line || line.startsWith('#') || line.startsWith(';') || line.startsWith('//')) continue
+    if (/^\[.+\]$/.test(line)) {
+      const sec = line.toLowerCase()
+      inProxy = /^\[(proxy|proxies|server_local|servers)\]$/.test(sec) || /\bproxy\b/.test(sec)
+      continue
+    }
+    if (/^(shadowsocksr?|vmess|vless|trojan|hysteria2?|tuic|anytls|snell|socks5?|https?)\s*=/i.test(line)) {
+      const q = _subParseQuantumultLine(line)
+      if (q) out.push(q)
+      continue
+    }
+    if (inProxy || /^\s*[^=\[]+\s*=\s*(?:ss|ssr|vmess|vless|trojan|hysteria2?|tuic|snell|socks5|https?|shadowsocks|shadowsocksr)\s*,/i.test(line)) {
+      const g = _subParseSurgeLine(line)
+      if (g) out.push(g)
+    }
+  }
+  return _subNormalizeList(out)
+}
+
+function _subUriLines(text: string): any[] {
+  const out: any[] = []
+  const findRe = /(?:^|\s)((?:vmess|vless|ss|ssr|trojan|hysteria2?|hy2?|tuic|anytls|snell|socks5h?|socks|https?|wireguard|awg|amneziawg|ssh):\/\/[^\s]+)/i
+  for (const raw of text.split(/\r?\n/)) {
+    let line = raw.trim().replace(/^\uFEFF/, '')
+    if (!line || line.startsWith('#') || line.startsWith(';') || line.startsWith('//')) continue
+    if (/\s/.test(line)) {
+      const m = line.match(findRe)
+      if (m) line = m[1]
+    }
+    if (!PROTO_URI_RE.test(line) && /%3A%2F%2F/i.test(line)) line = _subDecodePercent(line)
+    if (!PROTO_URI_RE.test(line)) continue
+    if (/^ssd:\/\//i.test(line)) { out.push(...parseSsd(line)); continue }
+    const p = parseNodeUri(line)
+    if (p) out.push(p)
+  }
+  return out
+}
+
+function _subLooksLikeDecoded(d: string, depth = 0): boolean {
+  const t = _subStripText(d)
+  if (!t) return false
+  if (PROTO_URI_RE.test(t) || /^ssd:\/\//i.test(t)) return true
+  // 双层 base64：解码结果仍是一段 base64，继续看内层
+  const flat = t.replace(/\s+/g, '')
+  if (depth < 2 && /^[A-Za-z0-9+/_=\-]{8,}$/.test(flat)) {
+    try {
+      const inner = _subStripText(b64DecodeLoose(flat))
+      if (inner && inner !== t) return _subLooksLikeDecoded(inner, depth + 1)
+    } catch { /* ignore */ }
+  }
+  if (/^\s*(proxies|outbounds|proxy-providers|Proxy|Proxy Group|Server)\s*:/mi.test(t)) return true
+  if (/^\s*[\[{]/.test(t)) return true
+  if (/^\s*\[(Proxy|server_local|Proxy Group|Rule)\]/mi.test(t)) return true
+  if (/^\s*(shadowsocksr?|vmess|vless|trojan|hysteria2?|tuic|anytls|snell|socks5?|https?)\s*=/mi.test(t)) return true
+  if (/^\s*[^=\n]+\s*=\s*(ss|ssr|vmess|vless|trojan|hysteria2?|tuic|snell|socks5|https?|shadowsocks|shadowsocksr)\s*,/mi.test(t)) return true
+  return false
+}
+
+function _subDecodeB64Candidate(text: string): string | null {
+  const raw = text.trim()
+  const cands: string[] = [raw]
+  const pct = _subDecodePercent(raw)
+  if (pct !== raw) cands.push(pct)
+  const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+  const b64LineRe = /^[A-Za-z0-9+/_=\-]+$/
+  const b64Lines = lines.filter((l) => b64LineRe.test(l) && l.length >= 8)
+  if (b64Lines.length > 1) cands.push(b64Lines.join(''))
+  const tokens = raw.match(/[A-Za-z0-9+/_=\-]{24,}/g) || []
+  for (const tok of Array.from(new Set(tokens)).sort((a, b) => b.length - a.length).slice(0, 4)) cands.push(tok)
+  const seen = new Set<string>()
+  for (const c of cands) {
+    const clean = c.replace(/\s+/g, '')
+    if (!clean || clean.length < 8 || seen.has(clean)) continue
+    seen.add(clean)
+    if (!/^[A-Za-z0-9+/_=\-]+$/.test(clean)) continue
+    let dec = ''
+    try { dec = b64DecodeLoose(clean) } catch { continue }
+    const d = _subStripText(dec)
+    if (!d || d === raw) continue
+    if (_subLooksLikeDecoded(d)) return d
+  }
+  return null
+}
+
+function _subParseInner(text: string, depth: number): { proxies: any[]; rules: string[]; groups: any[] } | null {
+  const t = _subStripText(text)
+  if (!t || depth > 3) return null
   let yamlDoc: any = null
-  try { yamlDoc = yaml.load(t) } catch { /* not yaml */ }
-  if (yamlDoc && Array.isArray(yamlDoc.proxies) && yamlDoc.proxies.length) {
-    const groups = Array.isArray(yamlDoc['proxy-groups']) ? yamlDoc['proxy-groups'] : []
-    const rawProxies = yamlDoc.proxies.map(normalizeWireguardShape).map(normalizeAdvancedShape)
-    const validProxies = rawProxies.filter(isValidProxy)
-    if (validProxies.length) {
-      return { proxies: validProxies, rules: Array.isArray(yamlDoc.rules) ? yamlDoc.rules : [], groups }
+  try { yamlDoc = yaml.load(t, { json: true }) } catch { /* not yaml */ }
+  if (yamlDoc && typeof yamlDoc === 'object') {
+    if (Array.isArray(yamlDoc)) {
+      const valid = _subNormalizeList(yamlDoc)
+      if (valid.length) return { proxies: valid, rules: [], groups: [] }
+    } else {
+      // Clash / mihomo YAML：proxies
+      if (Array.isArray(yamlDoc.proxies) && yamlDoc.proxies.length) {
+        const rawProxies = yamlDoc.proxies.map(normalizeWireguardShape).map(normalizeAdvancedShape)
+        const valid = rawProxies.filter(isValidProxy)
+        if (valid.length) {
+          return {
+            proxies: valid,
+            rules: Array.isArray(yamlDoc.rules) ? yamlDoc.rules : [],
+            groups: Array.isArray(yamlDoc['proxy-groups']) ? yamlDoc['proxy-groups'] : []
+          }
+        }
+        const rawTypes = Array.from(new Set(rawProxies.map((x: any) => normalizeProxyType(x && x.type)).filter(Boolean)))
+        const badTypes = rawTypes.filter((x) => !MIHOMO_PROXY_TYPES.has(String(x)))
+        if (badTypes.length) {
+          throw new Error('订阅中的节点协议暂不支持：' + badTypes.join('、') + '（当前内核支持 ' + Array.from(MIHOMO_PROXY_TYPES).join(' / ') + '）')
+        }
+        throw new Error('订阅中的节点缺少必要字段（服务器 / 端口 / 凭据等），无法生成可用配置')
+      }
+      // Clash proxy-providers 内联 payload / proxies
+      const provProxies = _subProviderProxies(yamlDoc)
+      if (provProxies.length) {
+        const valid = _subNormalizeList(provProxies)
+        if (valid.length) {
+          return {
+            proxies: valid,
+            rules: Array.isArray(yamlDoc.rules) ? yamlDoc.rules : [],
+            groups: Array.isArray(yamlDoc['proxy-groups']) ? yamlDoc['proxy-groups'] : []
+          }
+        }
+      }
+      // sing-box / V2Ray / Xray：outbounds
+      if (Array.isArray(yamlDoc.outbounds) && yamlDoc.outbounds.length) {
+        const hasType = yamlDoc.outbounds.some((o: any) => o && typeof o === 'object' && o.type)
+        if (hasType) {
+          const sb = parseSingBoxConfig(yamlDoc)
+          if (sb.proxies.length) return sb
+        }
+        const xr = parseXrayConfig(yamlDoc)
+        if (xr.length) return { proxies: xr, rules: Array.isArray(yamlDoc.rules) ? yamlDoc.rules : [], groups: [] }
+        if (!hasType) {
+          const sb = parseSingBoxConfig(yamlDoc)
+          if (sb.proxies.length) return sb
+        }
+      }
     }
-    const rawTypes = Array.from(new Set(yamlDoc.proxies.map((x: any) => normalizeProxyType(x && x.type)).filter(Boolean)))
-    const badTypes = rawTypes.filter((t) => !MIHOMO_PROXY_TYPES.has(String(t)))
-    if (badTypes.length) {
-      throw new Error('订阅中的节点协议暂不支持：' + badTypes.join('、') + '（当前内核支持 ' + Array.from(MIHOMO_PROXY_TYPES).join(' / ') + '）')
-    }
-    throw new Error('订阅中的节点缺少必要字段（服务器 / 端口 / 凭据等），无法生成可用配置')
+  } else if (yamlDoc === null || typeof yamlDoc !== 'object') {
+    // YAML 对带 `%` 或特殊结构的配置可能返回字符串或抛错，直接尝试原生 JSON
+    try {
+      const j: any = JSON.parse(t)
+      if (j && typeof j === 'object') {
+        if (Array.isArray(j)) { const v = _subNormalizeList(j); if (v.length) return { proxies: v, rules: [], groups: [] } }
+        if (Array.isArray(j.proxies) && j.proxies.length) { const v = _subNormalizeList(j.proxies); if (v.length) return { proxies: v, rules: Array.isArray(j.rules) ? j.rules : [], groups: Array.isArray(j['proxy-groups']) ? j['proxy-groups'] : [] } }
+        if (Array.isArray(j.outbounds) && j.outbounds.length) {
+          const sb = parseSingBoxConfig(j); if (sb.proxies.length) return sb
+          const xr = parseXrayConfig(j); if (xr.length) return { proxies: xr, rules: Array.isArray(j.rules) ? j.rules : [], groups: [] }
+        }
+        const pv = _subProviderProxies(j); if (pv.length) { const v = _subNormalizeList(pv); if (v.length) return { proxies: v, rules: Array.isArray(j.rules) ? j.rules : [], groups: Array.isArray(j['proxy-groups']) ? j['proxy-groups'] : [] } }
+      }
+    } catch { /* not json */ }
   }
-  // sing-box 完整配置（JSON 或 YAML）：outbounds 里混合 selector/urltest 与协议节点
-  if (yamlDoc && Array.isArray(yamlDoc.outbounds) && yamlDoc.outbounds.length) {
-    const sb = parseSingBoxConfig(yamlDoc)
-    if (sb.proxies.length) return sb
-  }
-  // YAML 解析器对超大/特殊 JSON 偶尔失败时兜底走原生 JSON
-  try {
-    const j: any = JSON.parse(t)
-    if (j && Array.isArray(j.outbounds) && j.outbounds.length) {
-      const sb = parseSingBoxConfig(j)
-      if (sb.proxies.length) return sb
+  // 整段 URL 编码（常见于部分订阅面板 / 分享页跳转链接）
+  if (/%[0-9a-f]{2}/i.test(t) && (/%3A%2F%2F/i.test(t) || /%0D|%0A/i.test(t) || /%2F%2F/i.test(t))) {
+    const dec = _subStripText(_subDecodePercent(t))
+    if (dec && dec !== t) {
+      const r = _subParseInner(dec, depth + 1)
+      if (r && r.proxies.length) return r
     }
-  } catch { /* not json */ }
+  }
+  // SSD
   if (/^ssd:\/\//i.test(t)) {
     const proxies = parseSsd(t)
     if (proxies.length) return { proxies, rules: [], groups: [] }
   }
-  const tryB64 = (s: string): string | null => {
-    if (!/^[A-Za-z0-9+/_=\-\s]+$/.test(s)) return null
-    try {
-      const dec = b64DecodeLoose(s)
-      return dec && (PROTO_URI_RE.test(dec) || /^ssd:\/\//i.test(dec.trim())) ? dec : null
-    } catch { return null }
-  }
-  const uriText: string | null = PROTO_URI_RE.test(t) ? t : tryB64(t)
-  if (uriText) {
-    const trimmedUri = uriText.trim()
-    if (/^ssd:\/\//i.test(trimmedUri)) {
-      const proxies = parseSsd(trimmedUri)
-      if (proxies.length) return { proxies, rules: [], groups: [] }
+  // 裸 URI 列表（允许每行带少量前缀 / 状态行 / 注释）
+  const uris = _subUriLines(t)
+  if (uris.length) return { proxies: uris, rules: [], groups: [] }
+  // Surge / Quantumult X / Loon 配置
+  const ini = _subIniProxies(t)
+  if (ini.length) return { proxies: ini, rules: [], groups: [] }
+  // base64（可能再包裹 YAML / JSON / Surge / 另一层 base64）
+  if (depth < 3) {
+    const dec = _subDecodeB64Candidate(t)
+    if (dec) {
+      const r = _subParseInner(dec, depth + 1)
+      if (r && r.proxies.length) return r
     }
-    const proxies = uriText
-      .split(/\r?\n/)
-      .map((l) => l.trim().replace(/^\uFEFF/, ''))
-      .filter((l) => l && !l.startsWith('#') && !l.startsWith(';') && !l.startsWith('//'))
-      .map(parseNodeUri).filter(Boolean)
-    if (proxies.length) return { proxies, rules: [], groups: [] }
   }
-  throw new Error('无法识别的订阅格式（支持 Clash / mihomo YAML、sing-box JSON 配置、base64 节点列表、SSD、裸 URI：VMess/VLESS/SS/Trojan/Hysteria/Hysteria2/TUIC/AnyTLS/SSR/Snell/SOCKS5/HTTP/WireGuard/AmneziaWG）')
+  return null
+}
+
+export function parseSubscriptionText(text: string): { proxies: any[]; rules: string[]; groups: any[] } {
+  const t = _subStripText(text)
+  if (!t) return { proxies: [], rules: [], groups: [] }
+  try {
+    const r = _subParseInner(t, 0)
+    if (r && r.proxies.length) return r
+  } catch (e: any) {
+    // 明确的中文解析错误（如不支持的节点协议）直接透出，便于用户定位
+    if (e && typeof e.message === 'string' && /^订阅/.test(e.message)) throw e
+  }
+  throw new Error('无法识别的订阅格式（支持 Clash / mihomo YAML、sing-box / V2Ray / Xray JSON、Surge / Quantumult X 配置、base64 列表、SSD、裸 URI：VMess/VLESS/SS/SSR/Trojan/Hysteria/Hysteria2/TUIC/AnyTLS/Snell/SOCKS5/HTTP/WireGuard/AmneziaWG/SSH）')
 }
 
 /** 节点有效性：必须有 server 和 port，否则 mihomo 会因空节点拒绝整份配置 */
@@ -1231,7 +1912,11 @@ function parseVmess(uri: string): any {
   const raw = uri.slice('vmess://'.length).trim()
   // ① 标准 vmess://base64(JSON)
   let json: any = null
-  try { json = JSON.parse(b64DecodeLoose(raw.split('#')[0])) } catch { /* 尝试 URI 形态 */ }
+  const vmessBody = raw.split('#')[0]
+  try { json = JSON.parse(b64DecodeLoose(vmessBody)) } catch {
+    // 兼容 URL 编码过的 base64（部分订阅面板会转义 = + /）
+    try { json = JSON.parse(b64DecodeLoose(safeDecode(vmessBody))) } catch { /* 尝试 URI 形态 */ }
+  }
   if (json && typeof json === 'object' && json.add) {
     const proxy: any = {
       name: json.ps || `${json.add}:${json.port}`,
@@ -1287,8 +1972,8 @@ function parseVmess(uri: string): any {
       server: u.hostname,
       port: Number(u.port || 443),
       uuid: safeDecode(u.username || ''),
-      alterId: 0,
-      cipher: 'auto',
+      alterId: Number(q.get('aid') || q.get('alterId') || 0) || 0,
+      cipher: /^(auto|aes-128-gcm|chacha20-poly1305|none|zero)$/i.test(String(q.get('scy') || q.get('encryption') || q.get('cipher') || 'auto')) ? String(q.get('scy') || q.get('encryption') || q.get('cipher') || 'auto').toLowerCase() : 'auto',
       udp: true
     }
     const sec = (q.get('security') || '').toLowerCase()
@@ -1362,7 +2047,7 @@ function parseTrojan(uri: string): any {
   const u = new URL(uri)
   const q = u.searchParams
   const name = safeDecode(u.hash.slice(1)) || 'trojan-node'
-  const proxy: any = { name, type: 'trojan', server: u.hostname, port: Number(u.port || 443), password: safeDecode(u.username), udp: true }
+  const proxy: any = { name, type: 'trojan', server: u.hostname, port: Number(u.port || 443), password: safeDecode(u.username) || q.get('password') || '', udp: true }
   const sni = q.get('sni') || q.get('peer')
   if (sni) proxy.sni = sni
   if (boolParam(q, 'allowInsecure', 'insecure', 'skip-cert-verify')) proxy['skip-cert-verify'] = true

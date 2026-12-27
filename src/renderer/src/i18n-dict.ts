@@ -765,6 +765,7 @@ export const EN_DICT: Record<string, string> = {
   "支持 20 余种规则类型（点开查看）": "Supports more than 20 rule types (click to view)",
   "支持 [MITM] hostname（%APPEND% 追加）、ca-p12/ca-passphrase 证书模块、#!arguments 参数、[Rule]、[URL Rewrite]、[Header Rewrite]、[Body Rewrite]、[Map Local]、[Script]、[Host]。": "Supports [MITM] hostname (%APPEND% appended), ca-p12/ca-passphrase certificate module, #!arguments parameters, [Rule], [URL Rewrite], [Header Rewrite], [Body Rewrite], [Map Local], [Script], [Host].",
   "支持 vmess / vless / ss / ssr / trojan / hysteria2 / tuic / anytls / snell / socks5 / http(s) 节点，以及 Clash/mihomo YAML、base64 节点列表和 SSD。": "Supports vmess / vless / ss / ssr / trojan / hysteria2 / tuic / anytls / snell / socks5 / http(s) nodes, as well as Clash/mihomo YAML, base64 node lists and SSDs.",
+  "支持 vmess / vless / ss / ssr / trojan / hysteria2 / tuic / anytls / snell / socks5 / http(s) / wireguard 节点，以及 Clash/mihomo YAML、sing-box、V2Ray/Xray JSON、Surge、Quantumult X、Loon、base64 节点列表和 SSD。": "Supports vmess / vless / ss / ssr / trojan / hysteria2 / tuic / anytls / snell / socks5 / http(s) / wireguard nodes, plus Clash/mihomo YAML, sing-box, V2Ray/Xray JSON, Surge, Quantumult X, Loon, base64 node lists and SSD.",
   "支持子域通配": ". Supports subdomain wildcards",
   "收起": "Collapse",
   "收起侧边栏": "Collapse sidebar",
