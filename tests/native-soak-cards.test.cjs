@@ -16,7 +16,7 @@ const cardEnd = ui.indexOf('if !healNote.isEmpty', cardStart)
 const cards = cardStart >= 0 && cardEnd > cardStart ? ui.slice(cardStart, cardEnd) : ''
 
 ok(cards.includes('HStack(alignment: .top, spacing: 12)'), '双卡容器按顶部对齐')
-ok((cards.match(/\.frame\(minHeight: 32, alignment: \.topLeading\)/g) || []).length === 2, '两张卡说明文字统一预留两行最小高度')
+ok((cards.match(/\.frame\(minHeight: 30, alignment: \.topLeading\)/g) || []).length === 2, '两张卡说明文字统一预留两行最小高度')
 ok((cards.match(/maxHeight: \.infinity, alignment: \.topLeading\)\.cardSurface\(\)/g) || []).length === 2, '两张卡均填满同一行高度')
 ok(cards.includes('自动测速并切换到最快节点') && cards.includes('健康自愈'), '智能选优 / 健康自愈两张卡仍存在')
 

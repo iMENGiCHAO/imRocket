@@ -40,7 +40,6 @@ const api = {
   removeGroup: (id: string) => ipcRenderer.invoke('groups:remove', id),
   selectGroup: (group: string, name: string) => ipcRenderer.invoke('groups:select', group, name),
   testGroup: (group: string) => ipcRenderer.invoke('groups:test', group),
-  autoBestGroup: (group: string) => ipcRenderer.invoke('groups:autoBest', group),
   autoBestAll: () => ipcRenderer.invoke('groups:autoBestAll'),
   applyScene: (id: string) => ipcRenderer.invoke('scene:apply', id),
   setMode: (mode: string) => ipcRenderer.invoke('mode:set', mode),

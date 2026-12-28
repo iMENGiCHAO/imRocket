@@ -76,7 +76,7 @@ async function loadAll() {
     const agg: any = await window.api.flowAggregate({ by: by.value, since: sinceOf() })
     rows.value = agg && Array.isArray(agg.rows) ? agg.rows : []
     try {
-      const tr: any = await (window.api as any).flowTrend?.({ since: sinceOf() })
+      const tr: any = await window.api.flowTrend({ since: sinceOf() })
       trend.value = tr && tr.ok !== false && Array.isArray(tr.days) ? tr.days : []
     } catch { trend.value = [] }
     const q = drillQuery()

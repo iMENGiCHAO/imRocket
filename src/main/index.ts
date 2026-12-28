@@ -3771,31 +3771,20 @@ function registerIpc(): void {
       return await apiGet('/group/' + encodeURIComponent(group) + '/delay?timeout=' + tmo + '&url=' + encodeURIComponent(u), Math.max(60000, tmo * 4))
     } catch (e: any) { return { message: String(e.message || e) } }
   })
-  // 自动选择组内延迟最低的节点
-  ipcMain.handle('groups:autoBest', async (_e, group: string) => {
-    const st = loadSettings()
-    const u = st.delayTestUrl || DEFAULT_DELAY_TEST_URL
-    const tmo = Math.max(1, Number(st.delayTestTimeout) || 5) * 1000
-    try {
-      const res = await apiGet('/group/' + encodeURIComponent(group) + '/delay?timeout=' + tmo + '&url=' + encodeURIComponent(u), Math.max(60000, tmo * 4))
-      if (!res || typeof res !== 'object' || res.message) {
-        const msg = String(res?.message || '')
-        return { ok: false, message: /timeout|deadline exceeded/i.test(msg) ? '没有可用节点（全部超时）' : '测速失败' }
-      }
-      let best = '', bestDelay = Infinity
-      for (const [name, d] of Object.entries(res)) {
-        if (typeof d === 'number' && d < bestDelay) { best = name; bestDelay = d }
-      }
-      if (!best) return { ok: false, message: '没有可用节点' }
-      await apiRequest('PUT', '/proxies/' + encodeURIComponent(group), { name: best })
-      await syncProxiesAfterSwitch(false)
-      return { ok: true, name: best, delay: bestDelay }
-    } catch (e: any) { return { ok: false, message: String(e.message || e) } }
-  })
   // 立即对所有自动组做一次测速选优
   // 对所有自动组真正执行一次测速选优（并发受限，避免打满资源）
   ipcMain.handle('groups:autoBestAll', async () => {
     const st = loadSettings()
+    // 开启组内/跨组合并智能选优时，交给原生引擎按合并池策略选出全局最快
+    if ((st as any).smartPickGroup || (st as any).smartPickCross) {
+      try {
+        const r = await nativeControlRequest('/best', 'POST', {}, 240000) as any
+        if (r && r.ok && r.name) {
+          await syncProxiesAfterSwitch(false)
+          return [{ name: r.name, now: r.name, delay: Number(r.delay) || 0, type: 'smart', ok: true }]
+        }
+      } catch { /* 原生引擎未运行时回退到下面的分组测速 */ }
+    }
     const u = st.delayTestUrl || DEFAULT_DELAY_TEST_URL
     const tmo = Math.max(1, Number(st.delayTestTimeout) || 5) * 1000
     try {

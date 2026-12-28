@@ -140,6 +140,7 @@ const RULES: Array<[RegExp, string]> = [
   // 流量账本 / 规则体检 2.0
   [/^(.+) 天$/, '$1 days'],
   [/^(.+) 条连接 · 最近 (.+)$/, '$1 connections · latest $2'],
+  [/^活跃 (.+) 天 · 峰值 (.+)$/, 'Active $1 days · peak $2'],
   [/^连接明细（(.+?)\s*条）$/, 'Connections ($1 items)'],
   [/^连接明细（(.+)）$/, 'Connections ($1)'],
   [/^当前筛选：(.+) 条 · ↓ (.+) \/ ↑ (.+)$/, 'Current filter: $1 items · ↓ $2 / ↑ $3'],

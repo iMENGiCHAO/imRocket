@@ -1537,41 +1537,26 @@ final class NativeEngine: NSObject, ObservableObject {
     private func probeCurrentNodeAndSwitchIfDead() {
         let cur = currentNodeNameSnapshot()
         let d = delayOf(cur, timeoutMs: 3500)
-        if d > 0 { return }
         let now = Date().timeIntervalSince1970
+        let smart = smartPickEnabled()
+        if d > 0 {
+            // 节点存活：智能选优开启时按冷却周期（3 分钟）重新评估，当前变慢则自动切到更快节点
+            if smart, now - lastSmartPickAt >= 180, now - lastSwitchAt >= 60 {
+                lastSmartPickAt = now
+                let (ok, name, ms) = pickFastestSync()
+                if ok && !name.isEmpty && name != cur {
+                    lastSwitchAt = now
+                    AppLog.log("smart-pick: \(cur) -> \(name) (\(ms)ms)")
+                }
+            }
+            return
+        }
         if now - lastSwitchAt < 90 { return }
         lastSwitchAt = now
-        // 当前节点不可用：测速策略组前若干节点，选延迟最低者切换
-        guard let p = ControllerHTTP.jsonObject("GET", "/proxies", timeout: 5) else { return }
-        let dict = p["proxies"] as? [String: Any] ?? [:]
-        let gName = selectorGroupName(proxies: dict)
-        guard let grp = dict[gName] as? [String: Any], let all = grp["all"] as? [String] else { return }
-        let groupTypes: Set<String> = ["Selector", "URLTest", "Fallback", "LoadBalance", "Relay"]
-        let special: Set<String> = ["DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE", "GLOBAL"]
-        var candidates: [String] = []
-        for n in all {
-            if special.contains(n) { continue }
-            let t = (dict[n] as? [String: Any])?["type"] as? String ?? ""
-            if groupTypes.contains(t) { continue }
-            candidates.append(n)
-            if candidates.count >= 24 { break }
-        }
-        guard !candidates.isEmpty else { return }
-        let results = parallelDelays(candidates, concurrency: 8, timeoutMs: 3000)
-        guard let best = results.min(by: { $0.value < $1.value }), best.value > 0 else { return }
-        let bodyObj: [String: Any] = ["name": best.key]
-        if let bodyData = try? JSONSerialization.data(withJSONObject: bodyObj), let body = String(data: bodyData, encoding: .utf8) {
-            let r = ControllerHTTP.request("PUT", "/proxies/\(ControllerHTTP.urlEncode(gName))", body: body, timeout: 8)
-            if r.status == 204 || r.status == 200 {
-                lock.lock()
-                nodeSwitches += 1
-                currentNode = best.key
-                lastAction = "switch-node"
-                lastError = ""
-                lock.unlock()
-                AppLog.log("guard: switched \(cur) -> \(best.key) (\(best.value)ms)")
-                notifyUI { self.uiCurrentNode = best.key }
-            }
+        lastSmartPickAt = now
+        let (ok, name, ms) = pickFastestSync()
+        if ok && !name.isEmpty {
+            AppLog.log("guard: switched \(cur) -> \(name) (\(ms)ms)")
         }
     }
 
@@ -2444,6 +2429,33 @@ final class NativeEngine: NSObject, ObservableObject {
         return true
     }
 
+    /// 智能选优设置切换后立即重建配置（让 PROXY 在 select/url-test 间正确切换）并执行一次选优
+    func refreshSmartPickAfterToggle() {
+        probeQueue.async { [weak self] in
+            guard let self = self else { return }
+            let built = self.runWorkerRaw(["rebuild"], timeout: 100)
+            if built.ok, self.coreRunningSnapshot() {
+                _ = self.hotReloadOrRestart()
+                Thread.sleep(forTimeInterval: 0.4)
+            }
+            if self.smartPickEnabled(), self.coreRunningSnapshot() {
+                _ = self.pickFastestSync()
+            }
+            self.refreshUIFlags()
+        }
+    }
+
+    /// 配置应用完成后，如开启智能选优则异步按当前模式（组内/跨组/同时）选一次最快节点
+    private func scheduleSmartPickIfNeeded() {
+        guard smartPickEnabled() else { return }
+        probeQueue.async { [weak self] in
+            guard let self = self, self.coreRunningSnapshot() else { return }
+            Thread.sleep(forTimeInterval: 0.4)
+            _ = self.pickFastestSync()
+            self.refreshUIFlags()
+        }
+    }
+
     /// Studio 保存设置后委托原生壳应用：统一由原生壳重建配置并热载/重启/切 TUN，Studio 绝不直接操作内核进程与系统代理。
     private func applyExternalSettingsSync(restart: Bool) -> (Bool, String) {
         let s = settings()
@@ -2465,12 +2477,14 @@ final class NativeEngine: NSObject, ObservableObject {
         if !coreRunning {
             if restart || wantConnected || ((s["nativeConnected"] as? Bool) ?? false) {
                 let ok = connectInternal()
+                if ok { scheduleSmartPickIfNeeded() }
                 return (ok, ok ? "" : lastErrorSnapshot())
             }
             return (true, "")
         }
         let ok = restart ? restartCoreInternal() : hotReloadOrRestart()
         refreshUIFlags()
+        if ok { scheduleSmartPickIfNeeded() }
         return (ok, ok ? "" : lastErrorSnapshot())
     }
 
@@ -2649,44 +2663,202 @@ final class NativeEngine: NSObject, ObservableObject {
         }
     }
 
+    private let proxyGroupTypes: Set<String> = ["Selector", "URLTest", "Fallback", "LoadBalance", "Relay"]
+    private let proxySpecialNames: Set<String> = ["DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE", "GLOBAL"]
+    private var lastSmartPickAt: TimeInterval = 0
+    private var pickDelayCache: [String: (Int, TimeInterval)] = [:]
+    private let pickCacheLock = NSLock()
+
+    /// 从节点名里提取自带的速度标注（如 10.3MB/s、690KB/s），用于候选池排序；没有标注返回 0
+    private func embeddedSpeedKB(_ name: String) -> Double {
+        let ns = name as NSString
+        guard let re = try? NSRegularExpression(pattern: "([0-9]+(?:\\.[0-9]+)?)(KB|MB)/s"),
+              let m = re.firstMatch(in: name, range: NSRange(location: 0, length: ns.length)) else { return 0 }
+        let v = Double(ns.substring(with: m.range(at: 1))) ?? 0
+        return ns.substring(with: m.range(at: 2)) == "MB" ? v * 1024 : v
+    }
+
+    /// 节点池可能有上千个免费节点，逐个测速要一分钟；先按近期实测延迟与自带速度挑出最有希望的一批（几十个）再实测
+    private func shortlistPickCandidates(_ names: [String], limit: Int) -> [String] {
+        if names.count <= limit { return names }
+        let now = Date().timeIntervalSince1970
+        pickCacheLock.lock()
+        let cache = pickDelayCache
+        pickCacheLock.unlock()
+        let scored: [(String, Int, Double, Int)] = names.enumerated().map { idx, n in
+            var known = 0
+            if let c = cache[n], now - c.1 < 600 { known = c.0 }
+            return (n, known, embeddedSpeedKB(n), idx)
+        }
+        let sorted = scored.sorted { a, b in
+            if (a.1 > 0) != (b.1 > 0) { return a.1 > 0 }
+            if a.1 > 0 && b.1 > 0 && a.1 != b.1 { return a.1 < b.1 }
+            if a.2 != b.2 { return a.2 > b.2 }
+            return a.3 < b.3
+        }
+        return Array(sorted.prefix(limit)).map { $0.0 }
+    }
+
+    private func smartPickEnabled() -> Bool {
+        let s = settings()
+        return ((s["smartPickGroup"] as? Bool) ?? false) || ((s["smartPickCross"] as? Bool) ?? false)
+    }
+
+    /// 递归收集策略组下的真实叶子节点（跳过内置策略与组名），用于组内/跨组合并选优
+    private func collectProxyLeaves(_ names: [String], dict: [String: Any], seen: inout Set<String>, out: inout [String]) {
+        for n in names {
+            if proxySpecialNames.contains(n) { continue }
+            guard let obj = dict[n] as? [String: Any] else { continue }
+            let t = (obj["type"] as? String) ?? ""
+            if proxyGroupTypes.contains(t) {
+                if seen.contains(n) { continue }
+                seen.insert(n)
+                if let sub = obj["all"] as? [String] { collectProxyLeaves(sub, dict: dict, seen: &seen, out: &out) }
+            } else if !out.contains(n) {
+                out.append(n)
+            }
+        }
+    }
+
+    private func proxyGroupLeaves(named name: String, dict: [String: Any]) -> [String] {
+        var seen = Set<String>()
+        var leaves: [String] = []
+        collectProxyLeaves([name], dict: dict, seen: &seen, out: &leaves)
+        return leaves
+    }
+
+    private func measureCandidateDelays(_ candidates: [String], directAll: [String], proxyGroup: String, dict: [String: Any]) -> [String: Int] {
+        let candidateSet = Set(candidates)
+        var delays: [String: Int] = [:]
+        // 只有主组直接成员本身不多时，才用内核原生分组并发测速（它测的是主组全部成员，节点上千时会 504 超时）
+        if directAll.count <= 120 && candidateSet.isSubset(of: Set(directAll)) {
+            let gr = ControllerHTTP.request("GET", "/group/\(ControllerHTTP.urlEncode(proxyGroup))/delay?url=\(ControllerHTTP.urlEncode("https://www.gstatic.com/generate_204"))&timeout=4000", timeout: 25)
+            if gr.status == 200, let obj = (try? JSONSerialization.jsonObject(with: gr.data)) as? [String: Any] {
+                for (k, v) in obj where v is NSNumber && candidateSet.contains(k) {
+                    let d = (v as? NSNumber)?.intValue ?? 0
+                    if d > 0 { delays[k] = d }
+                }
+            }
+        }
+        if delays.isEmpty {
+            delays = parallelDelays(candidates, concurrency: 32, timeoutMs: 1800)
+        }
+        if !delays.isEmpty {
+            let now = Date().timeIntervalSince1970
+            pickCacheLock.lock()
+            for (k, v) in delays { pickDelayCache[k] = (v, now) }
+            if pickDelayCache.count > 4000 { pickDelayCache = pickDelayCache.filter { now - $0.value.1 < 1800 } }
+            pickCacheLock.unlock()
+        }
+        return delays
+    }
+
+    @discardableResult
+    private func selectProxyNode(group: String, name: String) -> Bool {
+        let bodyData = try? JSONSerialization.data(withJSONObject: ["name": name])
+        guard let body = bodyData.flatMap({ String(data: $0, encoding: .utf8) }) else { return false }
+        let r = ControllerHTTP.request("PUT", "/proxies/\(ControllerHTTP.urlEncode(group))", body: body, timeout: 10)
+        return r.status == 204 || r.status == 200
+    }
+
+    /// 智能选优：组内（当前分组内最快）/ 跨组（全部策略组叶子合并池）/ 两者同时开启（各组先选最快，主组再从合并池选全局最快）
     private func pickFastestSync() -> (Bool, String, Int) {
         guard coreRunningSnapshot(), let p = ControllerHTTP.jsonObject("GET", "/proxies", timeout: 5) else { return (false, "", -1) }
         let dict = p["proxies"] as? [String: Any] ?? [:]
         let gName = selectorGroupName(proxies: dict)
         guard let grp = dict[gName] as? [String: Any], let all = grp["all"] as? [String] else { return (false, "", -1) }
-        let groupTypes: Set<String> = ["Selector", "URLTest", "Fallback", "LoadBalance", "Relay"]
-        let special: Set<String> = ["DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE", "GLOBAL"]
-        var candidates: [String] = []
-        for n in all {
-            if special.contains(n) { continue }
-            let t = (dict[n] as? [String: Any])?["type"] as? String ?? ""
-            if groupTypes.contains(t) { continue }
-            candidates.append(n)
+        let s = settings()
+        let groupMode = (s["smartPickGroup"] as? Bool) ?? false
+        let crossMode = (s["smartPickCross"] as? Bool) ?? false
+        let now = (grp["now"] as? String) ?? ""
+        let currentLeaf = resolveNodeChain(dict, group: gName, now: now).leaf
+        let gTypeEarly = (grp["type"] as? String) ?? ""
+        // 未开启智能选优且主组是内核自动测速组（url-test/fallback/load-balance）时无需逐个测速：
+        // 内核自己会选，直接返回它当前实际选中的叶子即可，避免关闭智能选优或主组热重载后白测几十个节点造成卡顿
+        if !groupMode && !crossMode && gTypeEarly != "Selector" {
+            return currentLeaf.isEmpty ? (false, "", -1) : (true, currentLeaf, 0)
         }
-        if candidates.isEmpty { return (false, "", -1) }
-        let candidateSet = Set(candidates)
-        var delays: [String: Int] = [:]
-        // 优先用内核原生分组并发测速接口（几秒内测完全组）
-        let gr = ControllerHTTP.request("GET", "/group/\(ControllerHTTP.urlEncode(gName))/delay?url=\(ControllerHTTP.urlEncode("https://www.gstatic.com/generate_204"))&timeout=4000", timeout: 45)
-        if gr.status == 200, let obj = (try? JSONSerialization.jsonObject(with: gr.data)) as? [String: Any] {
-            for (k, v) in obj where v is NSNumber && candidateSet.contains(k) {
-                let d = (v as? NSNumber)?.intValue ?? 0
-                if d > 0 { delays[k] = d }
+        // 各一级分组及其叶子集合
+        var groupLeaves: [(String, [String])] = []
+        for n in all where !proxySpecialNames.contains(n) {
+            let t = (dict[n] as? [String: Any])?["type"] as? String ?? ""
+            if proxyGroupTypes.contains(t) {
+                let leaves = proxyGroupLeaves(named: n, dict: dict)
+                if !leaves.isEmpty { groupLeaves.append((n, leaves)) }
             }
         }
-        if delays.isEmpty {
-            delays = parallelDelays(Array(candidates.prefix(80)), concurrency: 12, timeoutMs: 4000)
+        var allLeaves: [String] = []
+        var seenAll = Set<String>()
+        collectProxyLeaves(all, dict: dict, seen: &seenAll, out: &allLeaves)
+        var candidates: [String]
+        if crossMode {
+            candidates = allLeaves
+        } else if groupMode {
+            // 组内选优：优先当前所在分组，其次包含当前节点的一级分组；找不到则退化为全量叶子
+            if let curG = groupLeaves.first(where: { $0.0 == now || $0.1.contains(currentLeaf) }) {
+                candidates = curG.1
+            } else {
+                candidates = allLeaves
+            }
+        } else {
+            candidates = all.filter { !proxySpecialNames.contains($0) && !proxyGroupTypes.contains((dict[$0] as? [String: Any])?["type"] as? String ?? "") }
+            if candidates.isEmpty { candidates = allLeaves }
         }
+        if candidates.isEmpty { return (false, "", -1) }
+        // 千节点免费池先做候选短名单，避免一次选优耗时一分钟；跨组合并时给每个分组都留名额
+        let pickLimit = crossMode ? 48 : 32
+        if candidates.count > pickLimit {
+            var chosen: [String] = []
+            var seenPick = Set<String>()
+            if crossMode {
+                for (_, leaves) in groupLeaves {
+                    for n in shortlistPickCandidates(leaves, limit: 3) where !seenPick.contains(n) {
+                        seenPick.insert(n); chosen.append(n)
+                        if chosen.count >= pickLimit { break }
+                    }
+                    if chosen.count >= pickLimit { break }
+                }
+            }
+            if chosen.count < pickLimit {
+                for n in shortlistPickCandidates(candidates, limit: pickLimit) where !seenPick.contains(n) {
+                    seenPick.insert(n); chosen.append(n)
+                    if chosen.count >= pickLimit { break }
+                }
+            }
+            if !chosen.isEmpty { candidates = chosen }
+        }
+        let delays = measureCandidateDelays(candidates, directAll: all, proxyGroup: gName, dict: dict)
         guard let best = delays.min(by: { $0.value < $1.value }) else { return (false, "", -1) }
-        let bodyData = try? JSONSerialization.data(withJSONObject: ["name": best.key])
-        let body = bodyData.flatMap { String(data: $0, encoding: .utf8) } ?? "{\"name\":\"DIRECT\"}"
-        let r = ControllerHTTP.request("PUT", "/proxies/\(ControllerHTTP.urlEncode(gName))", body: body, timeout: 10)
-        if r.status == 204 || r.status == 200 {
-            lock.lock(); currentNode = best.key; lock.unlock()
+        // 组内 + 跨组同时开启：先让每个可选中的子分组各自切到组内最快，再把主组切到合并池全局最快
+        if crossMode && groupMode {
+            for (gn, leaves) in groupLeaves {
+                guard let gobj = dict[gn] as? [String: Any], (gobj["type"] as? String) == "Selector" else { continue }
+                let leafSet = Set(leaves)
+                let sub = delays.filter { leafSet.contains($0.key) }
+                if let subBest = sub.min(by: { $0.value < $1.value }), (gobj["now"] as? String) != subBest.key {
+                    _ = selectProxyNode(group: gn, name: subBest.key)
+                }
+            }
+        }
+        let gType = (grp["type"] as? String) ?? ""
+        if gType == "Selector" {
+            guard selectProxyNode(group: gName, name: best.key) else { return (false, "", -1) }
+            lock.lock()
+            let changed = currentLeaf != best.key
+            if changed { nodeSwitches += 1 }
+            currentNode = best.key
+            if changed { lastAction = "switch-node" }
+            lastError = ""
+            lock.unlock()
             notifyUI { self.uiCurrentNode = best.key }
             return (true, best.key, best.value)
         }
-        return (false, "", -1)
+        // URLTest/Fallback 等自动测速组由内核自行切换，不再强行 PUT；展示内核实际选中的叶子节点
+        let actualLeaf = resolveNodeChain(dict, group: gName, now: now).leaf
+        let shown = actualLeaf.isEmpty ? best.key : actualLeaf
+        lock.lock(); currentNode = shown; lock.unlock()
+        notifyUI { self.uiCurrentNode = shown }
+        return (true, shown, delays[shown] ?? best.value)
     }
 
     func testHealth(limit: Int) -> [String: Any] {

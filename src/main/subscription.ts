@@ -2597,7 +2597,10 @@ export function buildConfig(allProxies: any[], subRules: string[], settings: any
     extraGroups.push({ ...g, proxies: members })
   }
   const proxyGroupNames = [...customGroups.map((g) => g.name), ...extraGroups.map((g) => g.name)]
-  const simpleMode = !!settings.simpleMode
+  // 智能选优（组内/跨组合并）需要由原生引擎精确控制当前节点，必须把 PROXY 设为 select；
+  // 否则 simpleMode 的 url-test 会无视分组边界总是全局测速，导致“仅组内选优”失效。
+  const smartPick = !!(settings.smartPickGroup || settings.smartPickCross)
+  const simpleMode = !!settings.simpleMode && !smartPick
   const proxyGroup = simpleMode
     ? { name: 'PROXY', type: 'url-test', proxies: names, url: testUrl, interval: testInterval, tolerance: testTolerance, lazy: false }
     : { name: 'PROXY', type: 'select', proxies: ['AUTO', ...proxyGroupNames, ...names] }
@@ -3580,7 +3583,8 @@ export function buildSingboxConfig(allProxies: any[], subRules: string[], settin
   const intervalStr = testInterval + 's'
   const rawTolerance = Number.isFinite(Number(settings.delayTestTolerance)) ? Number(settings.delayTestTolerance) : 50
   const testTolerance = settings.gentlePolicy === false ? 0 : rawTolerance
-  const simpleMode = !!settings.simpleMode
+  const smartPick = !!(settings.smartPickGroup || settings.smartPickCross)
+  const simpleMode = !!settings.simpleMode && !smartPick
   const builtinNames = new Set(['PROXY', 'AUTO'])
   const reserved = new Set<string>([...builtinNames, 'direct', 'REJECT', ...nodeNameSet])
   const groupOutbounds: any[] = []

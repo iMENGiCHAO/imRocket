@@ -428,7 +428,8 @@ async function confirmRemove() {
           <div class="row-sub" v-if="freeStatus?.exists">{{ freeStatus.count }} 个节点 · 更新于 {{ freeStatus.updatedAt ? new Date(freeStatus.updatedAt).toLocaleString() : '—' }}</div>
           <div class="row-sub" v-else>预筛选池：从你维护的采集源抓取、去重并用内核真实测活</div>
         </div>
-        <button class="btn btn-sm primary" :disabled="freeBusy" @click="refreshFreePool" aria-label="抓取并筛选免费节点">{{ freeBusy ? '筛选中…' : '抓取并筛选' }}</button>
+        <button class="btn btn-sm" :disabled="freeBusy" @click="openFreeSources" aria-label="手动采集免费节点">手动采集</button>
+        <button class="btn btn-sm primary" :disabled="freeBusy" @click="refreshFreePool" aria-label="自动采集免费节点">{{ freeBusy ? '采集中…' : '自动采集' }}</button>
       </div>
       <div class="row">
         <div class="row-main"><div class="row-sub">延迟过滤（筛选时用当前内核真实测活剔除超时节点；选择阈值会同时限制延迟上限）</div></div>
@@ -506,16 +507,26 @@ async function confirmRemove() {
       </div>
       <div v-if="!freeSources.length" class="empty">没有免费源，请添加或点「恢复默认源」</div>
     </div>
-    <div class="group" style="margin-top:10px">
-      <div class="row no-icon"><div class="row-main">
-        <div class="row-sub">添加免费源（支持节点订阅链接 / base64 节点列表 / Clash YAML）</div>
-        <input class="field" v-model="freeNewName" placeholder="名称（可选）" aria-label="新免费源名称" />
-        <input class="field" v-model="freeNewUrl" placeholder="https:// 免费节点源链接" aria-label="新免费源链接" style="margin-top:6px" />
-      </div></div>
+    <div class="free-add-card">
+      <div class="free-add-head">
+        <div class="free-add-icon"><Icon name="plus" :size="16" /></div>
+        <div>
+          <div class="free-add-title">添加免费采集源</div>
+          <div class="free-add-sub">支持订阅链接 / Base64 节点列表 / Clash YAML，保存前会真实抓取测试</div>
+        </div>
+      </div>
+      <div class="free-add-field">
+        <label class="free-add-label" for="free-new-name">名称（可选）</label>
+        <input id="free-new-name" class="field-box" v-model="freeNewName" placeholder="例如：公开节点合集" aria-label="新免费源名称" />
+      </div>
+      <div class="free-add-field">
+        <label class="free-add-label" for="free-new-url">源链接</label>
+        <input id="free-new-url" class="field-box" v-model="freeNewUrl" placeholder="https:// 免费节点源链接" aria-label="新免费源链接" />
+      </div>
+      <button class="btn primary free-add-submit" @click="addFreeSource" aria-label="添加免费源">测试并添加采集源</button>
     </div>
     <div class="sr-sheet-btns">
       <button class="sr-sheet-btn" @click="resetFreeSources" aria-label="恢复默认免费源">恢复默认源</button>
-      <button class="sr-sheet-btn primary" @click="addFreeSource" aria-label="添加免费源">添加源</button>
     </div>
     <div class="sr-sheet-btns">
       <button class="sr-sheet-btn" @click="freeSourcesOpen = false" aria-label="关闭免费源管理">关闭</button>
@@ -571,6 +582,18 @@ async function confirmRemove() {
     confirm-text="删除" @cancel="removeConfirm = null" @confirm="confirmRemove" />
 </template>
 
+<style scoped>
+.free-add-card { margin-top: 12px; padding: 14px; border-radius: 16px; background: var(--lg-surface); border: 1px solid var(--hairline, rgba(128,128,128,.18)); display: flex; flex-direction: column; gap: 10px; }
+.free-add-head { display: flex; align-items: center; gap: 10px; }
+.free-add-icon { width: 30px; height: 30px; border-radius: 9px; background: rgba(10,132,255,.14); color: var(--blue); display: flex; align-items: center; justify-content: center; flex: none; }
+.free-add-title { font-size: 14px; font-weight: 600; }
+.free-add-sub { font-size: 11.5px; color: var(--text-2, #8e8e93); margin-top: 2px; line-height: 1.4; }
+.free-add-field { display: flex; flex-direction: column; gap: 5px; }
+.free-add-label { font-size: 11.5px; font-weight: 600; color: var(--text-2, #8e8e93); padding-left: 2px; }
+.free-add-card .field-box { width: 100%; box-sizing: border-box; min-height: 40px; border-radius: 11px; padding: 0 12px; background: var(--bg, rgba(128,128,128,.08)); border: 1px solid var(--hairline, rgba(128,128,128,.18)); color: inherit; font-size: 14px; }
+.free-add-card .field-box:focus { outline: none; border-color: var(--blue); }
+.free-add-submit { width: 100%; min-height: 40px; border-radius: 12px; font-weight: 600; }
+</style>
 <style scoped>
 .sub-row .row-act {
   width: 30px; height: 30px; border-radius: 9px;

@@ -45,7 +45,7 @@ ok(appUI.includes('if !wideMode {') && appUI.includes('cornerRadius: 12'), '原�
 
 ok(css.includes('.sr-logo-img { width: 44px; height: 44px;') && home.includes('class="sr-logo-hero"') && home.includes("import logoUrl from '../assets/logo.png'"), '品牌 Logo 统一使用 logo.png 且 About/Hero 尺寸固定不撑变形')
 ok(css.includes('.sr-inline-input {') && css.includes('.sel-dot {') && css.includes('.rule-line {') && css.includes('.app-shell.wide .gs-sheet'), '补齐 sr-inline-input / sel-dot / rule-line 遗漏基础样式')
-ok(appUI.includes('Image(nsImage: NSApp.applicationIconImage)'), '原生侧栏品牌图标统一使用应用官方图标')
+ok(appUI.includes('enum BrandIcon') && appUI.includes('BrandIcon.image') && appUI.includes('NSApp.applicationIconImage = BrandIcon.image'), '原生侧栏/设置页/应用图标统一使用 BrandIcon 官方图标')
 const fsImg = fs.readdirSync(path.join(ROOT, 'src/renderer/src/views')).filter((f) => f.endsWith('.vue')).map((f) => read('src/renderer/src/views/' + f)).join('\n')
 for (const m of fsImg.matchAll(/<img\b[^>]*class="([^"]+)"/g)) {
   for (const cls of m[1].split(/\s+/)) {

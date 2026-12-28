@@ -34,19 +34,22 @@ ok(!tbText.includes("id: 'nodes'") && !tbText.includes("id: 'subs'") && !tbText.
 const groupCount = (tbText.match(/cap: /g) || []).length
 ok(groupCount === 3 && tbText.includes("cap: '重写与增强'"), '工具箱侧边栏收敛为 3 个清晰分组')
 
-// 6. 启动/连接绝不修改 macOS 系统代理（用户明确要求：启动只开本地端口，系统代理仅设置里显式开关）
+// 6. 用户要求：启动即自动运行代理并接管系统代理（接管前快照、退出/关闭还原）；快照/隔离模式不改系统代理
 const bootBlock = eng.slice(eng.indexOf('func bootstrap()'), eng.indexOf('func bootstrap()') + 3200)
-ok(bootBlock.includes('sysProxyOn = false') && bootBlock.includes('tunEnabled = false') && bootBlock.includes('hasConnectedPref ? ((s["nativeConnected"] as? Bool) ?? false) : false'),
-  '启动复位 sysProxyOn/tunEnabled，未设置 nativeConnected 默认不自动连接')
+ok(bootBlock.includes('wantConnected = true') && bootBlock.includes('sysProxyOn = !localOnlyBoot') && bootBlock.includes('let localOnlyBoot ='),
+  '启动默认自动连接并接管系统代理；快照/隔离模式通过 localOnlyBoot 跳过系统代理')
+ok(bootBlock.includes('tunEnabled = false'), 'TUN 不随启动自动开启，避免双重接管')
 const connBlock = eng.slice(eng.indexOf('private func connectInternal()'), eng.indexOf('private func connectInternal()') + 1800)
-ok(!connBlock.includes('sysProxyOn = true') && !connBlock.includes('updateSettings(["sysProxyOn": true])') && connBlock.includes('绝不自动把 sysProxyOn 置 true'),
-  'connectInternal 不再强制写 sysProxyOn=true')
+ok(!connBlock.includes('sysProxyOn = true') && !connBlock.includes('updateSettings(["sysProxyOn": true])') && connBlock.includes('applyPostCoreConnectedState'),
+  'connectInternal 不强制改 sysProxyOn，由启动策略/用户开关决定后统一落地')
 const postBlock = eng.slice(eng.indexOf('private func applyPostCoreConnectedState'), eng.indexOf('private func applyPostCoreConnectedState') + 2400)
 ok(postBlock.includes('let userWantsSysProxy = sysProxyOn') && postBlock.includes('if userWantsSysProxy {') && postBlock.includes('sysProxyTouched=false'),
-  '内核就绪后仅当用户本会话显式开启系统代理才写入，本地模式零系统设置改动')
+  '内核就绪后按 sysProxyOn 写入系统代理；未开启时只读展示，不改系统设置')
 const guardBlock = eng.slice(eng.indexOf('private func guardTick()'), eng.indexOf('private func guardTick()') + 1400)
 ok(guardBlock.includes('let sysOn = sysProxyOn') && guardBlock.includes('let tunOn = tunEnabled') && !guardBlock.includes('s["sysProxyOn"]'),
-  '30 秒守卫只按会话内显式开关决定是否重接管，不再按历史设置回写系统代理')
+  '30 秒守卫只按会话内开关决定是否重接管，不再按历史设置回写系统代理')
+ok(eng.includes('restoreSysProxy()') && eng.includes('needsSystemProxyRestore()') && eng.includes('sysproxy-snapshot.json'),
+  '断开/退出时按接管前快照还原系统代理，不影响后续应用联网')
 const sup = fs.readFileSync(path.join(ROOT, 'native/shell/Support.swift'), 'utf8')
 const recBlock = sup.slice(sup.indexOf('func reconcileStaleOnLaunch'), sup.indexOf('func reconcileStaleOnLaunch') + 1600)
 ok(recBlock.includes('没有本应用留下的快照') && !recBlock.slice(recBlock.indexOf('if snapArray.isEmpty'), recBlock.indexOf('let services = snapArray')).includes('restoreLocked'),

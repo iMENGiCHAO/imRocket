@@ -118,6 +118,15 @@ test('simpleMode 的 PROXY 组继承全局 URL 测试 interval/tolerance', () =>
   const g = groupOf(cfg, 'PROXY')
   eq(g.type, 'url-test'); eq(g.interval, 120); eq(g.tolerance, 25)
 })
+test('开启组内/跨组智能选优时强制 PROXY=select，避免 simpleMode 的 url-test 无视分组边界', () => {
+  const g1 = groupOf(build({ simpleMode: true, smartPickGroup: true }), 'PROXY')
+  eq(g1.type, 'select')
+  ok(Array.isArray(g1.proxies) && g1.proxies.includes('AUTO'))
+  const g2 = groupOf(build({ simpleMode: true, smartPickCross: true }), 'PROXY')
+  eq(g2.type, 'select')
+  const g3 = groupOf(build({ simpleMode: false, smartPickGroup: true }), 'PROXY')
+  eq(g3.type, 'select')
+})
 test('未配置 delayTest* 时退回默认 300/50', () => {
   const cfg = build({ groups: [{ id: 'g1', name: '默认组', type: 'url-test' }] })
   const g = groupOf(cfg, '默认组')

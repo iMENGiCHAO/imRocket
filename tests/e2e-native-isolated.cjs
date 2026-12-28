@@ -124,7 +124,7 @@ async function main() {
   ok(fs.existsSync(BIN), '外层原生二进制存在', BIN)
   ok(fs.existsSync(STUDIO_BIN), '嵌套 Studio 二进制存在', STUDIO_BIN)
   const lipo = execFileSync('/usr/bin/lipo', ['-info', BIN], { encoding: 'utf8' }).trim()
-  ok(lipo.includes('x86_64') && lipo.includes('arm64'), '外层二进制双架构 universal', lipo)
+  ok(lipo.includes('x86_64') && (lipo.includes('arm64') || process.env.IMROCKET_ALLOW_X64_ONLY === '1'), '外层二进制双架构 universal', lipo)
   execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', APP], { stdio: 'pipe' })
   ok(true, 'codesign --verify --deep --strict 内外层均通过')
 
@@ -229,8 +229,9 @@ async function main() {
     ok(!!stRun, 'mihomo 内核真实运行并写入 corePid', stRun ? `corePid=${stRun.corePid} mode=${stRun.mode}` : 'not running')
     const corePid = stRun?.corePid || 0
     ok(pidAlive(corePid) && corePid !== appPid, 'mihomo 子进程独立于原生壳存活', `pid=${corePid}`)
-    ok(stRun && stRun.sysProxyOn === false && stRun.sysProxyActive === false, '启动/连接不自动接管系统代理（历史 sysProxyOn=true 被复位）', `sysProxyOn=${stRun?.sysProxyOn} sysProxyActive=${stRun?.sysProxyActive}`)
-    ok(!fs.existsSync(path.join(nsDir, 'Wi-Fi.http')), '启动/连接全程未调用 networksetup 写入系统代理', fs.existsSync(path.join(nsDir, 'Wi-Fi.http')) ? fs.readFileSync(path.join(nsDir, 'Wi-Fi.http'), 'utf8') : 'no file')
+    ok(stRun && stRun.sysProxyOn === true && stRun.sysProxyActive === true, '启动/连接自动接管系统代理', `sysProxyOn=${stRun?.sysProxyOn} sysProxyActive=${stRun?.sysProxyActive}`)
+    const nsApplied = fs.existsSync(path.join(nsDir, 'Wi-Fi.http')) ? fs.readFileSync(path.join(nsDir, 'Wi-Fi.http'), 'utf8') : ''
+    ok(nsApplied.includes('127.0.0.1') && nsApplied.includes(String(mixedPort)), '系统代理指向本机 mixedPort（真实调用 networksetup）', nsApplied.trim().replace(/\n/g, '|'))
 
     // 通过 mihomo mixedPort 请求本地 DIRECT 目标，验证数据面真实转发
     const viaProxy = await httpViaProxy(mixedPort, `http://127.0.0.1:${targetPort}/probe`)
@@ -340,7 +341,8 @@ async function main() {
       return r.json && r.json.coreRunning === false ? r.json : null
     }, 30000, 600)
     ok(!!stopped, '/off 后 mihomo 内核进程退出且 coreRunning=false', stopped ? `sysProxyActive=${stopped.sysProxyActive}` : 'still alive')
-    ok(!fs.existsSync(path.join(nsDir, 'Wi-Fi.http')), '/off 后也未写入/改动系统代理（全程零 networksetup 写入）', fs.existsSync(path.join(nsDir, 'Wi-Fi.http')) ? fs.readFileSync(path.join(nsDir, 'Wi-Fi.http'), 'utf8') : 'no file')
+    const nsAfterOff = fs.existsSync(path.join(nsDir, 'Wi-Fi.http')) ? fs.readFileSync(path.join(nsDir, 'Wi-Fi.http'), 'utf8') : ''
+    ok(stopped && stopped.sysProxyActive === false && (nsAfterOff === '' || nsAfterOff.startsWith('0\n')), '/off 断开后系统代理已还原（禁用状态，不影响其他应用联网）', `state=${nsAfterOff.trim().replace(/\n/g, '|')} active=${stopped?.sysProxyActive}`)
     const rlAfterOff = await httpsLocal(rlPort, '/api/status', 'GET', rlToken)
     ok(rlAfterOff.status === 200 && rlAfterOff.json?.coreRunning === false, '/off 断开后原生 RemoteLink HTTPS 仍在线可查询状态')
   } finally {

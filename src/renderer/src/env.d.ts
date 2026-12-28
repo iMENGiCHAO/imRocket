@@ -36,7 +36,6 @@ declare global {
       removeGroup: (id: string) => Promise<any>
       selectGroup: (group: string, name: string) => Promise<any>
       testGroup: (group: string) => Promise<any>
-      autoBestGroup: (group: string) => Promise<any>
       autoBestAll: () => Promise<any>
       applyScene: (id: string) => Promise<any>
       setMode: (mode: string) => Promise<any>

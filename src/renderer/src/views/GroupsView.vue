@@ -50,6 +50,17 @@ async function togglePickFastest() {
   try { S.settings = await window.api.setSettings({ pickFastest: next }); toast(next ? '已开启：测试并选择最快服务器' : '已关闭：测试并选择最快服务器') } catch { toast('保存失败', true) }
 }
 
+/** 智能选优：组内 / 跨组合并，两者可同时开启（写入共享 settings.json，原生主程序与工具箱都生效） */
+async function toggleSmartPick(key: 'smartPickGroup' | 'smartPickCross') {
+  const next = !(S.settings as any)?.[key]
+  try {
+    S.settings = await window.api.setSettings({ [key]: next })
+    toast(key === 'smartPickGroup'
+      ? (next ? '已开启组内自动选优' : '已关闭组内自动选优')
+      : (next ? '已开启跨组合并选优' : '已关闭跨组合并选优'))
+  } catch { toast('保存失败', true) }
+}
+
 /** 分组展开成员排序：优先用本组测速结果（S.groupDelays），没有则回退节点延迟/历史；与首页/节点页共用同一排序偏好 */
 function sortedMembers(g: any): string[] {
   const arr: string[] = Array.isArray(g?.all) ? [...g.all] : []
@@ -96,24 +107,12 @@ async function testGroup(name: string) {
   testing.value = ''
 }
 
-async function autoBest(name: string) {
-  testing.value = name
-  try {
-    const r = await window.api.autoBestGroup(name)
-    if (r?.ok) {
-      toast('已自动选最优节点：' + r.name + ' (' + r.delay + 'ms)')
-      await loadProxies()
-    } else toast('选优失败：' + (r?.message || ''), true)
-  } catch (e: any) { toast('选优失败', true) }
-  testing.value = ''
-}
-
 async function selectInGroup(group: string, name: string) {
   try {
     await window.api.selectGroup(group, name)
     await loadProxies()
     toast('已选择 ' + name)
-  } catch (e: any) { toast('切换失败', true) }
+  } catch { toast('切换失败', true) }
 }
 
 async function addGroup() {
@@ -207,16 +206,27 @@ async function removeGroup(id: string) {
     <button class="btn primary" style="width:100%;margin-top:10px" @click="addGroup" aria-label="创建分组">创建分组</button>
   </div>
 
+  <!-- 智能选优唯一入口：组内 / 跨组合并 / 两者同时开启，避免多处按钮让人迷路 -->
   <div class="section">
-    <button class="btn groups-auto-btn" :disabled="testing === '__all__'" @click="autoBestAllGroups" aria-label="全部分组测速选优">
-      <Icon v-if="testing !== '__all__'" name="bolt" :size="17" />
-      <span>{{ testing === '__all__' ? '正在测速选优…' : '全部分组自动选优' }}</span>
-    </button>
-  </div>
-
-  <!-- 手册 §913 代理分组开关（全局生效：测试并选择最快服务器 / 根据 Ping 排序） -->
-  <div class="section">
-    <div class="group">
+    <div class="section-header">智能选优</div>
+    <div class="group smart-pick-card">
+      <div class="row">
+        <div class="icon blue"><Icon name="bolt" :size="18" /></div>
+        <div class="row-main">
+          <div class="row-title">自动挑选最快节点</div>
+          <div class="row-sub">开启后周期巡检，当前节点失效或明显变慢会自动切换</div>
+        </div>
+      </div>
+      <div class="row">
+        <div class="row-main"><div class="row-title">组内自动选优</div>
+          <div class="row-sub">只在当前分组内部挑选延迟最低的节点</div></div>
+        <button class="ios-switch" :class="{ on: !!(S.settings as any)?.smartPickGroup }" @click="toggleSmartPick('smartPickGroup')" aria-label="组内自动选优"></button>
+      </div>
+      <div class="row">
+        <div class="row-main"><div class="row-title">跨组合并选优</div>
+          <div class="row-sub">把全部策略组的节点合并为一个候选池，选全局最快</div></div>
+        <button class="ios-switch" :class="{ on: !!(S.settings as any)?.smartPickCross }" @click="toggleSmartPick('smartPickCross')" aria-label="跨组合并选优"></button>
+      </div>
       <div class="row">
         <div class="row-main"><div class="row-title">测试并选择最快服务器</div>
           <div class="row-sub">点分组「测速」后自动切换延迟最低节点</div></div>
@@ -226,6 +236,10 @@ async function removeGroup(id: string) {
         <div class="row-main"><div class="row-title">根据 Ping 排序</div>
           <div class="row-sub">节点列表按延迟测试结果从低到高排序</div></div>
         <button class="ios-switch" :class="{ on: !!S.settings?.sortByPing }" @click="toggleSortByPing" aria-label="根据 Ping 排序"></button>
+      </div>
+      <div class="row smart-pick-action">
+        <div class="row-main"><div class="row-sub">{{ (S.settings as any)?.smartPickGroup && (S.settings as any)?.smartPickCross ? '当前：组内 + 跨组同时开启，各组先选最快，主组再选全局最快' : ((S.settings as any)?.smartPickGroup ? '当前：仅组内选优' : ((S.settings as any)?.smartPickCross ? '当前：仅跨组合并选优' : '当前：未开启自动切换，可先手动选优一次')) }}</div></div>
+        <button class="btn btn-sm primary" :disabled="testing === '__all__'" @click="autoBestAllGroups" aria-label="立即智能选优">{{ testing === '__all__' ? '选优中…' : '立即智能选优' }}</button>
       </div>
     </div>
   </div>
@@ -244,7 +258,6 @@ async function removeGroup(id: string) {
       <div class="row" v-if="expanded[g.name]" style="justify-content:flex-end;padding-top:0;min-height:0">
         <template v-if="canTest(g)">
           <button class="btn btn-sm" :disabled="testing === g.name" @click="testGroup(g.name)" aria-label="测速本组">{{ testing === g.name ? '…' : '测速' }}</button>
-          <button class="btn btn-sm" :disabled="testing === g.name" @click="autoBest(g.name)" aria-label="选优">选优</button>
         </template>
         <button class="btn btn-sm" @click.stop="hideGroup(g.name)" aria-label="隐藏分组">隐藏</button>
         <button v-if="customGroupId(g.name)" class="btn btn-sm" style="color:var(--red)" @click.stop="removeGroup(customGroupId(g.name))" :aria-label="removeConfirm === customGroupId(g.name) ? '确认删除分组' : '删除分组'">{{ removeConfirm === customGroupId(g.name) ? '确认删除' : '删除分组' }}</button>
@@ -274,6 +287,7 @@ async function removeGroup(id: string) {
 </template>
 
 <style scoped>
+.smart-pick-card .smart-pick-action { align-items: center; }
 .groups-auto-btn {
   width: 100%; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; gap: 7px;
   border-radius: 13px; font-size: 14.5px; font-weight: 600;

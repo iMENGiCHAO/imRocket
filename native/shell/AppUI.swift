@@ -1952,10 +1952,6 @@ struct NodesTabView: View {
                     Text(items.isEmpty ? "暂无节点" : "没有匹配的节点").font(.headline)
                     Text(items.isEmpty ? "开启连接后同步订阅节点，或去订阅页导入" : "换个关键词试试")
                         .font(.callout).foregroundStyle(.secondary)
-                    if items.isEmpty {
-                        Button("自动选最快") { engine.pickFastest { _, _, _ in reload() } }
-                            .buttonStyle(XPrimaryButtonStyle()).disabled(!engine.uiCoreRunning)
-                    }
                 }
                 Spacer()
             } else {
@@ -2760,18 +2756,20 @@ struct SubsTabView: View {
                         Button {
                             openFreeSources()
                         } label: {
-                            Text("管理采集源").font(.system(size: 12, weight: .semibold))
+                            Label("手动采集", systemImage: "hand.tap").font(.system(size: 12, weight: .semibold))
                         }
                         .buttonStyle(XSecondaryButtonStyle(height: 30))
                         .disabled(freeBusy)
+                        .help("打开采集源管理：手动测试/启用单个源或添加自定义源")
                         Button {
                             runFreePool()
                         } label: {
-                            Text(freeBusy ? "筛选中…" : "抓取并筛选")
+                            Label(freeBusy ? "采集中…" : "自动采集", systemImage: "arrow.triangle.2.circlepath")
                                 .font(.system(size: 12.5, weight: .semibold))
                         }
                         .buttonStyle(XPrimaryButtonStyle(height: 30))
                         .disabled(freeBusy)
+                        .help("自动抓取全部已启用的采集源，去重测活后更新节点池")
                     }
                     HStack(spacing: 8) {
                         Text("延迟过滤").font(.system(size: 11.5)).foregroundStyle(.secondary)
@@ -2884,7 +2882,8 @@ struct SubsTabView: View {
                 }
             } else if freeSourcesOpen {
                 XModalHost(wideMode: wideMode, maxWidth: 540, maxHeight: 620, onClose: {
-                    if !freeSourcesBusy && freeTestingUrl.isEmpty && !freeFormBusy { freeSourcesOpen = false }
+                    if freeFormOpen { if !freeFormBusy { freeFormOpen = false; freeEditIndex = nil; freeFormError = "" } }
+                    else if !freeSourcesBusy && freeTestingUrl.isEmpty && !freeFormBusy { freeSourcesOpen = false }
                 }) {
                     freeSourcesView
                 }
@@ -3114,6 +3113,13 @@ struct SubsTabView: View {
         loadFreeSources()
     }
 
+    private func closeFreeForm() {
+        guard !freeFormBusy else { return }
+        freeFormOpen = false
+        freeEditIndex = nil
+        freeFormError = ""
+    }
+
     private func openFreeForm(edit index: Int? = nil) {
         freeEditIndex = index
         if let i = index, i >= 0, i < freeSources.count {
@@ -3204,8 +3210,7 @@ struct SubsTabView: View {
                     list.append(["id": "", "name": name, "url": url, "enabled": true])
                 }
                 persistFreeSources(list, successToast: editingIndex == nil ? "已添加采集源：\(count) 个节点" : "采集源已保存") {
-                    freeFormOpen = false
-                    freeEditIndex = nil
+                    closeFreeForm()
                 }
             }
         } else if let i = editingIndex, i >= 0, i < freeSources.count {
@@ -3214,8 +3219,7 @@ struct SubsTabView: View {
             item["name"] = name
             list[i] = item
             persistFreeSources(list, successToast: "采集源已保存") {
-                freeFormOpen = false
-                freeEditIndex = nil
+                closeFreeForm()
             }
         }
     }
@@ -3332,7 +3336,6 @@ struct SubsTabView: View {
                         freeSourceRow(idx, item)
                     }
                 }
-                if freeFormOpen { freeSourceForm }
             }
             .padding(.vertical, 1)
         }
@@ -3357,13 +3360,20 @@ struct SubsTabView: View {
 
     private var freeSourcesView: some View {
         VStack(alignment: .leading, spacing: 12) {
-            freeSourcesHeader
-            freeSourcesErrorBanner
-            freeSourcesList
-            freeSourcesFooter
+            if freeFormOpen {
+                freeSourceFormPage
+            } else {
+                freeSourcesHeader
+                freeSourcesErrorBanner
+                freeSourcesList
+                freeSourcesFooter
+            }
         }
         .padding(18)
-        .onExitCommand { if !freeSourcesBusy && freeTestingUrl.isEmpty && !freeFormBusy { freeSourcesOpen = false } }
+        .onExitCommand {
+            if freeFormOpen { closeFreeForm() }
+            else if !freeSourcesBusy && freeTestingUrl.isEmpty && !freeFormBusy { freeSourcesOpen = false }
+        }
     }
 
     private func freeSourceRow(_ index: Int, _ item: [String: Any]) -> some View {
@@ -3413,33 +3423,108 @@ struct SubsTabView: View {
         }
     }
 
+    private func freeFieldBox<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        content()
+            .padding(.horizontal, 12).padding(.vertical, 10)
+            .background(Color(NSColor.controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(XTheme.hairline, lineWidth: 0.6))
+    }
+
     @ViewBuilder
-    private var freeSourceForm: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(freeEditIndex == nil ? "添加采集源" : "编辑采集源").font(.system(size: 12.5, weight: .semibold))
-                Spacer()
-                Text(freeFormHeaderHint).font(.system(size: 10.5)).foregroundStyle(.secondary)
+    private var freeSourceFormPage: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                Button { closeFreeForm() } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 13, weight: .semibold))
+                        .frame(width: 30, height: 30)
+                        .background(Color.primary.opacity(0.06), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .disabled(freeFormBusy)
+                .help("返回采集源列表")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(freeEditIndex == nil ? "添加采集源" : "编辑采集源")
+                        .font(.system(size: 18, weight: .bold))
+                    Text(freeFormWillTest ? "填写名称与链接，保存前会先真实抓取测试" : "仅修改名称，不会重新抓取")
+                        .font(.system(size: 11.5)).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
             }
-            TextField("名称（可选，默认取域名）", text: $freeFormName)
-                .textFieldStyle(.roundedBorder).disabled(freeFormBusy)
-            TextField("https:// 免费节点源（订阅 / Base64 / Clash YAML）", text: $freeFormUrl)
-                .textFieldStyle(.roundedBorder).disabled(freeFormBusy)
-            if !freeFormError.isEmpty {
-                Text(freeFormError).font(.system(size: 11)).foregroundStyle(.red)
-                    .fixedSize(horizontal: false, vertical: true)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 5) {
+                            Image(systemName: "tag").font(.system(size: 11)).foregroundStyle(.secondary)
+                            Text("名称").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(.secondary)
+                            Text("可选").font(.system(size: 10.5)).foregroundStyle(.tertiary)
+                        }
+                        freeFieldBox {
+                            TextField("例如：公开节点合集", text: $freeFormName)
+                                .textFieldStyle(.plain).disabled(freeFormBusy)
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 5) {
+                            Image(systemName: "link").font(.system(size: 11)).foregroundStyle(.secondary)
+                            Text("订阅源链接").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(.secondary)
+                        }
+                        freeFieldBox {
+                            TextField("https:// 订阅 / Base64 / Clash YAML", text: $freeFormUrl)
+                                .textFieldStyle(.plain).disabled(freeFormBusy)
+                                .onSubmit { saveFreeForm() }
+                        }
+                        Text("支持订阅链接、Base64 节点列表与 Clash YAML；留空名称时自动使用域名。")
+                            .font(.system(size: 10.5)).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "checkmark.shield").font(.system(size: 12)).foregroundStyle(XTheme.blue)
+                        Text("保存前会用本机网络真实抓取并解析该源，验证可用后才会加入采集源列表。")
+                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(XTheme.blue.opacity(0.07), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                    if freeFormBusy {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("正在测试链接并抓取节点…").font(.system(size: 12)).foregroundStyle(.secondary)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    if !freeFormError.isEmpty {
+                        HStack(alignment: .top, spacing: 7) {
+                            Image(systemName: "exclamationmark.circle.fill").font(.system(size: 13)).foregroundStyle(.red)
+                            Text(freeFormError).font(.system(size: 12)).foregroundStyle(.red)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                }
+                .padding(.vertical, 2)
             }
-            HStack(spacing: 8) {
-                Spacer()
-                Button("取消") { freeFormOpen = false; freeEditIndex = nil; freeFormError = "" }
-                    .buttonStyle(XSecondaryButtonStyle(height: 28)).disabled(freeFormBusy)
+            .frame(maxHeight: 360)
+
+            HStack(spacing: 10) {
+                Spacer(minLength: 0)
+                Button("取消") { closeFreeForm() }
+                    .buttonStyle(XSecondaryButtonStyle(height: 36))
+                    .disabled(freeFormBusy)
                 Button(freeFormSaveTitle) { saveFreeForm() }
-                    .buttonStyle(XPrimaryButtonStyle(height: 28)).disabled(freeFormBusy || freeSourcesBusy)
+                    .buttonStyle(XPrimaryButtonStyle(height: 36))
+                    .disabled(freeFormBusy || freeSourcesBusy)
             }
         }
-        .padding(10)
-        .background(XTheme.blue.opacity(0.07), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(XTheme.blue.opacity(0.25), lineWidth: 0.8))
     }
 
     private var freeFormWillTest: Bool {
@@ -3643,6 +3728,8 @@ struct SettingsTabView: View {
     @State private var autoUpdateMin = 0
     @State private var notice = ""
     @State private var themeMode = "system"
+    @State private var smartPickGroup = false
+    @State private var smartPickCross = false
 
     private var kernelUpdating: Bool {
         let ph = String(describing: engine.kernelUpdateStatus["phase"] ?? "idle")
@@ -3782,6 +3869,46 @@ struct SettingsTabView: View {
                             Text("sing-box").tag("sing-box")
                         }
                         .pickerStyle(.segmented).labelsHidden().frame(width: 150)
+                    }
+                }
+
+                group("智能选优") {
+                    row(icon: "bolt.fill", color: .orange) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("组内自动选优")
+                            Text("在当前分组内部自动选延迟最低的节点")
+                                .font(.system(size: 10.5)).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Toggle("组内自动选优", isOn: $smartPickGroup)
+                            .toggleStyle(.switch).tint(XTheme.blue).labelsHidden()
+                            .onChange(of: smartPickGroup) { v in
+                                _ = engine.updateSettings(["smartPickGroup": v])
+                                engine.refreshSmartPickAfterToggle()
+                                notice = v ? "已开启组内自动选优 · 正在应用" : "已关闭组内自动选优 · 正在应用"
+                            }
+                    }
+                    divider
+                    row(icon: "square.stack.3d.up.fill", color: .purple) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("跨组合并选优")
+                            Text("把所有策略组的节点合并候选，自动切到全局最快")
+                                .font(.system(size: 10.5)).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Toggle("跨组合并选优", isOn: $smartPickCross)
+                            .toggleStyle(.switch).tint(XTheme.blue).labelsHidden()
+                            .onChange(of: smartPickCross) { v in
+                                _ = engine.updateSettings(["smartPickCross": v])
+                                engine.refreshSmartPickAfterToggle()
+                                notice = v ? "已开启跨组合并选优 · 正在应用" : "已关闭跨组合并选优 · 正在应用"
+                            }
+                    }
+                    divider
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(smartPickGroup && smartPickCross ? "组内 + 跨组同时开启：各组先选最快，主组再选全局最快；当前节点失效或明显变慢会自动切换（约 3 分钟巡检）。" : (smartPickGroup ? "仅组内选优：只在当前分组内挑最快，不会跨组。" : (smartPickCross ? "仅跨组合并选优：全部策略组节点作为一个候选池，选全局最快。" : "两项都关闭时只做手动一键选优；可在首页「智能选优」卡快速触发。")))
+                            .font(.system(size: 10.5)).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
 
@@ -3983,6 +4110,9 @@ struct SettingsTabView: View {
             AppLog.log("ui.tab.appear.settings")
             launchAtLogin = engine.isLaunchAtLoginEnabled()
             themeMode = (engine.settings()["theme"] as? String) ?? "system"
+            let cfg = engine.settings()
+            smartPickGroup = (cfg["smartPickGroup"] as? Bool) ?? false
+            smartPickCross = (cfg["smartPickCross"] as? Bool) ?? false
             engine.queue.async {
                 let m = engine.readSubscriptions().autoUpdateMin
                 DispatchQueue.main.async { autoUpdateMin = m }
@@ -4106,8 +4236,6 @@ struct MenuBarPopoverView: View {
                 Label(formatSpeed(rate.downRate), systemImage: "arrow.down")
                     .font(.system(size: 11.5, weight: .medium).monospacedDigit()).foregroundStyle(XTheme.blue)
                 Spacer()
-                Button("选最快") { engine.pickFastest() }
-                    .buttonStyle(XPrimaryButtonStyle(height: 26)).controlSize(.small).disabled(!engine.uiCoreRunning)
             }
             .padding(.horizontal, 10).padding(.vertical, 8)
             .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))

@@ -82,12 +82,15 @@ let getWinRef: () => BrowserWindow | null = () => null
 function trayIcon(status: TrayStatus): Electron.NativeImage {
   // 32px 位图 + scaleFactor 2 → 16pt Retina 清晰；两种状态各缓存一份 NativeImage（每秒刷新速率时不再重画 PNG）
   if (!trayIconCache[status]) {
-    trayIconCache[status] = nativeImage.createFromBuffer(trayIconPng(status, 32), { scaleFactor: 2 })
+    const img = nativeImage.createFromBuffer(trayIconPng(status, 32), { scaleFactor: 2 })
+    // 未连接为深色模板，跟随 macOS 菜单栏明暗自动反色；已连接保留红色火箭原色
+    if (status === 'disconnected') img.setTemplateImage(true)
+    trayIconCache[status] = img
   }
   return trayIconCache[status] as Electron.NativeImage
 }
 function currentTrayStatus(): TrayStatus {
-  // 通了 = 内核在跑 且 有可用节点 → 只把白色火箭变红，浅蓝背景保持原色；否则保持原色
+  // 通了 = 内核在跑 且 有可用节点 → 透明底红色火箭；否则深色模板火箭
   return trayState.running && trayState.hasNode ? 'connected' : 'disconnected'
 }
 function applyTrayImage(): void {
