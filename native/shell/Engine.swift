@@ -179,12 +179,34 @@ final class NativeEngine: NSObject, ObservableObject {
     private var settingsPath: String { userData + "/settings.json" }
     private var pidFilePath: String { userData + "/native-core.pid" }
 
-    func settings() -> [String: Any] { JSONFile.readDict(settingsPath) }
+    private var settingsCacheLock = NSLock()
+    private var settingsCache: (mtime: Date?, value: [String: Any])?
+
+    func settings() -> [String: Any] {
+        let attrs = try? FileManager.default.attributesOfItem(atPath: settingsPath)
+        let mtime = attrs?[.modificationDate] as? Date
+        settingsCacheLock.lock()
+        if let c = settingsCache, c.mtime == mtime {
+            settingsCacheLock.unlock()
+            return c.value
+        }
+        settingsCacheLock.unlock()
+        let d = JSONFile.readDict(settingsPath)
+        settingsCacheLock.lock()
+        settingsCache = (mtime, d)
+        settingsCacheLock.unlock()
+        return d
+    }
 
     func updateSettings(_ patch: [String: Any]) -> [String: Any] {
-        var s = JSONFile.readDict(settingsPath)
+        var s = settings()
         for (k, v) in patch { s[k] = v }
         _ = JSONFile.write(settingsPath, s, permissions: 0o600)
+        let attrs = try? FileManager.default.attributesOfItem(atPath: settingsPath)
+        settingsCacheLock.lock()
+        settingsCache = (attrs?[.modificationDate] as? Date, s)
+        settingsCacheLock.unlock()
+        ControllerHTTP.invalidateCaches()
         DispatchQueue.main.async { [weak self] in self?.onSettingsChanged?() }
         return s
     }
@@ -393,11 +415,11 @@ final class NativeEngine: NSObject, ObservableObject {
         if lockFD < 0 { _ = acquireInstanceLock() }
         lock.lock()
         let s = settings()
-        let hasConnectedPref = s["nativeConnected"] != nil
         // 启动策略（硬约束）：启动/连接阶段绝不自动写入 macOS 系统代理，也不自动拉起 TUN。
         // 历史会话里的 sysProxyOn=true / tun.enable=true 只代表上次选择，不带到本次启动；
         // 启动后只恢复本地内核与 127.0.0.1 本地端口，系统代理只能由用户在设置里显式开启。
-        wantConnected = hasConnectedPref ? ((s["nativeConnected"] as? Bool) ?? false) : false
+        // 启动即自动运行本地代理（只绑定 127.0.0.1 本地端口，绝不自动写系统代理或 TUN）
+        wantConnected = true
         mode = (s["mode"] as? String) ?? "rule"
         sysProxyOn = false
         tunEnabled = false
@@ -3702,7 +3724,7 @@ final class NativeEngine: NSObject, ObservableObject {
                 box.lock(); wasConnectedCopy = wasConnected; box.unlock()
                 var ok = false
                 if wasConnected {
-                    _ = self.updateSettings(["nativeConnected": true, "sysProxyOn": self.settings()["tun"] != nil ? false : ((self.settings()["sysProxyOn"] as? Bool) ?? true)])
+                    _ = self.updateSettings(["nativeConnected": true, "sysProxyOn": false])
                     ok = self.restartCoreInternal() && self.waitForCore(timeout: 18)
                 } else {
                     let r = Shell.run(dest, ["-v"], timeout: 10)

@@ -479,15 +479,33 @@ enum BrandIcon {
     }
 }
 
+/// 页面选择状态：独立成对象，只让侧栏、内容区、底栏各自观察；
+/// 切换页面时主壳、侧栏、顶栏都不重算，只替换内容区，避免旧实现“整棵主窗口每次点击重建”的卡顿。
+final class TabSelection: ObservableObject {
+    @Published var tab: AppTab = .home
+}
+
+/// 主窗口布局状态：只发布 wideMode。
+final class AppState: ObservableObject {
+    let tabs = TabSelection()
+    @Published var wideMode: Bool = false
+}
+
+/// 把布局状态与页面选择注入主壳：宽屏/紧凑布局由 wideMode 驱动，页面切换由子视图按需响应。
+struct RootHostView: View {
+    @ObservedObject var state: AppState
+    @ObservedObject var engine: NativeEngine
+
+    var body: some View {
+        MainShellView(engine: engine, state: state, tabs: state.tabs)
+    }
+}
+
 struct MainShellView: View {
     @ObservedObject var engine: NativeEngine
-    @Binding var selectedTab: AppTab
-    @Binding var wideMode: Bool
-    var onTitleChange: (String) -> Void
+    @ObservedObject var state: AppState
+    let tabs: TabSelection
 
-    @State private var bottomCollapsed = false
-    @State private var lastScrollY: CGFloat = 0
-    @State private var subCountText = ""
     @State private var showPalette = false
     // 滚动收缩诊断（离屏 E2E 验证用）
     static var debugLastMinY: CGFloat = 0
@@ -496,31 +514,23 @@ struct MainShellView: View {
 
     var body: some View {
         Group {
-            if wideMode {
+            if state.wideMode {
                 wideBody
             } else {
-                compactBody
+                CompactShellHost(engine: engine, tabs: tabs, wideMode: $state.wideMode)
             }
         }
         .background(Color(NSColor.windowBackgroundColor))
         .onAppear {
-            updateTitle()
             applyAppTheme((engine.settings()["theme"] as? String) ?? "system")
         }
-        .onChange(of: selectedTab) { _ in
-            withAnimation(.spring(response: 0.32, dampingFraction: 0.88)) {
-                bottomCollapsed = false
-                lastScrollY = 0
-            }
-            updateTitle()
-        }
-        .onChange(of: wideMode) { newValue in
+        .onChange(of: state.wideMode) { newValue in
             _ = engine.updateSettings(["wideLayout": newValue])
         }
         .overlay {
             if showPalette {
-                XModalHost(wideMode: wideMode, maxWidth: 480, maxHeight: 460, onClose: { showPalette = false }) {
-                    CommandPaletteView(engine: engine, selectedTab: $selectedTab, isPresented: $showPalette)
+                XModalHost(wideMode: state.wideMode, maxWidth: 480, maxHeight: 460, onClose: { showPalette = false }) {
+                    CommandPaletteView(engine: engine, selectedTab: Binding(get: { tabs.tab }, set: { tabs.tab = $0 }), isPresented: $showPalette)
                 }
             }
         }
@@ -530,20 +540,204 @@ struct MainShellView: View {
         }
     }
 
-    private func updateTitle() {
-        onTitleChange(wideMode ? "iMrocket · \(selectedTab.title)" : selectedTab.title)
+    // 宽屏模式：轻量纯 SwiftUI 侧栏 + 顶部操作条 + 内容区；不经过 AppKit NavigationSplitView/List，
+    // 侧栏、顶栏、内容区各自观察自己需要的状态，切换页面只重算内容区。
+    private var wideBody: some View {
+        HStack(spacing: 0) {
+            WideSidebarHost(engine: engine, tabs: tabs)
+                .frame(width: 208)
+            Divider()
+            VStack(spacing: 0) {
+                WideTopBar(engine: engine)
+                Divider().opacity(0.5)
+                TabContentHost(engine: engine, tabs: tabs, wideMode: $state.wideMode)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+    }
+}
+
+private struct WideTopBar: View {
+    @ObservedObject var engine: NativeEngine
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Spacer(minLength: 0)
+            Picker("模式", selection: Binding(get: { engine.uiMode }, set: { m in engine.switchMode(m) })) {
+                Text("规则").tag("rule")
+                Text("全局").tag("global")
+                Text("直连").tag("direct")
+            }
+            .pickerStyle(.segmented)
+            .frame(width: 176)
+            .labelsHidden()
+
+            Button {
+                engine.setConnected(!engine.uiConnected)
+            } label: {
+                Label(engine.uiConnected ? "断开" : "连接", systemImage: engine.uiConnected ? "stop.circle.fill" : "play.circle.fill")
+            }
+            .foregroundStyle(engine.uiConnected ? Color.red : XTheme.blue)
+            .help(engine.uiConnected ? "断开连接" : "开启连接")
+
+            Button {
+                engine.presentStudio()
+            } label: {
+                Label("高级工具", systemImage: "slider.horizontal.3")
+            }
+            .help("打开高级工具箱（脚本 / 分流规则 / DNS / MITM / AI 智能体）")
+        }
+        .padding(.horizontal, 16)
+        .frame(height: 46)
+        .background(Color(NSColor.windowBackgroundColor))
+    }
+}
+
+private struct WideSidebarHost: View {
+    @ObservedObject var engine: NativeEngine
+    @ObservedObject var tabs: TabSelection
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                Image(nsImage: BrandIcon.image)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: 30, height: 30)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("iMrocket").font(.system(size: 14, weight: .bold))
+                    Text(engine.uiCurrentNode.isEmpty ? "梦火箭代理" : engine.uiCurrentNode)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    groupLabel("概览")
+                    sidebarRow(.home)
+                    groupLabel("网络")
+                    sidebarRow(.nodes)
+                    sidebarRow(.conns)
+                    sidebarRow(.subs)
+                    Button { tabs.tab = .settings; engine.presentStudio() } label: {
+                        rowLabel(icon: "slider.horizontal.3", title: "高级工具箱", selected: false)
+                    }
+                    .buttonStyle(.plain)
+                    groupLabel("系统")
+                    sidebarRow(.settings)
+                }
+                .padding(.horizontal, 10)
+                .padding(.bottom, 8)
+            }
+
+            Spacer(minLength: 0)
+
+            ShellSidebarStatus(engine: engine, onTap: { tabs.tab = .home })
+                .padding(10)
+        }
+        .background(Color(NSColor.controlBackgroundColor).opacity(0.65))
     }
 
-    // 紧凑模式：悬浮毛玻璃底栏，上滑收缩为靠左主页胶囊（保留 v150 结构约束）
-    private var compactBody: some View {
+    private func groupLabel(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 11))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 10)
+            .padding(.top, 10)
+            .padding(.bottom, 2)
+    }
+
+    private func sidebarRow(_ tab: AppTab) -> some View {
+        let selected = tabs.tab == tab
+        return Button { tabs.tab = tab } label: {
+            rowLabel(icon: selected ? tab.selectedIcon : tab.icon, title: tab.title, selected: selected)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func rowLabel(icon: String, title: String, selected: Bool) -> some View {
+        HStack(spacing: 9) {
+            Image(systemName: icon)
+                .font(.system(size: 13, weight: .medium))
+                .frame(width: 18)
+            Text(title)
+                .font(.system(size: 13, weight: selected ? .semibold : .regular))
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .foregroundStyle(selected ? XTheme.blue : Color.primary)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(selected ? XTheme.blue.opacity(0.12) : Color.clear)
+        )
+        .contentShape(Rectangle())
+    }
+}
+
+/// 内容区唯一响应页面选择的地方：只替换当前页面内容，不重建外层侧栏与顶栏。
+private struct TabContentHost: View {
+    @ObservedObject var engine: NativeEngine
+    @ObservedObject var tabs: TabSelection
+    @Binding var wideMode: Bool
+
+    var body: some View {
+        let selection = Binding<AppTab>(get: { tabs.tab }, set: { tabs.tab = $0 })
+        Group {
+            switch tabs.tab {
+            case .home:
+                HomeTabView(engine: engine, wideMode: wideMode, selectedTab: selection)
+            case .nodes:
+                NodesTabView(engine: engine, wideMode: wideMode)
+            case .conns:
+                ConnectionsTabView(engine: engine, wideMode: wideMode)
+            case .subs:
+                SubsTabView(engine: engine, wideMode: wideMode)
+            case .settings:
+                SettingsTabView(engine: engine, wideMode: $wideMode)
+            }
+        }
+        .onChange(of: tabs.tab) { newVal in
+            let t = CFAbsoluteTimeGetCurrent()
+            AppLog.log(String(format: "ui.tab.change begin=%d t=%.3f", newVal.rawValue, t))
+            DispatchQueue.main.async {
+                AppLog.log(String(format: "ui.tab.change rendered=%d dt=%.1fms", newVal.rawValue, (CFAbsoluteTimeGetCurrent() - t) * 1000))
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                AppLog.log(String(format: "ui.tab.change flushed=%d dt=%.1fms", newVal.rawValue, (CFAbsoluteTimeGetCurrent() - t) * 1000))
+            }
+        }
+    }
+}
+
+// 紧凑模式：悬浮毛玻璃底栏，上滑收缩为靠左主页胶囊（保留 v150 结构约束）
+private struct CompactShellHost: View {
+    @ObservedObject var engine: NativeEngine
+    @ObservedObject var tabs: TabSelection
+    @Binding var wideMode: Bool
+
+    @State private var bottomCollapsed = false
+    @State private var lastScrollY: CGFloat = 0
+
+    var body: some View {
         ZStack(alignment: .bottomLeading) {
-            tabContentView
+            TabContentHost(engine: engine, tabs: tabs, wideMode: $wideMode)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             bottomBarOverlay
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onReceive(NotificationCenter.default.publisher(for: .imrocketScrollOffset)) { n in
             if let y = n.userInfo?["offset"] as? CGFloat { self.handleScroll(y) }
+        }
+        .onChange(of: tabs.tab) { _ in
+            bottomCollapsed = false
+            lastScrollY = 0
         }
     }
 
@@ -572,9 +766,9 @@ struct MainShellView: View {
                 Spacer(minLength: 0)
                 HStack(spacing: 2) {
                     ForEach(AppTab.allCases) { tab in
-                        let selected = selectedTab == tab
+                        let selected = tabs.tab == tab
                         Button {
-                            withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) { selectedTab = tab }
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) { tabs.tab = tab }
                         } label: {
                             VStack(spacing: 3) {
                                 Image(systemName: selected ? tab.selectedIcon : tab.icon)
@@ -603,118 +797,8 @@ struct MainShellView: View {
         .animation(.spring(response: 0.32, dampingFraction: 0.86), value: bottomCollapsed)
     }
 
-    // 宽屏模式：分组侧边栏 + 顶部品牌图标 + 底部实时连接摘要卡
-    private var wideBody: some View {
-        NavigationSplitView {
-            VStack(spacing: 0) {
-                List(selection: Binding(
-                    get: { selectedTab },
-                    set: { if let v = $0 { selectedTab = v } }
-                )) {
-                    Section("概览") {
-                        sidebarRow(.home)
-                    }
-                    Section("网络") {
-                        sidebarRow(.nodes)
-                        sidebarRow(.conns)
-                        sidebarRow(.subs)
-                        Button { selectedTab = .settings; engine.presentStudio() } label: {
-                            Label("高级工具箱", systemImage: "slider.horizontal.3")
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.primary)
-                    }
-                    Section("系统") {
-                        sidebarRow(.settings)
-                    }
-                }
-                .listStyle(.sidebar)
-                .frame(minWidth: 186, idealWidth: 206, maxHeight: .infinity)
-
-                // 侧栏底部状态胶囊：独立观察高频 RateStore，2 秒速率刷新不会重算整个主窗口
-                ShellSidebarStatus(engine: engine, onTap: { selectedTab = .home })
-                    .padding(10)
-            }
-            .safeAreaInset(edge: .top) {
-                HStack(spacing: 10) {
-                    Image(nsImage: BrandIcon.image)
-                        .resizable()
-                        .interpolation(.high)
-                        .frame(width: 30, height: 30)
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("iMrocket").font(.system(size: 14, weight: .bold))
-                        Text(engine.uiCurrentNode.isEmpty ? "梦火箭代理" : engine.uiCurrentNode)
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    Spacer()
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-            }
-        } detail: {
-            tabContentView
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .toolbar {
-                    ToolbarItemGroup(placement: .primaryAction) {
-                        Picker("模式", selection: modeBinding) {
-                            Text("规则").tag("rule")
-                            Text("全局").tag("global")
-                            Text("直连").tag("direct")
-                        }
-                        .pickerStyle(.segmented)
-                        .frame(width: 176)
-                        .labelsHidden()
-
-                        Button {
-                            engine.setConnected(!engine.uiConnected)
-                        } label: {
-                            Label(engine.uiConnected ? "断开" : "连接", systemImage: engine.uiConnected ? "stop.circle.fill" : "play.circle.fill")
-                        }
-                        .foregroundStyle(engine.uiConnected ? Color.red : XTheme.blue)
-                        .help(engine.uiConnected ? "断开连接" : "开启连接")
-
-                        Button {
-                            engine.presentStudio()
-                        } label: {
-                            Label("高级工具", systemImage: "slider.horizontal.3")
-                        }
-                        .help("打开高级工具箱（脚本 / 分流规则 / DNS / MITM / AI 智能体）")
-                    }
-                }
-        }
-    }
-
-    private func sidebarRow(_ tab: AppTab) -> some View {
-        Label(tab.title, systemImage: tab.icon)
-            .tag(tab)
-            .padding(.vertical, 3)
-    }
-
-    @ViewBuilder
-    private var tabContentView: some View {
-        switch selectedTab {
-        case .home:
-            HomeTabView(engine: engine, wideMode: wideMode, selectedTab: $selectedTab)
-        case .nodes:
-            NodesTabView(engine: engine, wideMode: wideMode)
-        case .conns:
-            ConnectionsTabView(engine: engine, wideMode: wideMode)
-        case .subs:
-            SubsTabView(engine: engine, wideMode: wideMode)
-        case .settings:
-            SettingsTabView(engine: engine, wideMode: $wideMode)
-        }
-    }
-
-    private var modeBinding: Binding<String> {
-        Binding(get: { engine.uiMode }, set: { m in engine.switchMode(m) })
-    }
-
     /// offset 为 AppKit NSScrollView clipView 的 bounds.origin.y：顶部 0，向下滚动变大（与 SwiftUI 坐标相反）。
-    func handleScroll(_ offset: CGFloat) {
+    private func handleScroll(_ offset: CGFloat) {
         MainShellView.debugLastMinY = offset
         MainShellView.debugHandleCalls += 1
         defer { MainShellView.debugCollapsed = bottomCollapsed }
@@ -895,6 +979,7 @@ struct ConnectionsTabView: View {
         }
         .animation(.spring(response: 0.30, dampingFraction: 0.86), value: ruleOpen)
         .onAppear {
+            AppLog.log("ui.tab.appear.conns")
             engine.setConnectionsVisible(true)
             loadCustomRules()
         }
@@ -1530,7 +1615,7 @@ struct HomeTabView: View {
         .background(XTheme.pageBg)
         .refreshable { await refreshPreviewAsync() }
         .xToast($toastMsg)
-        .onAppear { reloadPreview() }
+        .onAppear { AppLog.log("ui.tab.appear.home"); reloadPreview() }
         .onChange(of: engine.uiCurrentNode) { _ in syncCurrentFlag() }
         .onReceive(engine.$dataRevision) { _ in reloadPreview() }
         .overlay { if let n = detailNode { NodeDetailHost(node: n, wideMode: wideMode, engine: engine, onClose: { detailNode = nil }) } }
@@ -1815,7 +1900,7 @@ struct NodesTabView: View {
             }
         }
         .background(XTheme.pageBg)
-        .onAppear { reload() }
+        .onAppear { AppLog.log("ui.tab.appear.nodes"); reload() }
         .onChange(of: engine.uiCurrentNode) { _ in syncCurrent() }
         .onReceive(engine.$dataRevision) { _ in reload() }
         .xToast($toastMsg)
@@ -2694,6 +2779,7 @@ struct SubsTabView: View {
         .coordinateSpace(name: "imrocketScroll")
         .background(XTheme.pageBg)
         .onAppear {
+            AppLog.log("ui.tab.appear.subs")
             reload()
             loadFreeSources()
         }
@@ -3769,6 +3855,7 @@ struct SettingsTabView: View {
         .frame(maxWidth: wideMode ? 860 : .infinity)
         .frame(maxWidth: .infinity, alignment: .center)
         .onAppear {
+            AppLog.log("ui.tab.appear.settings")
             launchAtLogin = engine.isLaunchAtLoginEnabled()
             themeMode = (engine.settings()["theme"] as? String) ?? "system"
             engine.queue.async {
@@ -3949,8 +4036,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     var statusItem: NSStatusItem?
     var popover: NSPopover?
     var cancellables: Set<AnyCancellable> = []
-    var selectedTab: AppTab = .home
-    var wideMode = false
+    let uiState = AppState()
     private var isTerminating = false
     private var restoreMainAfterStudio = false
     private var signalSources: [DispatchSourceSignal] = []
@@ -3994,7 +4080,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         let showWindowAtStart = !CommandLine.arguments.contains("--menubar") && !CommandLine.arguments.contains("--hidden")
         // 内存与冷启动优化：控制通道最先就绪（在任何 UI 构建、热键注册、状态栏 Popover 之前）
         engine.bootstrap()
-        wideMode = (engine.settings()["wideLayout"] as? Bool) ?? false
+        uiState.wideMode = (engine.settings()["wideLayout"] as? Bool) ?? false
         NSApp.setActivationPolicy(showWindowAtStart ? .regular : .accessory)
 
         engine.onShowMainWindow = { [weak self] in self?.showMainWindow() }
@@ -4099,12 +4185,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
             }
             let (name, tab, wide, scheme, size) = shots[idx]
             idx += 1
-            let root = MainShellView(
-                engine: engine,
-                selectedTab: .constant(tab),
-                wideMode: .constant(wide),
-                onTitleChange: { _ in }
-            )
+            let st = AppState()
+            st.wideMode = wide
+            st.tabs.tab = tab
+            let root = MainShellView(engine: engine, state: st, tabs: st.tabs)
             .environment(\.colorScheme, scheme == "dark" ? ColorScheme.dark : ColorScheme.light)
             let host = NSHostingView(rootView: root)
             host.frame = NSRect(origin: .zero, size: size)
@@ -4136,22 +4220,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
 
     private func createMainWindowIfNeeded() {
         if window != nil { return }
-        let root = MainShellView(
-            engine: engine,
-            selectedTab: Binding(get: { [weak self] in self?.selectedTab ?? .home }, set: { [weak self] in self?.selectedTab = $0 }),
-            wideMode: Binding(get: { [weak self] in self?.wideMode ?? false }, set: { [weak self] newVal in
-                self?.wideMode = newVal
-                self?.applyWindowSize(forWide: newVal)
-            }),
-            onTitleChange: { [weak self] title in self?.window?.title = title }
-        )
+        uiState.wideMode = (engine.settings()["wideLayout"] as? Bool) ?? false
+        let root = RootHostView(state: uiState, engine: engine)
+        uiState.$wideMode
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] newVal in self?.applyWindowSize(forWide: newVal) }
+            .store(in: &cancellables)
+        uiState.$wideMode
+            .combineLatest(uiState.tabs.$tab)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] pair in self?.window?.title = pair.0 ? "iMrocket · \(pair.1.title)" : pair.1.title }
+            .store(in: &cancellables)
+        let wideMode = uiState.wideMode
         let rect = NSRect(x: 0, y: 0, width: wideMode ? 980 : 400, height: wideMode ? 680 : 760)
         let w = NSWindow(contentRect: rect, styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         w.contentViewController = NSHostingController(rootView: root)
         w.minSize = NSSize(width: wideMode ? 860 : 360, height: wideMode ? 580 : 560)
         w.isReleasedWhenClosed = false
         w.delegate = self
-        w.title = "首页"
+        w.title = wideMode ? "iMrocket · 首页" : "首页"
         w.setFrameAutosaveName("iMrocketNativeMain")
         let minW: CGFloat = wideMode ? 860 : 360
         let minH: CGFloat = wideMode ? 580 : 560
