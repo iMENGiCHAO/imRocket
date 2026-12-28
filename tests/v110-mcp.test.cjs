@@ -124,6 +124,14 @@ async function main() {
     const modeTool = (list.result.tools || []).find((t) => t.name === 'imrocket_set_mode')
     ok('imrocket_set_mode schema 枚举 rule/global/direct', modeTool && modeTool.inputSchema.properties.mode.enum.join(',') === 'rule,global,direct')
     ok('imrocket_select_node 必填 name', (() => { const t = (list.result.tools || []).find((x) => x.name === 'imrocket_select_node'); return t && t.inputSchema.required.includes('name') })())
+    ok('工具带 MCP 只读/破坏性标注', (() => {
+      const tools = list.result.tools || []
+      const ro = tools.find((x) => x.name === 'imrocket_status')
+      const dis = tools.find((x) => x.name === 'imrocket_disconnect')
+      return tools.every((x) => x.annotations && typeof x.annotations.readOnlyHint === 'boolean') &&
+        ro.annotations.readOnlyHint === true && dis.annotations.destructiveHint === true &&
+        dis.inputSchema.properties.confirm && dis.inputSchema.properties.confirm.type === 'boolean'
+    })())
 
     // 4. tools/call status
     const st = await mcp.call({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'imrocket_status', arguments: {} } })
@@ -135,12 +143,17 @@ async function main() {
     // 5. connect / disconnect
     const con = await mcp.call({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'imrocket_connect', arguments: {} } })
     ok('connect 返回成功', con.result.isError === false && state.running === true)
-    const dis = await mcp.call({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'imrocket_disconnect', arguments: {} } })
-    ok('disconnect 返回成功', dis.result.isError === false && state.running === false)
+    const disDenied = await mcp.call({ jsonrpc: '2.0', id: 60, method: 'tools/call', params: { name: 'imrocket_disconnect', arguments: {} } })
+    const deniedObj = disDenied.result && disDenied.result.content && JSON.parse(disDenied.result.content[0].text)
+    ok('disconnect 未确认被拒绝且不下发 /off', disDenied.result.isError === true && deniedObj && deniedObj.requiresConfirmation === true && state.running === true && !state.calls.some((c) => c.url === '/off'))
+    const dis = await mcp.call({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'imrocket_disconnect', arguments: { confirm: true } } })
+    ok('disconnect 带 confirm 返回成功', dis.result.isError === false && state.running === false)
 
     // 6. set_mode
-    const sm = await mcp.call({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'imrocket_set_mode', arguments: { mode: 'global' } } })
-    ok('set_mode 转发值 global', sm.result.isError === false && state.mode === 'global' && state.calls.some((c) => c.url === '/mode' && c.form.value === 'global'))
+    const smDenied = await mcp.call({ jsonrpc: '2.0', id: 70, method: 'tools/call', params: { name: 'imrocket_set_mode', arguments: { mode: 'global' } } })
+    ok('set_mode 未确认被拒绝', smDenied.result.isError === true && JSON.parse(smDenied.result.content[0].text).requiresConfirmation === true && state.mode !== 'global')
+    const sm = await mcp.call({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'imrocket_set_mode', arguments: { mode: 'global', confirm: true } } })
+    ok('set_mode 带 confirm 转发值 global', sm.result.isError === false && state.mode === 'global' && state.calls.some((c) => c.url === '/mode' && c.form.value === 'global'))
 
     // 7. 非法 mode 在 MCP 侧拒绝
     const badMode = await mcp.call({ jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'imrocket_set_mode', arguments: { mode: 'scene' } } })

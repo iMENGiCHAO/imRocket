@@ -148,13 +148,14 @@ struct PressScaleButtonStyle: ButtonStyle {
 struct XPrimaryButtonStyle: ButtonStyle {
     var tint: Color = XTheme.blue
     var height: CGFloat = 36
+    var fullWidth: Bool = false
     @Environment(\.isEnabled) private var enabled
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 13, weight: .semibold))
             .foregroundStyle(Color.white)
             .padding(.horizontal, 16)
-            .frame(minHeight: height)
+            .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: height)
             .background(tint.opacity(enabled ? (configuration.isPressed ? 0.82 : 1) : 0.4), in: Capsule())
             .scaleEffect(configuration.isPressed ? 0.95 : 1)
             .animation(.spring(response: 0.26, dampingFraction: 0.72), value: configuration.isPressed)
@@ -163,12 +164,13 @@ struct XPrimaryButtonStyle: ButtonStyle {
 
 struct XSecondaryButtonStyle: ButtonStyle {
     var height: CGFloat = 34
+    var fullWidth: Bool = false
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 12.5, weight: .medium))
             .foregroundStyle(configuration.isPressed ? Color.primary.opacity(0.7) : Color.primary)
             .padding(.horizontal, 12)
-            .frame(minHeight: height)
+            .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: height)
             .background(Color.primary.opacity(configuration.isPressed ? 0.1 : 0.06), in: Capsule())
             .scaleEffect(configuration.isPressed ? 0.96 : 1)
             .animation(.spring(response: 0.24, dampingFraction: 0.75), value: configuration.isPressed)
@@ -1359,18 +1361,23 @@ struct HomeTabView: View {
             VStack(alignment: .leading, spacing: 14) {
                 // 1. 连接主卡：信息层级 + X 蓝分段控件 + 实时曲线
                 VStack(alignment: .leading, spacing: 14) {
-                    HStack(spacing: 12) {
-                        ZStack {
+                    HStack(spacing: 13) {
+                        ZStack(alignment: .bottomTrailing) {
+                            Image(nsImage: BrandIcon.image)
+                                .resizable()
+                                .interpolation(.high)
+                                .frame(width: 52, height: 52)
+                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                .shadow(color: Color.black.opacity(0.14), radius: 6, x: 0, y: 3)
                             Circle()
-                                .fill(engine.uiConnected ? Color.red.opacity(0.13) : Color.primary.opacity(0.05))
-                                .frame(width: 50, height: 50)
-                            Image(systemName: engine.uiConnected ? "paperplane.fill" : "paperplane")
-                                .font(.system(size: 23, weight: .medium))
-                                .foregroundStyle(engine.uiConnected ? Color.red : XTheme.blue)
+                                .fill(engine.uiConnected ? Color.green : Color.secondary.opacity(0.5))
+                                .frame(width: 14, height: 14)
+                                .overlay(Circle().stroke(Color(NSColor.controlBackgroundColor), lineWidth: 2.5))
+                                .offset(x: 3, y: 3)
                         }
                         VStack(alignment: .leading, spacing: 3) {
                             Text(statusTitle)
-                                .font(.system(size: 20, weight: .bold))
+                                .font(.system(size: 21, weight: .bold))
                             Text(subtitleText)
                                 .font(.system(size: 12.5))
                                 .foregroundStyle(.secondary)
@@ -1403,44 +1410,61 @@ struct HomeTabView: View {
                     }
 
                     // 实时上下行速率与曲线（Apple 极简大字号数字 + 原生柔和分层）
-                    HStack(alignment: .bottom, spacing: 16) {
-                        VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .center, spacing: 14) {
+                        VStack(alignment: .leading, spacing: 7) {
                             VStack(alignment: .leading, spacing: 1) {
-                                Label("下载", systemImage: "arrow.down")
-                                    .font(.system(size: 10.5, weight: .medium)).foregroundStyle(XTheme.blue)
+                                HStack(spacing: 4) {
+                                    Image(systemName: "arrow.down").font(.system(size: 9.5, weight: .bold))
+                                    Text("下载").font(.system(size: 10.5, weight: .semibold))
+                                }
+                                .foregroundStyle(XTheme.blue)
                                 Text(formatSpeed(rate.downRate))
-                                    .font(.system(size: 20, weight: .bold, design: .rounded).monospacedDigit())
-                                    .lineLimit(1).minimumScaleFactor(0.65)
+                                    .font(.system(size: 24, weight: .bold, design: .rounded).monospacedDigit())
+                                    .lineLimit(1).minimumScaleFactor(0.58)
                             }
                             VStack(alignment: .leading, spacing: 1) {
-                                Label("上传", systemImage: "arrow.up")
-                                    .font(.system(size: 10.5, weight: .medium)).foregroundStyle(.orange)
+                                HStack(spacing: 4) {
+                                    Image(systemName: "arrow.up").font(.system(size: 9, weight: .bold))
+                                    Text("上传").font(.system(size: 10, weight: .medium))
+                                }
+                                .foregroundStyle(.orange)
                                 Text(formatSpeed(rate.upRate))
-                                    .font(.system(size: 14, weight: .semibold, design: .rounded).monospacedDigit())
+                                    .font(.system(size: 13, weight: .semibold, design: .rounded).monospacedDigit())
                                     .foregroundStyle(.secondary)
-                                    .lineLimit(1).minimumScaleFactor(0.75)
+                                    .lineLimit(1).minimumScaleFactor(0.7)
                             }
                         }
-                        .frame(width: 132, alignment: .leading)
-                        SpeedSparkline(values: rate.uiRateHistory, height: 64)
+                        .frame(width: 134, alignment: .leading)
+                        Rectangle().fill(XTheme.hairline).frame(width: 0.5, height: 54)
+                        SpeedSparkline(values: rate.uiRateHistory, height: 66)
                     }
-                    .padding(14)
-                    .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 13)
+                    .background(Color.primary.opacity(0.032), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(XTheme.hairline, lineWidth: 0.5))
 
                     if !engine.uiExitIp.isEmpty || engine.uiKillswitchActive || engine.uiTunActive {
-                        HStack(spacing: 10) {
+                        HStack(spacing: 7) {
                             if !engine.uiExitIp.isEmpty {
                                 Label("出口 \(engine.uiExitIp)", systemImage: "globe")
-                                    .font(.system(size: 11.5)).foregroundStyle(.secondary)
+                                    .font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
                                     .textSelection(.enabled)
+                                    .padding(.horizontal, 9).padding(.vertical, 5)
+                                    .background(Color.primary.opacity(0.045), in: Capsule())
                             }
                             if engine.uiTunActive {
-                                Label("TUN", systemImage: "lock.shield.fill").font(.system(size: 11.5)).foregroundStyle(XTheme.blue)
+                                Label("TUN", systemImage: "lock.shield.fill")
+                                    .font(.system(size: 11, weight: .semibold)).foregroundStyle(XTheme.blue)
+                                    .padding(.horizontal, 9).padding(.vertical, 5)
+                                    .background(XTheme.blue.opacity(0.1), in: Capsule())
                             }
                             if engine.uiKillswitchActive {
-                                Label("断网保护", systemImage: "shield.lefthalf.filled").font(.system(size: 11.5)).foregroundStyle(.orange)
+                                Label("断网保护", systemImage: "shield.lefthalf.filled")
+                                    .font(.system(size: 11, weight: .semibold)).foregroundStyle(.orange)
+                                    .padding(.horizontal, 9).padding(.vertical, 5)
+                                    .background(Color.orange.opacity(0.11), in: Capsule())
                             }
-                            Spacer()
+                            Spacer(minLength: 0)
                         }
                     }
                 }
@@ -1555,40 +1579,58 @@ struct HomeTabView: View {
                 }
 
                 // 3. 智能工具双卡：一键选优 + 一键体检（原生守护）
-                // 两张卡按最高内容对齐高度：说明文字统一预留两行高度，避免一行/两行导致卡片一高一矮
+                // 两张卡固定同高、按钮等宽贴底：标题 / 两行说明 / 主按钮形成统一基线
                 HStack(alignment: .top, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Label("智能选优", systemImage: "bolt.fill")
-                            .font(.system(size: 13, weight: .semibold)).foregroundStyle(XTheme.blue)
+                    VStack(alignment: .leading, spacing: 9) {
+                        HStack(spacing: 8) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(XTheme.blue.opacity(0.12)).frame(width: 28, height: 28)
+                                Image(systemName: "bolt.fill")
+                                    .font(.system(size: 13, weight: .bold)).foregroundStyle(XTheme.blue)
+                            }
+                            Text("智能选优")
+                                .font(.system(size: 13.5, weight: .semibold))
+                        }
                         Text("自动测速并切换到最快节点")
                             .font(.system(size: 11.5)).foregroundStyle(.secondary)
                             .lineLimit(2)
-                            .frame(minHeight: 32, alignment: .topLeading)
+                            .frame(minHeight: 30, alignment: .topLeading)
                             .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
                         Button("自动选最快") {
                             engine.pickFastest { ok, name, d in
                                 toastMsg = ok ? "已选最快节点 \(name)（\(d)ms）" : "暂未测到可用节点"
                                 reloadPreview()
                             }
                         }
-                        .buttonStyle(XPrimaryButtonStyle(height: 32))
+                        .buttonStyle(XPrimaryButtonStyle(height: 32, fullWidth: true))
                         .disabled(!engine.uiCoreRunning)
                     }
-                    .padding(14).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).cardSurface()
+                    .padding(14).frame(maxWidth: .infinity, minHeight: 132, maxHeight: .infinity, alignment: .topLeading).cardSurface()
 
-                    VStack(alignment: .leading, spacing: 8) {
-                        Label("健康自愈", systemImage: "stethoscope")
-                            .font(.system(size: 13, weight: .semibold)).foregroundStyle(.green)
+                    VStack(alignment: .leading, spacing: 9) {
+                        HStack(spacing: 8) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(Color.green.opacity(0.13)).frame(width: 28, height: 28)
+                                Image(systemName: "stethoscope")
+                                    .font(.system(size: 13, weight: .semibold)).foregroundStyle(.green)
+                            }
+                            Text("健康自愈")
+                                .font(.system(size: 13.5, weight: .semibold))
+                        }
                         Text(engine.uiConnected ? "30s 自动巡检中 · " + friendlyAction(engine.uiLastAction) : "一键检查内核、代理与节点")
                             .font(.system(size: 11.5)).foregroundStyle(.secondary)
                             .lineLimit(2)
-                            .frame(minHeight: 32, alignment: .topLeading)
+                            .frame(minHeight: 30, alignment: .topLeading)
                             .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
                         Button(healing ? "正在体检…" : "一键体检修复") { runHeal() }
-                            .buttonStyle(XSecondaryButtonStyle(height: 32))
+                            .buttonStyle(XSecondaryButtonStyle(height: 32, fullWidth: true))
                             .disabled(healing)
                     }
-                    .padding(14).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).cardSurface()
+                    .padding(14).frame(maxWidth: .infinity, minHeight: 132, maxHeight: .infinity, alignment: .topLeading).cardSurface()
                 }
 
                 if !healNote.isEmpty {
@@ -3553,8 +3595,12 @@ struct SettingsRowIcon: View {
     let color: Color
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 7, style: .continuous).fill(color).frame(width: 26, height: 26)
-            Image(systemName: icon).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(color.opacity(0.14))
+                .frame(width: 28, height: 28)
+            Image(systemName: icon)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(color)
         }
     }
 }
@@ -3622,6 +3668,36 @@ struct SettingsTabView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                // 设置页头：品牌图标 + 页面标题 + 当前连接状态，让长设置列表有清晰起点
+                HStack(spacing: 12) {
+                    Image(nsImage: BrandIcon.image)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: 44, height: 44)
+                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        .shadow(color: Color.black.opacity(0.12), radius: 5, x: 0, y: 2)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("设置")
+                            .font(.system(size: 22, weight: .bold))
+                        Text("网络接管、外观与更新，都在这里")
+                            .font(.system(size: 12)).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 8)
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(engine.uiConnected ? Color.green : Color.secondary.opacity(0.45))
+                            .frame(width: 7, height: 7)
+                        Text(engine.uiConnected ? "已连接" : "未连接")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(engine.uiConnected ? Color.green : Color.secondary)
+                    }
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .background((engine.uiConnected ? Color.green : Color.secondary).opacity(0.1), in: Capsule())
+                }
+                .padding(.horizontal, 4)
+                .padding(.top, 2)
+                .padding(.bottom, 2)
+
                 group("") {
                     row(icon: "network", color: .blue) {
                         VStack(alignment: .leading, spacing: 2) {
@@ -3651,7 +3727,9 @@ struct SettingsTabView: View {
                     if engine.uiKernel == "mihomo" {
                         row(icon: "network", color: .teal) {
                             Text("TUN 网络栈")
-                            Spacer()
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                            Spacer(minLength: 4)
                             Picker("TUN 网络栈", selection: Binding(
                                 get: { engine.uiTunStack },
                                 set: { v in engine.setTunStack(v) }
@@ -3661,7 +3739,9 @@ struct SettingsTabView: View {
                                 Text("gVisor").tag("gvisor")
                                 Text("系统").tag("system")
                             }
-                            .pickerStyle(.segmented).labelsHidden().frame(width: 220)
+                            .pickerStyle(.segmented).labelsHidden()
+                            .controlSize(wideMode ? .regular : .small)
+                            .frame(width: wideMode ? 220 : 188)
                         }
                         divider
                     }
@@ -3738,7 +3818,7 @@ struct SettingsTabView: View {
                         Text("MCP 本地接口")
                         Spacer()
                         Text("本地就绪").font(.caption).foregroundStyle(.secondary)
-                        Button("复制配置") { copyMcpConfig() }.buttonStyle(XSecondaryButtonStyle(height: 28))
+                        Button("复制配对指令") { copyMcpConfig() }.buttonStyle(XSecondaryButtonStyle(height: 28))
                     }
                     divider
                     row(icon: "command", color: .gray) {
@@ -3831,30 +3911,37 @@ struct SettingsTabView: View {
                     }
                 }
 
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 10) {
-                        Image(systemName: "person.crop.circle.fill").font(.system(size: 18)).foregroundStyle(XTheme.blue)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("作者：梦哥（iMENGiCHAO）").font(.callout.weight(.medium))
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 11) {
+                        Image(nsImage: BrandIcon.image)
+                            .resizable()
+                            .interpolation(.high)
+                            .frame(width: 36, height: 36)
+                            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("作者：梦哥（iMENGiCHAO）").font(.system(size: 13, weight: .semibold))
                             HStack(spacing: 12) {
                                 Link("GitHub @iMENGiCHAO", destination: URL(string: "https://github.com/iMENGiCHAO")!)
                                 Link("zchaom@gmail.com", destination: URL(string: "mailto:zchaom@gmail.com")!)
                             }
-                            .font(.caption)
+                            .font(.system(size: 11.5))
                         }
                         Spacer(minLength: 0)
                     }
+                    Divider().overlay(XTheme.hairline)
                     Text("许可：个人学习、研究与非商业使用免费；任何商业用途需事先取得作者书面授权（zchaom@gmail.com）。")
-                        .font(.caption2).foregroundStyle(.secondary)
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                     Text("第三方组件（mihomo / sing-box 等）仍按各自许可证分发。")
-                        .font(.caption2).foregroundStyle(.secondary)
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
                 }
-                .padding(12)
-                .background(Color(NSColor.controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(XTheme.hairline, lineWidth: 0.5))
+                .padding(14)
+                .background(Color(NSColor.controlBackgroundColor), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(XTheme.hairline, lineWidth: 0.5))
 
                 Text("iMrocket · 隐私优先的原生代理")
-                    .font(.caption2).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .center).padding(.top, 4)
+                    .font(.system(size: 10.5, weight: .medium)).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .center).padding(.top, 4)
             }
             .padding(.horizontal, 16)
             .padding(.top, 12)
@@ -3877,16 +3964,21 @@ struct SettingsTabView: View {
         }
     }
 
-    private var divider: some View { Divider().overlay(XTheme.hairline).padding(.leading, 48) }
+    private var divider: some View { Divider().overlay(XTheme.hairline).padding(.leading, 54) }
 
     private func group<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             if !title.isEmpty {
-                Text(title).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(.secondary).padding(.horizontal, 4)
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.top, 2)
             }
             VStack(spacing: 0) { content() }
-                .background(Color(NSColor.controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(XTheme.hairline, lineWidth: 0.5))
+                .background(Color(NSColor.controlBackgroundColor), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(XTheme.hairline, lineWidth: 0.5))
+                .shadow(color: Color.black.opacity(0.035), radius: 8, x: 0, y: 2)
         }
     }
 
@@ -3894,9 +3986,10 @@ struct SettingsTabView: View {
         HStack(spacing: 12) {
             SettingsRowIcon(icon: icon, color: color)
             HStack(spacing: 8) { trailing() }
+                .frame(minHeight: 28)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
         .contentShape(Rectangle())
     }
 
@@ -3908,13 +4001,18 @@ struct SettingsTabView: View {
     }
 
     private func copyMcpConfig() {
-        let launcher = (Bundle.main.resourcePath ?? "") + "/bin/imrocket-mcp"
-        let json: [String: Any] = ["mcpServers": ["imrocket": ["command": launcher]]]
-        if let d = try? JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys]),
-           let s = String(data: d, encoding: .utf8) {
-            copyToPasteboard(s)
-            notice = "已复制 MCP 配置，可直接粘贴到 Claude / Cursor 客户端"
-        }
+        let res = Bundle.main.resourcePath ?? ""
+        let launcher = res + "/bin/imrocket-mcp"
+        let config: [String: Any] = ["mcpServers": ["imrocket": ["command": launcher]]]
+        guard let d = try? JSONSerialization.data(withJSONObject: config, options: [.prettyPrinted, .sortedKeys]),
+              let json = String(data: d, encoding: .utf8) else { return }
+        // 配对指令 = 内置操作规范（安全红线 + 工具用法 + 工作流）+ 本机 MCP 配置，整段粘给任意 MCP 客户端即可配对
+        let skillPath = res + "/bin/imrocket-skill.md"
+        let skill = (try? String(contentsOfFile: skillPath, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallback = "你是 iMrocket 的本机网络助手。只通过 imrocket MCP 工具读取状态和操作；不回显任何订阅或密钥；断开连接、切换 rule/global/direct 前必须先征得我明确同意，再带 confirm: true 调用。"
+        let prompt = (skill?.isEmpty == false ? skill! : fallback) + "\n\n## 本机 MCP 配置（写入你的 MCP 客户端配置并重载）\n```json\n" + json + "\n```\n"
+        copyToPasteboard(prompt)
+        notice = "已复制配对指令（含 MCP 配置、工具用法与安全红线），粘贴到 Claude / Cursor / ChatGPT 即可"
     }
 }
 
@@ -4266,6 +4364,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         if !engine.uiConnected { engine.setConnected(true) }
         let shots: [(String, AppTab, Bool, String, NSSize)] = [
             ("home-compact", .home, false, "light", NSSize(width: 400, height: 760)),
+            ("home-wide", .home, true, "light", NSSize(width: 980, height: 680)),
+            ("settings-compact", .settings, false, "light", NSSize(width: 400, height: 760)),
+            ("settings-wide", .settings, true, "light", NSSize(width: 980, height: 680)),
+            ("settings-wide-dark", .settings, true, "dark", NSSize(width: 980, height: 680)),
             ("connections-wide", .conns, true, "light", NSSize(width: 980, height: 680)),
             ("connections-wide-dark", .conns, true, "dark", NSSize(width: 980, height: 680)),
             ("home-wide-dark", .home, true, "dark", NSSize(width: 980, height: 680)),

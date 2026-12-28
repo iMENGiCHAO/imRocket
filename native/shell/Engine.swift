@@ -1189,9 +1189,12 @@ final class NativeEngine: NSObject, ObservableObject {
 
     private func selectorGroupName(proxies: [String: Any]?) -> String {
         let dict = proxies ?? [:]
-        if let p = dict["PROXY"] as? [String: Any], let t = p["type"] as? String, t == "Selector" { return "PROXY" }
+        let groupTypes: Set<String> = ["Selector", "URLTest", "Fallback", "LoadBalance", "Relay"]
+        // PROXY 是规则路由的主出站组，类型会随「智能选速」在 selector / url-test 之间切换；
+        // 只要它存在就始终视为主组，否则会误取订阅里的其他选择组（导致界面显示与切换都落错组）。
+        if let p = dict["PROXY"] as? [String: Any], let t = p["type"] as? String, groupTypes.contains(t) { return "PROXY" }
         for (k, v) in dict {
-            if let obj = v as? [String: Any], obj["type"] as? String == "Selector", k != "GLOBAL" { return k }
+            if let obj = v as? [String: Any], let t = obj["type"] as? String, groupTypes.contains(t), k != "GLOBAL" { return k }
         }
         return "PROXY"
     }
@@ -2659,11 +2662,12 @@ final class NativeEngine: NSObject, ObservableObject {
             candidates.append(n)
         }
         if candidates.isEmpty { return (false, "", -1) }
+        let candidateSet = Set(candidates)
         var delays: [String: Int] = [:]
         // 优先用内核原生分组并发测速接口（几秒内测完全组）
         let gr = ControllerHTTP.request("GET", "/group/\(ControllerHTTP.urlEncode(gName))/delay?url=\(ControllerHTTP.urlEncode("https://www.gstatic.com/generate_204"))&timeout=4000", timeout: 45)
         if gr.status == 200, let obj = (try? JSONSerialization.jsonObject(with: gr.data)) as? [String: Any] {
-            for (k, v) in obj where v is NSNumber {
+            for (k, v) in obj where v is NSNumber && candidateSet.contains(k) {
                 let d = (v as? NSNumber)?.intValue ?? 0
                 if d > 0 { delays[k] = d }
             }
