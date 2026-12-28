@@ -205,6 +205,7 @@ declare global {
       rulesAuditApply: (payload?: { indexes: number[] }) => Promise<any>
       flowQuery: (q?: any) => Promise<any>
       flowAggregate: (payload?: any) => Promise<any>
+      flowTrend: (payload?: any) => Promise<any>
       flowExport: (payload?: any) => Promise<any>
       flowStatus: () => Promise<any>
       flowClear: () => Promise<any>
