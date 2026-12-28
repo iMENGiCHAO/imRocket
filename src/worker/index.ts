@@ -134,7 +134,7 @@ async function runCommand(args: string[]): Promise<any> {
     const res = updateSubscriptionMetaCore(payload)
     if (!res.ok) return res
     // 进程间 stdout 只回传元信息，避免把整份订阅正文（可达数百 KB）塞进 IPC/日志
-    const { content, ...meta } = res.sub as any
+    const { content: _content, ...meta } = res.sub as any
     return { ...res, sub: meta }
   }
   if (cmd === 'remove-sub') {

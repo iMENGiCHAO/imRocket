@@ -1017,7 +1017,7 @@ function _subUnquote(s: unknown): string {
 }
 
 function _subSplitHostPort(hp: string): { server: string; port: number } {
-  let x = _subUnquote(hp).replace(/^https?:\/\//i, '').replace(/\/.*$/, '')
+  const x = _subUnquote(hp).replace(/^https?:\/\//i, '').replace(/\/.*$/, '')
   if (x.startsWith('[')) {
     const m = x.match(/^\[([^\]]+)\]:(\d+)$/)
     if (m) return { server: m[1], port: Number(m[2]) }
@@ -1078,7 +1078,7 @@ function _subXrayApplyStream(proxy: any, stream: any): void {
     if (security === 'reality') {
       const pbk = ts.publicKey || ts.public_key || ts.pbk || ''
       const sid = ts.shortId || ts.short_id || ts.sid || ''
-      if (pbk && /^[A-Za-z0-9+/_=\-]{40,}$/.test(String(pbk))) {
+      if (pbk && /^[A-Za-z0-9+/_=-]{40,}$/.test(String(pbk))) {
         proxy['reality-opts'] = { 'public-key': String(pbk), 'short-id': String(sid) }
       }
     }
@@ -1540,7 +1540,7 @@ function _subIniProxies(text: string): any[] {
       if (q) out.push(q)
       continue
     }
-    if (inProxy || /^\s*[^=\[]+\s*=\s*(?:ss|ssr|vmess|vless|trojan|hysteria2?|tuic|snell|socks5|https?|shadowsocks|shadowsocksr)\s*,/i.test(line)) {
+    if (inProxy || /^\s*[^=[]+\s*=\s*(?:ss|ssr|vmess|vless|trojan|hysteria2?|tuic|snell|socks5|https?|shadowsocks|shadowsocksr)\s*,/i.test(line)) {
       const g = _subParseSurgeLine(line)
       if (g) out.push(g)
     }
@@ -1573,14 +1573,14 @@ function _subLooksLikeDecoded(d: string, depth = 0): boolean {
   if (PROTO_URI_RE.test(t) || /^ssd:\/\//i.test(t)) return true
   // 双层 base64：解码结果仍是一段 base64，继续看内层
   const flat = t.replace(/\s+/g, '')
-  if (depth < 2 && /^[A-Za-z0-9+/_=\-]{8,}$/.test(flat)) {
+  if (depth < 2 && /^[A-Za-z0-9+/_=-]{8,}$/.test(flat)) {
     try {
       const inner = _subStripText(b64DecodeLoose(flat))
       if (inner && inner !== t) return _subLooksLikeDecoded(inner, depth + 1)
     } catch { /* ignore */ }
   }
   if (/^\s*(proxies|outbounds|proxy-providers|Proxy|Proxy Group|Server)\s*:/mi.test(t)) return true
-  if (/^\s*[\[{]/.test(t)) return true
+  if (/^\s*[[{]/.test(t)) return true
   if (/^\s*\[(Proxy|server_local|Proxy Group|Rule)\]/mi.test(t)) return true
   if (/^\s*(shadowsocksr?|vmess|vless|trojan|hysteria2?|tuic|anytls|snell|socks5?|https?)\s*=/mi.test(t)) return true
   if (/^\s*[^=\n]+\s*=\s*(ss|ssr|vmess|vless|trojan|hysteria2?|tuic|snell|socks5|https?|shadowsocks|shadowsocksr)\s*,/mi.test(t)) return true
@@ -1593,17 +1593,17 @@ function _subDecodeB64Candidate(text: string): string | null {
   const pct = _subDecodePercent(raw)
   if (pct !== raw) cands.push(pct)
   const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
-  const b64LineRe = /^[A-Za-z0-9+/_=\-]+$/
+  const b64LineRe = /^[A-Za-z0-9+/_=-]+$/
   const b64Lines = lines.filter((l) => b64LineRe.test(l) && l.length >= 8)
   if (b64Lines.length > 1) cands.push(b64Lines.join(''))
-  const tokens = raw.match(/[A-Za-z0-9+/_=\-]{24,}/g) || []
+  const tokens = raw.match(/[A-Za-z0-9+/_=-]{24,}/g) || []
   for (const tok of Array.from(new Set(tokens)).sort((a, b) => b.length - a.length).slice(0, 4)) cands.push(tok)
   const seen = new Set<string>()
   for (const c of cands) {
     const clean = c.replace(/\s+/g, '')
     if (!clean || clean.length < 8 || seen.has(clean)) continue
     seen.add(clean)
-    if (!/^[A-Za-z0-9+/_=\-]+$/.test(clean)) continue
+    if (!/^[A-Za-z0-9+/_=-]+$/.test(clean)) continue
     let dec = ''
     try { dec = b64DecodeLoose(clean) } catch { continue }
     const d = _subStripText(dec)

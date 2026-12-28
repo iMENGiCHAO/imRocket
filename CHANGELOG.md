@@ -5,7 +5,9 @@
 - **GitHub main 同步**：上一轮未成功推送的原生壳改动（状态火箭图标、出口 IP 探测重试、MCP 配对指令与确认门槛、首页截图与文档）已同步到远端 `main`；介绍视频不再放进 Git 历史（16 MB 二进制改为 CDN 直链 + `docs/video/README.md` 说明），避免 clone/push 被大文件拖慢。
 - **Windows 内核命名准备**：`kernelBinaryNames` 支持按平台追加 `.exe` 后缀（Windows 解析 `mihomo-x64.exe` / `sing-box-x64.exe` 等），`coreBin` 在 Windows 下不再用 POSIX 可执行位判断用户目录自定义内核；macOS / Linux 命名保持 `<name>-<arch>` 不变。`tests/v090-singbox-kernel.test.cjs` 新增 4 条断言。
 - **文档补齐**：新增 `docs/CROSS-PLATFORM.md` 记录 macOS 已交付、Windows/Linux 未交付、Android/HarmonyOS 未开始的真实状态与分阶段实施顺序；`docs/ARCHITECTURE.md` 顶部补充 v2.0.1「原生 SwiftUI 外壳 + Electron Studio 工具箱」双壳说明，不再把 Electron Studio 结构当成整个应用。
-- **验证**：`tests/v090-singbox-kernel.test.cjs` PASS=37 FAIL=0；`tests/hardening.test.cjs` PASS=21 FAIL=0。
+- **CI 门禁修复**：清理 `src/main/subscription.ts` 与 `src/worker/index.ts` 的 9 个 ESLint 错误（`prefer-const`、多余正则转义、未使用解构变量），`npm run lint` 与 `tsc -p tsconfig.node.json --noEmit` 恢复通过。
+- **Release DMG 构建工作流**：新增 `.github/workflows/release-dmg.yml`，在 GitHub macOS runner 上拉取 LFS 内核、构建 universal DMG 并上传到指定 Release。
+- **验证**：`tests/v090-singbox-kernel.test.cjs` PASS=37 FAIL=0；`tests/hardening.test.cjs` PASS=21 FAIL=0；`tests/subscription-formats.test.cjs` PASS=66 FAIL=0。
 
 ## 2026-12-28 — 首页/设置页排版、智能选优排除直连、视频与文档更新
 
