@@ -415,26 +415,28 @@ final class NativeEngine: NSObject, ObservableObject {
         if lockFD < 0 { _ = acquireInstanceLock() }
         lock.lock()
         let s = settings()
-        // 启动策略（硬约束）：启动/连接阶段绝不自动写入 macOS 系统代理，也不自动拉起 TUN。
-        // 历史会话里的 sysProxyOn=true / tun.enable=true 只代表上次选择，不带到本次启动；
-        // 启动后只恢复本地内核与 127.0.0.1 本地端口，系统代理只能由用户在设置里显式开启。
-        // 启动即自动运行本地代理（只绑定 127.0.0.1 本地端口，绝不自动写系统代理或 TUN）
+        // 启动策略：启动即自动运行本地内核并按规则模式分流；macOS 系统代理由本应用临时接管，
+        // 接管前先完整快照原有代理配置，退出/崩溃后严格还原（快照由 SysProxyManager 维护）。
+        // TUN 不自动开启；快照模式/隔离测试不碰系统代理。
+        let localOnlyBoot = CommandLine.arguments.contains("--snapshot-ui") || CommandLine.arguments.contains("--snapshot-live-home")
+            || ProcessInfo.processInfo.environment["IMROCKET_NO_AUTO_SYSPROXY"] == "1"
         wantConnected = true
         mode = (s["mode"] as? String) ?? "rule"
-        sysProxyOn = false
+        sysProxyOn = !localOnlyBoot
         tunEnabled = false
         kernel = s["kernel"] as? String ?? "mihomo"
         lock.unlock()
 
-        // 清理上次遗留的自动接管状态并落盘：避免面板显示开启、guard 重新接管系统代理
+        // 清理上次遗留的 TUN 开关并落盘；系统代理开关按本次自动接管策略落盘
         var bootPatch: [String: Any] = [:]
-        if (s["sysProxyOn"] as? Bool) == true { bootPatch["sysProxyOn"] = false }
+        if (s["sysProxyOn"] as? Bool) != !localOnlyBoot { bootPatch["sysProxyOn"] = !localOnlyBoot }
+        var bootNeedsRebuild = false
         if var tun = s["tun"] as? [String: Any], (tun["enable"] as? Bool) == true {
             tun["enable"] = false
             bootPatch["tun"] = tun
+            bootNeedsRebuild = true
         }
-        let bootNeedsRebuild = !bootPatch.isEmpty
-        if bootNeedsRebuild { _ = updateSettings(bootPatch) }
+        if !bootPatch.isEmpty { _ = updateSettings(bootPatch) }
 
         // 若进程入口已预启动控制 Socket（用于极致冷启动速度），直接复用并绑定业务处理器
         let server: UnixControlServer
@@ -468,7 +470,7 @@ final class NativeEngine: NSObject, ObservableObject {
         RemoteLinkManager.shared.syncFromSettings(settings())
         if wantConnected {
             queue.async {
-                // 只还原上次本应用未完成还原的旧系统代理（有快照才动），绝不新增/接管系统代理
+                // 先还原上次本应用未完成还原的旧系统代理（有快照才动）；本次运行由 connectInternal 完成自动连接与临时接管
                 SysProxyManager.shared.reconcileStaleOnLaunch(port: self.mixedPort(), extraPorts: Array(self.allOwnProxyPorts().dropFirst()))
                 // 上次遗留 TUN 开关被复位后需先重建配置，避免拉起带 TUN 段的旧配置
                 if bootNeedsRebuild { _ = self.runWorkerRaw(["rebuild"], timeout: 90) }
@@ -574,7 +576,7 @@ final class NativeEngine: NSObject, ObservableObject {
                 _ = self?.restoreSysProxy()
                 sem.signal()
             }
-            let waited = sem.wait(timeout: .now() + 3)
+            let waited = sem.wait(timeout: .now() + 5)
             AppLog.log("forceQuitCleanup: restore waited=\(waited == .success)")
             if waited == .timedOut { AppLog.log("forceQuitCleanup: restore timed out; detached proxy guard will finish restore") }
         } else {
@@ -588,32 +590,79 @@ final class NativeEngine: NSObject, ObservableObject {
     }
 
     func shutdownForQuit(completion: @escaping () -> Void) {
-        lock.lock(); terminating = true; wantConnected = false; guardRunning = false; lock.unlock()
+        lock.lock()
+        terminating = true
+        wantConnected = false
+        guardRunning = false
+        let gt = guardTimer
+        guardTimer = nil
+        lock.unlock()
+        gt?.cancel()
         stopPersistentWorker()
-        queue.async {
-            self.wantConnected = false
-            // 退出时若正在下载内核：结束下载子进程，绝不留孤儿 worker
-            self.lock.lock()
-            let kt = self.kernelUpdateTask
-            self.lock.unlock()
-            if let kt = kt, kt.isRunning { kt.terminate(); Thread.sleep(forTimeInterval: 0.8); if kt.isRunning { kill(kt.processIdentifier, SIGKILL) } }
-            _ = self.updateSettings(["nativeConnected": false])
-            self.disconnectInternal(clearPreference: true)
-            RemoteLinkManager.shared.stop()
-            self.controlServer?.stop()
-            // 整个应用一起退出：通知运行中的高级工具箱 Studio 一并退出，绝不留下孤立工具箱窗口在屏幕上
-            let studioSock = self.userData + "/studio.sock"
-            if FileManager.default.fileExists(atPath: studioSock) {
-                _ = self.sendSimpleCommand(socketPath: studioSock, line: "QUIT", timeout: 1.5)
+        AppLog.log("shutdownForQuit: begin")
+        let s = settings()
+        let tunOn = ((s["tun"] as? [String: Any])?["enable"] as? Bool) ?? false
+        let needRestore = needsSystemProxyRestore()
+        let restoreSem = DispatchSemaphore(value: 0)
+        if needRestore {
+            // 还原不依赖引擎串行队列：队列可能正被测速/守卫的长任务占用，退出必须独立线程立刻执行
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let ok = self?.restoreSysProxy() ?? false
+                AppLog.log("shutdownForQuit: restore finished ok=\(ok)")
+                restoreSem.signal()
             }
-            // 兜底：若 Studio 未实现 studio.sock（旧进程），仅终止属于本应用包的 Studio 主进程（精确路径匹配，不误伤其它）
-            let studioBin = EnvPaths.studioBinary
-            _ = Shell.run("/usr/bin/pkill", ["-TERM", "-f", "^" + studioBin + " --studio"], timeout: 3)
-            if self.lockFD >= 0 { close(self.lockFD); self.lockFD = -1 }
-            // 注意：不能在主线程模态 runloop（NSApplication _shouldTerminate）期间靠 DispatchQueue.main.async 回调，
-            // 那个嵌套循环不消化 main queue → 退出永远卡住。这里直接在引擎队列线程调用 completion，由调用方自行处理线程。
-            completion()
+        } else {
+            AppLog.log("shutdownForQuit: system proxy untouched, skip restore")
+            restoreSem.signal()
         }
+        // 退出高级工具箱走异步：socket 发 QUIT，再异步 TERM，绝不在退出主路径上等子进程
+        let studioSock = userData + "/studio.sock"
+        let studioBin = EnvPaths.studioBinary
+        DispatchQueue.global(qos: .utility).async {
+            if FileManager.default.fileExists(atPath: studioSock) {
+                _ = self.sendSimpleCommand(socketPath: studioSock, line: "QUIT", timeout: 0.2)
+            }
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+            p.arguments = ["-TERM", "-f", "^" + studioBin + " --studio"]
+            p.standardInput = FileHandle.nullDevice
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
+            try? p.run()
+        }
+        RemoteLinkManager.shared.stop()
+        controlServer?.stop()
+        // 短等还原：正常本地 0.5–1 秒内完成；系统负载高时进程先退，独立守护会继续把代理还原完
+        let waited = restoreSem.wait(timeout: .now() + 1.2)
+        if waited == .timedOut {
+            AppLog.log("shutdownForQuit: restore still running; proxy guard will finish after exit")
+        }
+        // 停本应用内核：直接按 PID 发信号，不创建 ps/networksetup 子进程
+        lock.lock(); let cpid = corePid; lock.unlock()
+        let saved = cpid > 0 ? cpid : readSavedPid()
+        if saved > 0 && pidAlive(saved) {
+            kill(saved, SIGTERM)
+            let dl = Date().addingTimeInterval(0.25)
+            while Date() < dl && pidAlive(saved) { Thread.sleep(forTimeInterval: 0.03) }
+            if pidAlive(saved) { kill(saved, SIGKILL) }
+        }
+        if let p = childProc, p.isRunning {
+            kill(p.processIdentifier, SIGKILL)
+            childProc = nil
+        }
+        if tunOn {
+            DispatchQueue.global(qos: .utility).async { _ = HelperBridge.command("STOP", timeout: 4) }
+        }
+        savePid(0)
+        _ = updateSettings(["nativeConnected": false, "sysProxyOn": false])
+        lock.lock()
+        coreRunning = false
+        corePid = 0
+        sysProxyOn = false
+        lock.unlock()
+        if lockFD >= 0 { close(lockFD); lockFD = -1 }
+        AppLog.log("shutdownForQuit: done waited=\(waited == .success)")
+        completion()
     }
 
     // MARK: - 连接 / 断开 / 重启
@@ -644,7 +693,7 @@ final class NativeEngine: NSObject, ObservableObject {
         lock.unlock()
         let s = updateSettings(["nativeConnected": true])
         let tunOn = ((s["tun"] as? [String: Any])?["enable"] as? Bool) ?? false
-        // 注意：这里绝不自动把 sysProxyOn 置 true，也不写入系统代理；系统代理仅由 setSystemProxy(true) 显式开启
+        // sysProxyOn 由启动策略（自动接管）或用户手动开关决定；applyPostCoreConnectedState 按它写入/跳过系统代理
         setBusy("正在连接…")
         defer { setBusy("") }
 
@@ -765,22 +814,21 @@ final class NativeEngine: NSObject, ObservableObject {
         }
         setBusy("正在断开…")
         defer { setBusy("") }
-        // 1. 先停内核再还原系统代理（既有的断开顺序），系统代理先指向已停的内核窗口极短，随后立即还原
+        // 1. 先还原系统代理，再停内核：系统尽快回到直连/原有代理，不留下指向死端口的窗口
         let s = settings()
         let tunOn = ((s["tun"] as? [String: Any])?["enable"] as? Bool) ?? false
-        if tunOn || HelperBridge.status().coreAlive {
-            _ = HelperBridge.command("STOP", timeout: 10)
-        }
-        stopDirectChild()
-        // 2. 还原系统代理（外部后来开启的代理不覆盖）；本地代理模式从未碰过系统设置则直接跳过，断开/退出秒完成
         let needRestore = needsSystemProxyRestore()
-        let restored: Bool
+        var restored = true
         if needRestore {
             restored = restoreSysProxy()
         } else {
-            restored = true
             AppLog.log("disconnect: system proxy untouched, skip restore")
         }
+        // 2. 停内核（helper / 直连子进程）
+        if tunOn || HelperBridge.status().coreAlive {
+            _ = HelperBridge.command("STOP", timeout: 6)
+        }
+        stopDirectChild()
         // 3. 清理断网保护 pf 锚点（若曾启用 killswitch）
         if HelperBridge.status().ksEnabled {
             _ = HelperBridge.command("KILLSWITCH 0", timeout: 6)
@@ -1469,11 +1517,15 @@ final class NativeEngine: NSObject, ObservableObject {
 
     private func nowMs() -> Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
 
-    private func delayOf(_ name: String, timeoutMs: Int = 4000) -> Int {
+    private func delayOf(_ name: String, timeoutMs: Int = 8000) -> Int {
         let u = "https://www.gstatic.com/generate_204"
         let path = "/proxies/\(ControllerHTTP.urlEncode(name))/delay?url=\(ControllerHTTP.urlEncode(u))&timeout=\(timeoutMs)"
-        let r = ControllerHTTP.request("GET", path, timeout: Double(timeoutMs) / 1000.0 + 1.5)
-        guard r.status == 200, let obj = (try? JSONSerialization.jsonObject(with: r.data)) as? [String: Any], let d = (obj["delay"] as? Int) ?? (obj["delay"] as? NSNumber)?.intValue else { return -1 }
+        // 请求超时比内核 delay 的 timeout 多预留 2.5s：WireGuard / OpenVPN / MASQUE 冷启动握手可能超过 4s
+        let r = ControllerHTTP.request("GET", path, timeout: Double(timeoutMs) / 1000.0 + 2.5)
+        guard r.status == 200, let obj = (try? JSONSerialization.jsonObject(with: r.data)) as? [String: Any], let d = (obj["delay"] as? Int) ?? (obj["delay"] as? NSNumber)?.intValue else {
+            AppLog.log("delay test failed node=\(name) status=\(r.status)")
+            return -1
+        }
         return d > 0 ? d : -1
     }
 
@@ -1526,7 +1578,10 @@ final class NativeEngine: NSObject, ObservableObject {
         var nextIdx = 0
         let group = DispatchGroup()
         let workerCount = max(1, min(concurrency, names.count))
-        let stopDeadline = DispatchTime.now() + .milliseconds(Int(timeoutMs) + 4000)
+        // 截止时间随节点数动态放宽：至少够跑两轮，避免节点多时后半段直接被截断当作超时
+        let waves = max(1, Int(ceil(Double(names.count) / Double(workerCount))))
+        let budgetMs = min(60000, max(timeoutMs + 5000, waves * (timeoutMs + 1200)))
+        let stopDeadline = DispatchTime.now() + .milliseconds(budgetMs)
         for _ in 0..<workerCount {
             group.enter()
             q.async {
@@ -1548,7 +1603,7 @@ final class NativeEngine: NSObject, ObservableObject {
                 group.leave()
             }
         }
-        _ = group.wait(timeout: .now() + .milliseconds(Int(timeoutMs) + 6000))
+        _ = group.wait(timeout: .now() + .milliseconds(budgetMs + 5000))
         return out
     }
 
@@ -2086,7 +2141,7 @@ final class NativeEngine: NSObject, ObservableObject {
                 return
             }
             if on {
-                // 只有用户在本会话显式打开此开关，才允许写入 macOS 网络代理设置；启动/连接流程绝不走这里
+                // 这是用户手动打开系统代理开关的路径；应用启动/连接时是否接管由 sysProxyOn 与启动快照决定
                 self.lock.lock(); self.sysProxyOn = true; self.lock.unlock()
                 _ = self.updateSettings(["sysProxyOn": true])
                 if !self.coreRunning {
@@ -2491,7 +2546,8 @@ final class NativeEngine: NSObject, ObservableObject {
     /// 单个节点测速（供节点详情、长按预览或点击延迟胶囊即时刷新）
     func testSingleDelay(_ name: String, completion: @escaping (Int) -> Void) {
         ioQueue.async { [weak self] in
-            let d = self?.delayOf(name, timeoutMs: 4000) ?? -1
+            // 单节点手动测速给足 8 秒握手时间，避免慢节点被误判超时
+            let d = self?.delayOf(name, timeoutMs: 8000) ?? -1
             DispatchQueue.main.async { completion(d) }
         }
     }
@@ -2575,7 +2631,7 @@ final class NativeEngine: NSObject, ObservableObject {
 
     func testDelays(_ names: [String], completion: @escaping ([String: Int]) -> Void) {
         ioQueue.async { [weak self] in
-            let map = self?.parallelDelays(names, concurrency: 10, timeoutMs: 5000) ?? [:]
+            let map = self?.parallelDelays(names, concurrency: 14, timeoutMs: 6000) ?? [:]
             DispatchQueue.main.async { completion(map) }
         }
     }
@@ -3720,12 +3776,19 @@ final class NativeEngine: NSObject, ObservableObject {
             var restartOk = false
             var wasConnectedCopy = false
             self.queue.async {
-                self.lock.lock(); let wasConnected = self.wantConnected || self.coreRunning; self.lock.unlock()
+                self.lock.lock(); let wasConnected = self.wantConnected || self.coreRunning; let keepSysProxy = self.sysProxyOn; self.lock.unlock()
                 box.lock(); wasConnectedCopy = wasConnected; box.unlock()
                 var ok = false
                 if wasConnected {
-                    _ = self.updateSettings(["nativeConnected": true, "sysProxyOn": false])
+                    // 保持用户当前是否接管系统代理的状态，换核重启后若仍接管则重新写入新内核端口，避免升级后系统代理静默失效
+                    _ = self.updateSettings(["nativeConnected": true, "sysProxyOn": keepSysProxy])
                     ok = self.restartCoreInternal() && self.waitForCore(timeout: 18)
+                    if ok && keepSysProxy {
+                        let applyPort = self.sysProxyApplyPort()
+                        let applied = SysProxyManager.shared.apply(port: applyPort)
+                        self.lock.lock(); self.sysProxyActive = SysProxyManager.shared.ownProxyActiveAny(self.allOwnProxyPorts()); self.lock.unlock()
+                        _ = applied
+                    }
                 } else {
                     let r = Shell.run(dest, ["-v"], timeout: 10)
                     ok = r.status == 0

@@ -731,6 +731,10 @@ final class SysProxyManager {
     func getProxy(_ proto: Proto, _ service: String) -> State {
         lock.lock()
         defer { lock.unlock() }
+        return getProxyUnlocked(proto, service)
+    }
+
+    private func getProxyUnlocked(_ proto: Proto, _ service: String) -> State {
         let out = ns([proto.getCmd, service])
         var st = State()
         for line in out.components(separatedBy: .newlines) {
@@ -743,6 +747,25 @@ final class SysProxyManager {
             else if key == "Port" { st.port = Int(val) ?? 0 }
         }
         return st
+    }
+
+    /// 并发执行有限的 networksetup 调用：串行 30+ 次子进程在系统高负载时会拖到十几秒，
+    /// 导致退出流程超时；改为受控并发（默认 6 路）后单次读写通常在 1–2 秒内完成。
+    private func runParallel(_ count: Int, concurrency: Int = 6, _ body: @escaping (Int) -> Void) {
+        guard count > 0 else { return }
+        let group = DispatchGroup()
+        let sem = DispatchSemaphore(value: max(1, concurrency))
+        let q = DispatchQueue(label: "imrocket.sysproxy.pool", attributes: .concurrent)
+        for i in 0..<count {
+            sem.wait()
+            group.enter()
+            q.async {
+                body(i)
+                sem.signal()
+                group.leave()
+            }
+        }
+        group.wait()
     }
 
     func isOwn(_ st: State, _ port: Int) -> Bool {
@@ -864,6 +887,8 @@ final class SysProxyManager {
         lines.append("  return 0")
         lines.append("}")
         lines.append("RC=0")
+        lines.append("FAILFILE=\"${TMPDIR:-/tmp}/imrocket-restore.$$.fail\"")
+        lines.append("rm -f \"$FAILFILE\"")
         for item in snapshot {
             guard let svc = item["service"] as? String else { continue }
             for p in Proto.allCases {
@@ -871,13 +896,18 @@ final class SysProxyManager {
                 let eEnabled = ((entry["enabled"] as? Bool) ?? false) ? "1" : "0"
                 let eServer = (entry["server"] as? String) ?? ""
                 let ePort = (entry["port"] as? Int) ?? ((entry["port"] as? NSNumber)?.intValue ?? 0)
-                // 原始 loopback 地址不可作为恢复目标，统一清成关闭
+                // 只清理本应用自己的回环端口；用户或其他软件配置的回环代理（例如 127.0.0.1:10808）必须原样恢复
                 let low = eServer.lowercased()
-                let cleanServer = (low == "127.0.0.1" || low == "localhost" || eServer.isEmpty || ePort <= 0) ? "" : eServer
+                let ownLoop = (low == "127.0.0.1" || low == "localhost") && ports.contains(ePort)
+                let cleanServer = (ownLoop || eServer.isEmpty || ePort <= 0) ? "" : eServer
                 let cleanPort = cleanServer.isEmpty ? 0 : ePort
-                lines.append("restore_one \(shQuote(svc)) \(shQuote(p.rawValue)) \(shQuote(eEnabled)) \(shQuote(cleanServer)) \(shQuote(String(cleanPort))) || RC=1")
+                // 并发执行：9 组服务×协议同时查/改，高负载下也不会把退出后的还原拖成几十秒
+                lines.append("( restore_one \(shQuote(svc)) \(shQuote(p.rawValue)) \(shQuote(eEnabled)) \(shQuote(cleanServer)) \(shQuote(String(cleanPort))) || : > \"$FAILFILE\" ) &")
             }
         }
+        lines.append("wait")
+        lines.append("[ ! -f \"$FAILFILE\" ] || RC=1")
+        lines.append("rm -f \"$FAILFILE\"")
         let cfgA = EnvPaths.userData + "/config.yaml"
         let cfgB = EnvPaths.userData + "/config.json"
         lines.append("if [ \"$RC\" = \"0\" ]; then")
@@ -892,7 +922,7 @@ final class SysProxyManager {
         lines.append("        ;;")
         lines.append("    esac")
         lines.append("  fi")
-        lines.append("  rm -f \(shQuote(ownedCorePidPath))")
+        lines.append("  rm -f \(shQuote(snapshotPath)) \(shQuote(ownPortsPath)) \(shQuote(ownedCorePidPath))")
         lines.append("fi")
         lines.append("exit $RC")
         let script = lines.joined(separator: "\n") + "\n"
@@ -961,19 +991,30 @@ final class SysProxyManager {
         let services = serviceList()
         if services.isEmpty { return false }
         loadOwnPortsIfNeeded()
+        let known = knownPorts(currentPort: port)
         let existing = loadSnapshotMap()
+        let n = services.count
+        let protoCount = Proto.allCases.count
+        var states = [State](repeating: State(), count: n * protoCount)
+        runParallel(n * protoCount) { k in
+            states[k] = self.getProxyUnlocked(Proto.allCases[k % protoCount], services[k / protoCount])
+        }
         var snap: [[String: Any]] = []
-        for svc in services {
+        for si in 0..<n {
+            let svc = services[si]
             var item: [String: Any] = ["service": svc]
-            for p in Proto.allCases {
-                let cur = getProxy(p, svc)
-                if isOwn(cur, port) || (existing[svc] != nil && isLoopback(cur)) {
+            for pi in 0..<protoCount {
+                let p = Proto.allCases[pi]
+                let cur = states[si * protoCount + pi]
+                if isOwnAnyPort(cur, known) {
+                    // 已经是本应用端口：保留上一份快照里的原始配置，避免二次 apply 覆盖原始代理
                     if let prev = existing[svc], let ps = prev[p.dictKey] as? [String: Any] {
                         item[p.dictKey] = ps
                     } else {
                         item[p.dictKey] = ["enabled": false, "server": "", "port": 0]
                     }
                 } else {
+                    // 非本应用端口（包括用户自己的其他回环代理）如实记录
                     item[p.dictKey] = stateDict(cur)
                 }
             }
@@ -986,11 +1027,11 @@ final class SysProxyManager {
         recordOwnedCorePidLocked()
         // 先立起独立还原守护，再做实际写入：即使写入过程中崩溃/被强杀也能自动恢复
         ensureGuardLocked(pid: getpid(), snapshot: snap, ports: guardPorts)
-        for svc in services {
-            for p in Proto.allCases {
-                _ = ns([p.setCmd, svc, "127.0.0.1", String(port)])
-                _ = ns([p.stateCmd, svc, "on"])
-            }
+        runParallel(n * protoCount) { k in
+            let svc = services[k / protoCount]
+            let p = Proto.allCases[k % protoCount]
+            _ = self.ns([p.setCmd, svc, "127.0.0.1", String(port)])
+            _ = self.ns([p.stateCmd, svc, "on"])
         }
         return ownProxyActive(port)
     }
@@ -1015,11 +1056,25 @@ final class SysProxyManager {
             services = serviceList()
         }
         if services.isEmpty { return false }
-        var allOk = true
-        var acted = 0
-        for svc in services {
-            for p in Proto.allCases {
-                let cur = getProxy(p, svc)
+        struct RestoreOp {
+            let svc: String
+            let proto: Proto
+            let needOn: Bool
+            let server: String
+            let port: Int
+        }
+        let protoCount = Proto.allCases.count
+        let n = services.count
+        var curStates = [State](repeating: State(), count: n * protoCount)
+        runParallel(n * protoCount) { k in
+            curStates[k] = self.getProxyUnlocked(Proto.allCases[k % protoCount], services[k / protoCount])
+        }
+        var ops: [RestoreOp] = []
+        for si in 0..<n {
+            let svc = services[si]
+            for pi in 0..<protoCount {
+                let p = Proto.allCases[pi]
+                let cur = curStates[si * protoCount + pi]
                 // 外部程序后来开启的非本机代理，绝不覆盖
                 if cur.enabled && !isOwnAnyPort(cur, ports) { continue }
                 let entry = (existing[svc]?[p.dictKey] as? [String: Any]) ?? [:]
@@ -1027,7 +1082,8 @@ final class SysProxyManager {
                 let eServerRaw = (entry["server"] as? String) ?? ""
                 let ePort = (entry["port"] as? Int) ?? ((entry["port"] as? NSNumber)?.intValue ?? 0)
                 let isLoop = eServerRaw.lowercased() == "127.0.0.1" || eServerRaw.lowercased() == "localhost"
-                let cleanServer = (isLoop || eServerRaw.isEmpty || ePort <= 0) ? "" : eServerRaw
+                let ownLoop = isLoop && ports.contains(ePort)
+                let cleanServer = (ownLoop || eServerRaw.isEmpty || ePort <= 0) ? "" : eServerRaw
                 let needOn = eEnabled && !cleanServer.isEmpty && ePort > 0
                 // 已经处于目标状态：跳过调用，降低高负载下 networksetup 阻塞概率
                 if !needOn {
@@ -1035,24 +1091,34 @@ final class SysProxyManager {
                 } else if cur.enabled && cur.server == cleanServer && cur.port == ePort {
                     continue
                 }
-                acted += 1
-                if needOn {
-                    let r1 = nsResult([p.setCmd, svc, cleanServer, String(ePort)], timeout: 5)
-                    let r2 = nsResult([p.stateCmd, svc, "on"], timeout: 5)
-                    if r1.status != 0 || r1.timedOut || r2.status != 0 || r2.timedOut { allOk = false }
+                ops.append(RestoreOp(svc: svc, proto: p, needOn: needOn, server: cleanServer, port: ePort))
+            }
+        }
+        var allOk = true
+        let acted = ops.count
+        if acted > 0 {
+            var opOK = [Bool](repeating: true, count: acted)
+            runParallel(acted) { i in
+                let o = ops[i]
+                if o.needOn {
+                    let r1 = self.nsResult([o.proto.setCmd, o.svc, o.server, String(o.port)], timeout: 5)
+                    let r2 = self.nsResult([o.proto.stateCmd, o.svc, "on"], timeout: 5)
+                    opOK[i] = r1.status == 0 && !r1.timedOut && r2.status == 0 && !r2.timedOut
                 } else {
-                    let r = nsResult([p.stateCmd, svc, "off"], timeout: 5)
-                    if r.status != 0 || r.timedOut { allOk = false }
+                    let r = self.nsResult([o.proto.stateCmd, o.svc, "off"], timeout: 5)
+                    opOK[i] = r.status == 0 && !r.timedOut
                 }
             }
+            if opOK.contains(false) { allOk = false }
         }
         if allOk && acted > 0 {
             // 对刚操作过的服务做一次读回校验，防止 networksetup 返回成功但配置未落地
-            for svc in services {
-                for p in Proto.allCases {
-                    let cur = getProxy(p, svc)
-                    if isOwnAnyPort(cur, ports) { allOk = false }
-                }
+            var verify = [State](repeating: State(), count: n * protoCount)
+            runParallel(n * protoCount) { k in
+                verify[k] = self.getProxyUnlocked(Proto.allCases[k % protoCount], services[k / protoCount])
+            }
+            for k in 0..<(n * protoCount) {
+                if isOwnAnyPort(verify[k], ports) { allOk = false; break }
             }
         }
         if !allOk {
@@ -1094,12 +1160,14 @@ final class SysProxyManager {
             return
         }
         let services = snapArray.compactMap { $0["service"] as? String }
-        var anyOwn = false
-        outer: for svc in services {
-            for p in Proto.allCases {
-                if isOwnAnyPort(getProxy(p, svc), ports) { anyOwn = true; break outer }
+        let protoCount = Proto.allCases.count
+        var states = [State](repeating: State(), count: services.count * protoCount)
+        if !services.isEmpty {
+            runParallel(services.count * protoCount) { k in
+                states[k] = self.getProxyUnlocked(Proto.allCases[k % protoCount], services[k / protoCount])
             }
         }
+        let anyOwn = states.contains { isOwnAnyPort($0, ports) }
         if !anyOwn {
             try? FileManager.default.removeItem(atPath: snapshotPath)
             try? FileManager.default.removeItem(atPath: ownPortsPath)

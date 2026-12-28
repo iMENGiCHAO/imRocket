@@ -1503,16 +1503,24 @@ struct HomeTabView: View {
                         LazyVStack(spacing: 0) {
                             ForEach(Array(visibleNodes.enumerated()), id: \.element.id) { idx, item in
                                 HStack(spacing: 11) {
-                                    NodeAvatar(name: item.name, size: 34)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(item.name)
-                                            .font(.system(size: 13.5, weight: item.isCurrent ? .semibold : .regular))
-                                            .foregroundStyle(item.isCurrent ? XTheme.blue : Color.primary)
-                                            .lineLimit(1)
-                                        Text(item.type.uppercased())
-                                            .font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
+                                    // 只有左侧信息区负责“切换节点”，右侧测速按钮独立命中，避免点测速顺带把当前节点切走
+                                    Button { chooseNode(item) } label: {
+                                        HStack(spacing: 11) {
+                                            NodeAvatar(name: item.name, size: 34)
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(item.name)
+                                                    .font(.system(size: 13.5, weight: item.isCurrent ? .semibold : .regular))
+                                                    .foregroundStyle(item.isCurrent ? XTheme.blue : Color.primary)
+                                                    .lineLimit(1)
+                                                Text(item.type.uppercased())
+                                                    .font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
+                                            }
+                                            Spacer(minLength: 6)
+                                        }
+                                        .contentShape(Rectangle())
                                     }
-                                    Spacer()
+                                    .buttonStyle(.plain)
+                                    .help("切换到 \(item.name)")
                                     Button {
                                         runSingleTest(item)
                                     } label: {
@@ -1530,8 +1538,6 @@ struct HomeTabView: View {
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 9)
                                 .background(item.isCurrent ? XTheme.blue.opacity(0.09) : Color.clear)
-                                .contentShape(Rectangle())
-                                .onTapGesture { chooseNode(item) }
                                 .contextMenu {
                                     Button("设为当前节点") { chooseNode(item) }
                                     Button("测试延迟") { runSingleTest(item) }
@@ -1909,25 +1915,33 @@ struct NodesTabView: View {
 
     private func nodeRow(_ item: NodeItem) -> some View {
         HStack(spacing: 11) {
-            NodeAvatar(name: item.name, size: 36)
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 5) {
-                    Text(item.name)
-                        .font(.system(size: 14, weight: item.isCurrent ? .semibold : .regular))
-                        .foregroundStyle(item.isCurrent ? XTheme.blue : Color.primary)
-                        .lineLimit(1)
-                    if item.isCurrent {
-                        Text("当前")
-                            .font(.system(size: 9.5, weight: .bold))
-                            .foregroundStyle(XTheme.blue)
-                            .padding(.horizontal, 5).padding(.vertical, 1)
-                            .background(XTheme.blue.opacity(0.13), in: Capsule())
+            // 左侧信息区单独作为“设为当前节点”按钮：点延迟胶囊/详情按钮不会误触发切换节点
+            Button { choose(item) } label: {
+                HStack(spacing: 11) {
+                    NodeAvatar(name: item.name, size: 36)
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 5) {
+                            Text(item.name)
+                                .font(.system(size: 14, weight: item.isCurrent ? .semibold : .regular))
+                                .foregroundStyle(item.isCurrent ? XTheme.blue : Color.primary)
+                                .lineLimit(1)
+                            if item.isCurrent {
+                                Text("当前")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .foregroundStyle(XTheme.blue)
+                                    .padding(.horizontal, 5).padding(.vertical, 1)
+                                    .background(XTheme.blue.opacity(0.13), in: Capsule())
+                            }
+                        }
+                        Text(item.type.isEmpty ? "PROXY" : item.type.uppercased())
+                            .font(.system(size: 10.5, weight: .medium)).foregroundStyle(.secondary)
                     }
+                    Spacer(minLength: 6)
                 }
-                Text(item.type.isEmpty ? "PROXY" : item.type.uppercased())
-                    .font(.system(size: 10.5, weight: .medium)).foregroundStyle(.secondary)
+                .contentShape(Rectangle())
             }
-            Spacer(minLength: 6)
+            .buttonStyle(.plain)
+            .help("切换到 \(item.name)")
             Button { runSingle(item) } label: {
                 DelayPill(delay: item.delay, testing: testingIds.contains(item.id))
             }
@@ -1943,8 +1957,6 @@ struct NodesTabView: View {
         .padding(.horizontal, 13)
         .padding(.vertical, 10)
         .background(item.isCurrent ? XTheme.blue.opacity(0.07) : Color.clear)
-        .contentShape(Rectangle())
-        .onTapGesture { choose(item) }
         .contextMenu {
             Button("设为当前节点") { choose(item) }
             Button("测试延迟") { runSingle(item) }
@@ -4077,6 +4089,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
             self.runUISnapshots(dir: CommandLine.arguments[i + 1])
             return
         }
+        if let i = CommandLine.arguments.firstIndex(of: "--snapshot-live-home"), i + 1 < CommandLine.arguments.count {
+            self.runLiveHomeSnapshot(dir: CommandLine.arguments[i + 1])
+            return
+        }
         let showWindowAtStart = !CommandLine.arguments.contains("--menubar") && !CommandLine.arguments.contains("--hidden")
         // 内存与冷启动优化：控制通道最先就绪（在任何 UI 构建、热键注册、状态栏 Popover 之前）
         engine.bootstrap()
@@ -4095,7 +4111,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         engine.openStudioPresenter = { [weak self] args in self?.openStudioFromShell(extraArgs: args) }
         reloadHotkeys()
 
-        // 菜单栏图标：统一使用品牌火箭 LOGO；连接生效后只把白色火箭主体变红，浅蓝圆角背景保持原色
+        // 菜单栏图标：统一使用透明底的品牌火箭；未连接用系统模板色，连接生效后直接显示红色火箭（无蓝色背景）
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem = item
         if let btn = item.button {
@@ -4142,7 +4158,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         let res = EnvPaths.resourcesDir
         let path = res + (connected ? "/tray-connected.png" : "/tray-normal.png")
         if let img = NSImage(contentsOfFile: path) {
-            img.isTemplate = false
+            // 未连接用模板图标（随菜单栏明暗自动反色）；已连接保留红色火箭原色
+            img.isTemplate = !connected
             img.size = NSSize(width: 18, height: 18)
             btn.image = img
         } else if connected {
@@ -4163,6 +4180,86 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     }
 
     // MARK: - 离屏 UI 快照（仅 --snapshot-ui 使用：锁屏/无截图权限时导出真实原生界面）
+    /// 真实流量快照：自动选最快节点后通过本机 127.0.0.1 代理端口跑真实下载，等速率曲线积累几个采样点再截首页。
+    /// 仅用于生成演示素材；--snapshot-live-home 模式下不碰系统代理。
+    private func runLiveHomeSnapshot(dir: String) {
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        engine.bootstrap()
+        func shoot() {
+            // 正式运行时启动即临时接管系统代理；快照模式跳过真实写入，这里把状态对齐到正式运行形态再截图
+            engine.uiSysProxyActive = true
+            engine.uiSysProxyOn = true
+            let size = NSSize(width: 400, height: 760)
+            let st = AppState()
+            st.wideMode = false
+            st.tabs.tab = .home
+            let root = MainShellView(engine: engine, state: st, tabs: st.tabs)
+                .environment(\.colorScheme, .light)
+            let host = NSHostingView(rootView: root)
+            host.frame = NSRect(origin: .zero, size: size)
+            let w = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+            w.isReleasedWhenClosed = false
+            w.contentView = host
+            w.setContentSize(size)
+            w.setFrameOrigin(NSPoint(x: 10, y: 10))
+            w.orderBack(nil)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
+                host.layoutSubtreeIfNeeded()
+                w.displayIfNeeded()
+                let scale: CGFloat = 2
+                let pw = Int(size.width * scale), ph = Int(size.height * scale)
+                if let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pw, pixelsHigh: ph, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) {
+                    rep.size = size
+                    host.cacheDisplay(in: host.bounds, to: rep)
+                    if let data = rep.representation(using: .png, properties: [:]) {
+                        try? data.write(to: URL(fileURLWithPath: dir + "/home-live.png"))
+                    }
+                }
+                w.orderOut(nil)
+                AppLog.log("snapshot live home written: maxRate=\(self.engine.activity.rate.uiRateHistory.max() ?? 0) samples=\(self.engine.activity.rate.uiRateHistory.count)")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { NSApp.terminate(nil) }
+            }
+        }
+        func startTrafficAndCapture() {
+            engine.uiAppear()
+            let port = engine.uiMixedPort
+            DispatchQueue.global(qos: .utility).async {
+                _ = Shell.run("/usr/bin/curl", ["-x", "http://127.0.0.1:\(port)", "-s", "-o", "/dev/null", "--max-time", "12", "https://speed.cloudflare.com/__down?bytes=40000000"], timeout: 13)
+            }
+            var tries = 0
+            func poll() {
+                let hist = engine.activity.rate.uiRateHistory
+                let recentMax = hist.suffix(5).max() ?? 0
+                if (hist.count < 6 || recentMax < 20000) && tries < 36 {
+                    tries += 1
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { poll() }
+                    return
+                }
+                shoot()
+            }
+            poll()
+        }
+        // 等内核就绪后挑最快节点，再跑真实流量
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) {
+            if self.engine.uiCoreRunning {
+                self.engine.pickFastest { ok, name, d in
+                    AppLog.log("snapshot live pickFastest ok=\(ok) node=\(name) delay=\(d)")
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { startTrafficAndCapture() }
+                }
+            } else if self.engine.uiConnected {
+                self.engine.uiAppear()
+            } else {
+                self.engine.setConnected(true) { _, _ in
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                        self.engine.pickFastest { _, _, _ in
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { startTrafficAndCapture() }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private func runUISnapshots(dir: String) {
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         engine.bootstrap()
@@ -4381,7 +4478,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         // 该 runloop 不消化 main dispatch queue，若用 DispatchQueue.main.async 回调用 reply 会永久卡死（退出失败、进程不退）。
         let sem = DispatchSemaphore(value: 0)
         engine.shutdownForQuit { sem.signal() }
-        let r = sem.wait(timeout: .now() + 12)
+        let r = sem.wait(timeout: .now() + 5)
         AppLog.log("applicationShouldTerminate: shutdownForQuit finished timedOut=\(r == .timedOut)")
         if r == .timedOut {
             // 队列被长任务占住：主线程直接兜底清理（停内核、还原代理、退出 Studio），绝不留孤儿进程
