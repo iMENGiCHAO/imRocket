@@ -1297,6 +1297,8 @@ final class NativeEngine: NSObject, ObservableObject {
             let ip = self.fetchExitIpViaProxy()
             self.lock.lock()
             self.exitIp = ip
+            // 启动瞬间内核可能尚未就绪，首次探测失败后清零时间戳，让下一轮巡检尽快重试，而不是空 60 秒
+            if ip.isEmpty { self.lastExitProbeAt = 0 }
             self.exitProbing = false
             self.lock.unlock()
             self.refreshUIFlags()

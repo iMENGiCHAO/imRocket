@@ -481,6 +481,49 @@ enum BrandIcon {
     }
 }
 
+/// 主窗口状态图标：与菜单栏一致（未连接为模板火箭，已连接为红色火箭），已连接时右下角保留绿点
+struct MainStatusIcon: View {
+    @ObservedObject var engine: NativeEngine
+    var size: CGFloat = 52
+
+    private static func image(connected: Bool) -> NSImage? {
+        let path = EnvPaths.resourcesDir + (connected ? "/tray-connected.png" : "/tray-normal.png")
+        if let img = NSImage(contentsOfFile: path), img.size.width > 0 { return img }
+        let name = connected ? "tray-connected" : "tray-normal"
+        if let url = Bundle.main.url(forResource: name, withExtension: "png"), let img = NSImage(contentsOf: url), img.size.width > 0 { return img }
+        return nil
+    }
+
+    var body: some View {
+        let connected = engine.uiConnected
+        ZStack(alignment: .bottomTrailing) {
+            if let img = Self.image(connected: connected) {
+                Image(nsImage: img)
+                    .renderingMode(connected ? .original : .template)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .frame(width: size, height: size)
+                    .foregroundStyle(connected ? Color.clear : Color.primary.opacity(0.78))
+            } else {
+                Image(systemName: connected ? "paperplane.fill" : "paperplane")
+                    .font(.system(size: size * 0.68, weight: .semibold))
+                    .foregroundStyle(connected ? Color.red : Color.secondary)
+                    .frame(width: size, height: size)
+            }
+            if connected {
+                Circle()
+                    .fill(Color.green)
+                    .frame(width: max(10, size * 0.27), height: max(10, size * 0.27))
+                    .overlay(Circle().stroke(Color(NSColor.windowBackgroundColor), lineWidth: 2.5))
+                    .offset(x: size * 0.05, y: size * 0.05)
+            }
+        }
+        .frame(width: size + 4, height: size + 4)
+        .accessibilityLabel(connected ? "已连接" : "未连接")
+    }
+}
+
 /// 页面选择状态：独立成对象，只让侧栏、内容区、底栏各自观察；
 /// 切换页面时主壳、侧栏、顶栏都不重算，只替换内容区，避免旧实现“整棵主窗口每次点击重建”的卡顿。
 final class TabSelection: ObservableObject {
@@ -1362,19 +1405,7 @@ struct HomeTabView: View {
                 // 1. 连接主卡：信息层级 + X 蓝分段控件 + 实时曲线
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(spacing: 13) {
-                        ZStack(alignment: .bottomTrailing) {
-                            Image(nsImage: BrandIcon.image)
-                                .resizable()
-                                .interpolation(.high)
-                                .frame(width: 52, height: 52)
-                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                .shadow(color: Color.black.opacity(0.14), radius: 6, x: 0, y: 3)
-                            Circle()
-                                .fill(engine.uiConnected ? Color.green : Color.secondary.opacity(0.5))
-                                .frame(width: 14, height: 14)
-                                .overlay(Circle().stroke(Color(NSColor.controlBackgroundColor), lineWidth: 2.5))
-                                .offset(x: 3, y: 3)
-                        }
+                        MainStatusIcon(engine: engine, size: 54)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(statusTitle)
                                 .font(.system(size: 21, weight: .bold))
@@ -3670,12 +3701,7 @@ struct SettingsTabView: View {
             VStack(alignment: .leading, spacing: 14) {
                 // 设置页头：品牌图标 + 页面标题 + 当前连接状态，让长设置列表有清晰起点
                 HStack(spacing: 12) {
-                    Image(nsImage: BrandIcon.image)
-                        .resizable()
-                        .interpolation(.high)
-                        .frame(width: 44, height: 44)
-                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-                        .shadow(color: Color.black.opacity(0.12), radius: 5, x: 0, y: 2)
+                    MainStatusIcon(engine: engine, size: 46)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("设置")
                             .font(.system(size: 22, weight: .bold))
