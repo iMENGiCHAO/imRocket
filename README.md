@@ -11,7 +11,7 @@
 
 > **iMrocket** 是面向 macOS 的原生优先代理客户端：融合 X / Instagram 的现代视觉与交互，内置 **mihomo + sing-box 双内核**、原生 SwiftUI 常驻壳、持久化 TUN 断网保护、流量账本与规则体检 2.0、免费节点池，以及开放的本地 MCP / AI 智能体控制面。
 
-**[介绍视频（23 秒）](docs/video/iMrocket-intro-1080p.mp4)** — 用真实界面与真实应用图标制作的 iMrocket 短片。
+**[介绍视频（28 秒）](docs/video/iMrocket-intro-1080p.mp4)** — 用真实界面与真实应用图标制作的 iMrocket 短片。
 
 <p align="center">
   <a href="https://github.com/iMENGiCHAO/imRocket/releases/latest"><b>⬇ 下载最新版 DMG（Universal · Intel + Apple Silicon）</b></a>
