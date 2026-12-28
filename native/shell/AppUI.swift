@@ -453,6 +453,32 @@ struct ShellSidebarStatus: View {
 
 // MARK: - 主窗口外壳（紧凑悬浮底栏 / 宽屏标准侧栏）
 
+/// 品牌 ICON 统一入口：始终读取包内真实应用图标，不依赖 NSApp.applicationIconImage
+/// （开发/锁屏/资源尚未注册时后者可能退化成系统通用文件夹图标）。
+enum BrandIcon {
+    private static var cache: NSImage?
+
+    static var image: NSImage {
+        if let img = cache { return img }
+        let dir = EnvPaths.resourcesDir
+        for name in ["icon.png", "icon.icns", "icon-dock.png"] {
+            let path = dir + "/" + name
+            if let img = NSImage(contentsOfFile: path), img.size.width > 0 {
+                cache = img
+                return img
+            }
+        }
+        if let url = Bundle.main.url(forResource: "icon", withExtension: "png"),
+           let img = NSImage(contentsOf: url), img.size.width > 0 {
+            cache = img
+            return img
+        }
+        let fallback: NSImage = NSApp.applicationIconImage ?? NSImage(size: NSSize(width: 64, height: 64))
+        cache = fallback
+        return fallback
+    }
+}
+
 struct MainShellView: View {
     @ObservedObject var engine: NativeEngine
     @Binding var selectedTab: AppTab
@@ -611,7 +637,7 @@ struct MainShellView: View {
             }
             .safeAreaInset(edge: .top) {
                 HStack(spacing: 10) {
-                    Image(nsImage: NSApp.applicationIconImage)
+                    Image(nsImage: BrandIcon.image)
                         .resizable()
                         .interpolation(.high)
                         .frame(width: 30, height: 30)
@@ -3959,6 +3985,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // 窗口/Dock 统一使用品牌火箭图标，避免系统回退为文件夹占位图标
+        NSApp.applicationIconImage = BrandIcon.image
+        if let i = CommandLine.arguments.firstIndex(of: "--snapshot-ui"), i + 1 < CommandLine.arguments.count {
+            self.runUISnapshots(dir: CommandLine.arguments[i + 1])
+            return
+        }
         let showWindowAtStart = !CommandLine.arguments.contains("--menubar") && !CommandLine.arguments.contains("--hidden")
         // 内存与冷启动优化：控制通道最先就绪（在任何 UI 构建、热键注册、状态栏 Popover 之前）
         engine.bootstrap()
@@ -4042,6 +4074,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
             btn.image?.size = NSSize(width: 17, height: 17)
         }
         btn.toolTip = connected ? "iMrocket · 已连接" : "iMrocket · 未连接"
+    }
+
+    // MARK: - 离屏 UI 快照（仅 --snapshot-ui 使用：锁屏/无截图权限时导出真实原生界面）
+    private func runUISnapshots(dir: String) {
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        engine.bootstrap()
+        if !engine.uiConnected { engine.setConnected(true) }
+        let shots: [(String, AppTab, Bool, String, NSSize)] = [
+            ("home-compact", .home, false, "light", NSSize(width: 400, height: 760)),
+            ("connections-wide", .conns, true, "light", NSSize(width: 980, height: 680)),
+            ("connections-wide-dark", .conns, true, "dark", NSSize(width: 980, height: 680)),
+            ("home-wide-dark", .home, true, "dark", NSSize(width: 980, height: 680)),
+            ("nodes-compact", .nodes, false, "light", NSSize(width: 400, height: 760)),
+            ("connections-compact", .conns, false, "light", NSSize(width: 400, height: 760))
+        ]
+        var idx = 0
+        var windows: [NSWindow] = []
+        func shootNext() {
+            guard idx < shots.count else {
+                windows.removeAll()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { NSApp.terminate(nil) }
+                return
+            }
+            let (name, tab, wide, scheme, size) = shots[idx]
+            idx += 1
+            let root = MainShellView(
+                engine: engine,
+                selectedTab: .constant(tab),
+                wideMode: .constant(wide),
+                onTitleChange: { _ in }
+            )
+            .environment(\.colorScheme, scheme == "dark" ? ColorScheme.dark : ColorScheme.light)
+            let host = NSHostingView(rootView: root)
+            host.frame = NSRect(origin: .zero, size: size)
+            let w = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+            w.isReleasedWhenClosed = false
+            w.contentView = host
+            w.setContentSize(size)
+            w.setFrameOrigin(NSPoint(x: 10, y: 10))
+            w.orderBack(nil)
+            windows.append(w)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
+                host.layoutSubtreeIfNeeded()
+                w.displayIfNeeded()
+                let scale: CGFloat = 2
+                let pw = Int(size.width * scale), ph = Int(size.height * scale)
+                if let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pw, pixelsHigh: ph, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) {
+                    rep.size = size
+                    host.cacheDisplay(in: host.bounds, to: rep)
+                    if let data = rep.representation(using: .png, properties: [:]) {
+                        try? data.write(to: URL(fileURLWithPath: dir + "/" + name + ".png"))
+                    }
+                }
+                w.orderOut(nil)
+                shootNext()
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 9.0) { shootNext() }
     }
 
     private func createMainWindowIfNeeded() {

@@ -17,14 +17,6 @@
 | **数据** | 流量曲线与累计统计、DNS 记录开关、高级工具入口、日志与连接 | MITM（HTTPS 解密）、URL/头部/正文重写、Hosts、脚本、模块、代理日志、连接、全部节点 |
 | **设置** | 更新、内核状态、延迟测试、系统代理、TUN、端口、前置代理、代理共享、开机自启、通知、关于与许可 | 订阅、开源许可 |
 
-<p align="center">
-  <img src="images/home-light.png" width="260" alt="首页" />
-  &nbsp;&nbsp;
-  <img src="images/config.png" width="260" alt="配置页" />
-  &nbsp;&nbsp;
-  <img src="images/data-light.png" width="260" alt="数据页" />
-</p>
-
 ---
 
 ## 2. 第一次使用
@@ -66,19 +58,9 @@
 - 单节点行右侧有「测速」与「编辑」按钮；
 - 长按「测速」可临时切换测试方法：**CONNECT**（经代理 HTTP 探测）、**TCP**（端口连通性探测）、**ICMP**（系统 ping，部分网络可能不可用）。
 
-<p align="center">
-  <img src="images/nodes.png" width="300" alt="节点列表" />
-</p>
-
 ---
 
 ## 3. 首页
-
-<p align="center">
-  <img src="images/home-light.png" width="280" alt="首页浅色" />
-  &nbsp;&nbsp;
-  <img src="images/home-dark.png" width="280" alt="首页深色" />
-</p>
 
 - **顶部状态卡**：显示「已连接 / 未连接」、当前节点、连接开关；
 - **全局路由**：进入路由设置页，当前模式显示在右侧（配置 / 代理 / 直连 / 场景）；
@@ -92,10 +74,6 @@
 ---
 
 ## 4. 订阅与节点管理
-
-<p align="center">
-  <img src="images/subs.png" width="300" alt="订阅管理" />
-</p>
 
 ### 4.1 订阅更新
 
@@ -129,10 +107,6 @@
 
 ## 5. 配置
 
-<p align="center">
-  <img src="images/config.png" width="280" alt="配置页" />
-</p>
-
 - **当前生效配置卡片**：显示当前配置名、运行状态、生效规则数、DNS 模式、配置文件数；
 - **配置文件**：支持多个本地配置文件，点击切换并应用；圆点表示默认配置，勾选表示当前使用配置；
 - **快速开始**：新建配置文件（手写配置或粘贴远程配置链接下载）、导入本地 `.conf` / `.txt` 配置文件；
@@ -142,12 +116,6 @@
 ---
 
 ## 6. 分流规则
-
-<p align="center">
-  <img src="images/rules.png" width="280" alt="分流规则" />
-  &nbsp;&nbsp;
-  <img src="images/rules-custom.png" width="280" alt="自定义规则" />
-</p>
 
 分流规则页分为三个 Tab：**自定义**、**全部**、**规则集**。
 
@@ -189,12 +157,6 @@
 
 ## 7. 策略组与全局路由
 
-<p align="center">
-  <img src="images/groups.png" width="280" alt="策略组" />
-  &nbsp;&nbsp;
-  <img src="images/route.png" width="280" alt="全局路由" />
-</p>
-
 ### 7.1 策略组
 
 - 内置 `AUTO`（Fallback / URLTest 类）与 `PROXY`（Selector）分组，支持新建自定义分组并指定成员；
@@ -228,10 +190,6 @@
 - 当前网络卡片显示 Wi-Fi、蜂窝接口、命中场景与场景生效状态，提供「重新识别当前网络」；
 - 场景页显示「网络路径监听」状态（运行中 PID / 自动重连中 / 已停止）与「最近触发」次数及事件类型；
 - 设置页「长稳监测」显示已运行小时数、采样次数、内存、句柄与崩溃计数，每分钟采样并保留 72 小时。
-
-<p align="center">
-  <img src="images/scenes.png" width="280" alt="场景管理" />
-</p>
 
 ---
 
@@ -289,12 +247,6 @@
 - 数据页「DNS 查询」默认开启记录：每 2 秒自动刷新（仅停留该标签且页面可见时），可手动输入域名查询、查看解析结果 / 耗时 / 来源（`mihomo DNS` 或 `dns.alidns.com (DoH)` 等），支持搜索与清空；优先走 mihomo 控制器 `/dns/query`，内核或上游超时不可达时自动并发直连配置的 DoH JSON 上游兜底，最后才退回 UDP / 系统 DNS；
 - 修改后保存并应用设置。
 
-<p align="center">
-  <img src="images/dns-presets.png" width="260" alt="DNS 加密预设" />
-  &nbsp;&nbsp;
-  <img src="images/dns-advanced.png" width="260" alt="DNS 进阶配置" />
-</p>
-
 - **DNS 进阶配置（v0.4.1）**：
   - **域名策略（nameserver-policy）**：结构化行编辑，每行一条「匹配规则 + DNS 地址列表」；匹配规则支持 `geosite:cn`、`rule-set:名称`、`domain:example.com`、`+.example.com`、`*.example.com`、`time.*.com` 与普通域名；DNS 地址每行可用逗号、`|` 或换行分隔，支持 IP、IP:端口、IPv6、`tls://`、`https://`、`quic://`、`h3://`、`#策略名` 等；保存时自动归一化为小写并去重，重复匹配规则、非法域名标签或非法 DNS 地址会明确提示具体行号与原因，不会写入设置；
   - **fake-ip 过滤（fake-ip-filter）**：每行一条域名匹配规则（如 `*.lan`、`+.ntp.org`、`time.*.com`、`geosite:private`）；命中列表的域名返回真实 IP 而不分配 fake-ip；留空保存表示使用内置默认保护列表（9 项：`*.lan`、`*.local`、时间同步与系统连通性检测等）；仅 `fake-ip` 模式生效，`redir-host` 模式不会写入该字段；
@@ -344,10 +296,6 @@
 ---
 
 ## 11. 数据、流量与日志
-
-<p align="center">
-  <img src="images/data-tools.png" width="280" alt="高级工具" />
-</p>
 
 - **流量统计**：实时上传/下载曲线（有流量时自动绘制）、累计上传/下载、内存占用、活动连接数；
 - **DNS 查询**：默认开启记录；mihomo 内核 / 加密 DoH 实时解析结果、类型徽标、耗时与来源，手动查询、搜索与清空（旧配置升级到 schema v7 时会自动开启一次，之后尊重你的关闭选择）；
@@ -401,10 +349,6 @@
 ---
 
 ## 14. 设置项说明
-
-<p align="center">
-  <img src="images/settings.png" width="280" alt="设置" />
-</p>
 
 - **软件更新**：当前版本、更新源（默认 GitHub Releases `iMENGiCHAO/imRocket`，留空使用默认）、检查更新；
 - **应用更新（原生菜单栏壳）**：设置 →「应用更新」→ 检查更新，直接读取项目 GitHub Releases 最新版本；发现新版本后点「下载并安装 vX」即可在应用内下载 DMG（带进度条）、校验 SHA-256 与开发者签名、备份旧版本到 `userData/rollback/previous.app` 后原子替换 `/Applications/iMrocket.app`，完成后自动重启；无需手动去网页重新下载安装包。下载中断或校验失败不会动当前版本；
@@ -499,9 +443,6 @@ v0.1.0 起已修复，v0.2.0 沿用并加了崩溃兜底：首次授权后，提
   - 原生壳已接入长稳采样：应用常驻即可每 60 秒写入一条运行样本到 `soak-stats.json`，保留 72 小时；首页「智能选优 / 健康自愈」双卡按两行说明等高对齐。
   - 配置页与数据页在宽屏下改为双列栅格，导航栏与首屏概览通栏，同屏看到更多配置与流量信息。
 
-<p align="center">
-  <img src="images/wide-data.png" width="560" alt="宽屏数据页" />
-</p>
 - 性能测试方法、原始数据与 v0.4.2 对比见 [PERFORMANCE.md](PERFORMANCE.md)；可用 `node scripts/perf-bench.cjs --exe "/Applications/iMrocket.app/Contents/MacOS/iMrocket" --runs 3` 复测（独立临时数据目录与端口，不改系统代理）。
 
 ## 18. v0.6.0 订阅生态与 Mux
@@ -520,19 +461,11 @@ v0.1.0 起已修复，v0.2.0 沿用并加了崩溃兜底：首次授权后，提
 - 请求头最多 20 项，名称/值禁止控制字符与 CRLF，`Host`、`Connection`、`Content-Length`、`Upgrade`、`Proxy-Authorization`、`User-Agent` 等传输层头不能自定义（User-Agent 用专用字段）。
 - 订阅下载（直连、通过代理、自动回退、重定向）都会携带请求头；跨域重定向自动剥离 `Authorization` / `Cookie` / `Proxy-Authorization`。
 
-<p align="center">
-  <img src="images/subs-edit.png" width="260" alt="编辑订阅：自定义 User-Agent 与请求头" />
-</p>
-
 ### 18.3 多路复用（Mux）
 
 - 设置 → 高级设置 → 多路复用 (Mux)：支持协议 `smux` / `yamux` / `h2mux`，最大连接数 1–128，最小流数 1–64，可选填充与流量统计。
 - 仅对 Shadowsocks / VMess / VLESS / Trojan / SOCKS5 / HTTP 生效；Hysteria2 / TUIC 等 UDP/QUIC 类不受影响。
 - 全局开启时节点自带的 `smux` 协议与参数优先，缺省项用全局值补齐；全局关闭时仅保留节点自带 smux。
-
-<p align="center">
-  <img src="images/mux.png" width="260" alt="多路复用（Mux）设置" />
-</p>
 
 ---
 
@@ -543,10 +476,6 @@ v0.1.0 起已修复，v0.2.0 沿用并加了崩溃兜底：首次授权后，提
 - **默认开启记录与迁移**：`settings.json` 的 `schemaVersion` 升到 7；旧用户首次启动 v0.6.1 自动把 DNS 记录开关置为开启一次，之后在数据页或 DNS 页关闭就会保留关闭状态。
 - **透明圆角图标**：Dock、启动台、DMG 卷图标与应用内宽屏侧栏均使用透明圆角资源，四角 alpha=0，无白色方块或白边。
 - **宽屏排版**：内容区最大宽度 1440px 居中；首页快捷操作收为右侧紧凑胶囊；配置 / 数据 / 设置页双列栅格顶部对齐；暗色模式补充前景色变量，侧栏未选中项保持可读。
-
-<p align="center">
-  <img src="images/logs-dns.png" width="620" alt="DNS 查询记录页" />
-</p>
 
 ---
 
