@@ -2537,6 +2537,45 @@ function flowStatusPayload(): any {
   return { ok: true, enabled: !!flowRuntime.config.enabled, retentionDays: flowRuntime.config.retentionDays, dir, ...st }
 }
 
+function flowTrendPayload(params: any = {}): any {
+  try {
+    const q = flowFiltersFromParams(params)
+    const recs = getFlowLedger().exportRecords({ ...q, since: q.since, until: q.until })
+    const buckets = new Map<string, { day: string; up: number; down: number; connections: number }>()
+    for (const r of recs) {
+      const t = Number(r.endAt || r.startAt || 0)
+      if (!t) continue
+      const d = new Date(t)
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+      let b = buckets.get(key)
+      if (!b) { b = { day: key, up: 0, down: 0, connections: 0 }; buckets.set(key, b) }
+      b.up += Number(r.up) || 0
+      b.down += Number(r.down) || 0
+      b.connections += 1
+    }
+    // 补全连续日期（最多 30 天），让趋势图不会因为某天没连接而断档
+    const now = new Date()
+    const end = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+    let start: Date
+    if (q.since) start = new Date(q.since)
+    else if (buckets.size) {
+      const first = Array.from(buckets.keys()).sort()[0]
+      start = new Date(first + 'T00:00:00')
+    } else start = new Date(end.getTime() - 6 * 86400000)
+    start = new Date(start.getFullYear(), start.getMonth(), start.getDate())
+    if (end.getTime() - start.getTime() > 29 * 86400000) start = new Date(end.getTime() - 29 * 86400000)
+    const days: Array<{ day: string; label: string; up: number; down: number; connections: number }> = []
+    for (let t = start.getTime(); t <= end.getTime(); t += 86400000) {
+      const d = new Date(t)
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+      const b = buckets.get(key)
+      days.push({ day: key, label: `${d.getMonth() + 1}/${d.getDate()}`, up: b?.up || 0, down: b?.down || 0, connections: b?.connections || 0 })
+    }
+    const peak = days.reduce((m, x) => Math.max(m, x.up + x.down), 0)
+    return { ok: true, days, peak }
+  } catch (e: any) { return { ok: false, days: [], peak: 0, message: String((e && e.message) || e) } }
+}
+
 function flowQueryPayload(params: any = {}): any {
   const q = flowFiltersFromParams(params)
   const by = String(params.groupBy || params.by || '').toLowerCase()
@@ -4952,6 +4991,9 @@ function registerIpc(): void {
       const bytes = recs.reduce((n, r) => n + r.up + r.down, 0)
       return { ok: true, by, rows, total: { connections: recs.length, bytes } }
     } catch (e: any) { return { ok: false, message: String((e && e.message) || e), rows: [] } }
+  })
+  ipcMain.handle('flow:trend', (_e, payload?: any) => {
+    try { return flowTrendPayload(payload || {}) } catch (e: any) { return { ok: false, days: [], peak: 0, message: String((e && e.message) || e) } }
   })
   ipcMain.handle('flow:export', async (_e, payload?: any) => {
     try {

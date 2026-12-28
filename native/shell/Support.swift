@@ -392,23 +392,58 @@ enum SoakStore {
 // MARK: - mihomo / sing-box 控制器 HTTP 客户端（同步封装，仅在后台队列调用）
 
 enum ControllerHTTP {
-    static var controllerPort: Int {
-        let s = loadSettings()
-        let p = (s["controllerPort"] as? Int) ?? ((s["controllerPort"] as? NSNumber)?.intValue ?? 0)
-        return p >= 1024 && p <= 65535 ? p : 9090
+    private static let cacheLock = NSLock()
+    private static var portCache: (at: Date, controller: Int, mixed: Int)?
+    private static var secretCache: (at: Date, value: String)?
+
+    static func invalidateCaches() {
+        cacheLock.lock()
+        portCache = nil
+        secretCache = nil
+        cacheLock.unlock()
     }
+
+    private static func cachedPorts() -> (controller: Int, mixed: Int) {
+        cacheLock.lock()
+        if let c = portCache, Date().timeIntervalSince(c.at) < 2.0 {
+            cacheLock.unlock()
+            return (c.controller, c.mixed)
+        }
+        cacheLock.unlock()
+        let s = loadSettings()
+        let cp = (s["controllerPort"] as? Int) ?? ((s["controllerPort"] as? NSNumber)?.intValue ?? 0)
+        let mp = (s["mixedPort"] as? Int) ?? ((s["mixedPort"] as? NSNumber)?.intValue ?? 0)
+        let ctrl = cp >= 1024 && cp <= 65535 ? cp : 9090
+        let mix = mp >= 1024 && mp <= 65535 ? mp : 7897
+        cacheLock.lock()
+        portCache = (Date(), ctrl, mix)
+        cacheLock.unlock()
+        return (ctrl, mix)
+    }
+
+    static var controllerPort: Int { cachedPorts().controller }
 
     static func loadSettings() -> [String: Any] {
         JSONFile.readDict(EnvPaths.userData + "/settings.json")
     }
 
-    static func mixedPort() -> Int {
-        let s = loadSettings()
-        let p = (s["mixedPort"] as? Int) ?? ((s["mixedPort"] as? NSNumber)?.intValue ?? 0)
-        return p >= 1024 && p <= 65535 ? p : 7897
-    }
+    static func mixedPort() -> Int { cachedPorts().mixed }
 
     static func secret() -> String {
+        cacheLock.lock()
+        if let c = secretCache, Date().timeIntervalSince(c.at) < 2.0 {
+            cacheLock.unlock()
+            return c.value
+        }
+        cacheLock.unlock()
+        let v = loadSecretUncached()
+        cacheLock.lock()
+        secretCache = (Date(), v)
+        cacheLock.unlock()
+        return v
+    }
+
+    private static func loadSecretUncached() -> String {
         // 根因修复（防 401 死循环）：内核 secret 来自 buildConfigText（优先 settings.controllerSecret，其次 controller.secret 文件）。
         // 之前原生只读 controller.secret 文件：文件缺失/损坏而 settings.controllerSecret 存在时原生请求不带 Bearer → 401 → 每 30s 重启内核。
         let filePath = EnvPaths.userData + "/controller.secret"

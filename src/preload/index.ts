@@ -215,6 +215,7 @@ const api = {
   // 流量账本 + 写操作审计日志
   flowQuery: (q?: any) => ipcRenderer.invoke('flow:query', q),
   flowAggregate: (payload?: any) => ipcRenderer.invoke('flow:aggregate', payload),
+  flowTrend: (payload?: any) => ipcRenderer.invoke('flow:trend', payload),
   flowExport: (payload?: any) => ipcRenderer.invoke('flow:export', payload),
   flowStatus: () => ipcRenderer.invoke('flow:status'),
   flowClear: () => ipcRenderer.invoke('flow:clear'),
