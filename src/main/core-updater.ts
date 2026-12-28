@@ -50,6 +50,9 @@ export function parseGhRelease(raw: unknown, platform = detectPlatform(), kernel
   const tag = typeof o.tag_name === 'string' ? o.tag_name : ''
   if (!tag) return null
   const assets: any[] = Array.isArray(o.assets) ? o.assets : []
+  const isStandardMihomoAsset = (name: string): boolean =>
+    // mihomo 发布同时提供 compatible（老 CPU）与 v1/v2/v3 指令集变体；默认应选标准构建，避免把兼容版当常规内核装给现代机器
+    !/compatible|go\d+|-v[123]-/i.test(name)
   const hit = kernel === 'singbox'
     ? assets.find((a: any) =>
         a && typeof a.name === 'string' &&
@@ -57,11 +60,14 @@ export function parseGhRelease(raw: unknown, platform = detectPlatform(), kernel
         a.name.endsWith('.tar.gz') &&
         !/legacy/i.test(a.name)
       )
-    : assets.find((a: any) =>
-        a && typeof a.name === 'string' &&
-        a.name.includes(platform) &&
-        (a.name.endsWith('.gz') || a.name.endsWith('.zip'))
-      )
+    : (() => {
+        const candidates = assets.filter((a: any) =>
+          a && typeof a.name === 'string' &&
+          a.name.includes(platform) &&
+          (a.name.endsWith('.gz') || a.name.endsWith('.zip'))
+        )
+        return candidates.find((a: any) => isStandardMihomoAsset(a.name)) || candidates[0]
+      })()
   if (!hit) return null
   if (typeof hit.browser_download_url !== 'string' || !/^https:\/\//i.test(hit.browser_download_url)) return null
   const info: CoreUpdateInfo = {

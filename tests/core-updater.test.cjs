@@ -32,6 +32,8 @@ test('GitHub release 解析：挑当前平台资产并取 digest', () => {
     body: 'fix stuff',
     assets: [
       { name: 'mihomo-linux-amd64-v1.20.0.gz', browser_download_url: 'https://x/l.gz' },
+      { name: 'mihomo-darwin-amd64-compatible-v1.20.0.gz', browser_download_url: 'https://x/c.gz' },
+      { name: 'mihomo-darwin-amd64-v1-go120-v1.20.0.gz', browser_download_url: 'https://x/g.gz' },
       { name: 'mihomo-darwin-amd64-v1.20.0.gz', browser_download_url: 'https://x/d.gz', digest: 'sha256:' + 'a'.repeat(64), size: 123 }
     ]
   }
