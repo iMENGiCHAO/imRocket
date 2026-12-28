@@ -82,7 +82,10 @@ export function coreBin(kernel: KernelKind = kernelKind): string {
     const pointer = path.join(coreHome(), 'kernel-bin-' + (kernel === 'singbox' ? 'singbox' : 'mihomo') + '.path')
     if (fs.existsSync(pointer)) {
       const custom = fs.readFileSync(pointer, 'utf-8').trim()
-      if (custom && fs.existsSync(custom) && (fs.statSync(custom).mode & 0o111)) return custom
+      if (custom && fs.existsSync(custom)) {
+      // Windows 的 stat.mode 不反映可执行位，只校验文件存在；POSIX 仍要求可执行位
+      if (process.platform === 'win32' || (fs.statSync(custom).mode & 0o111)) return custom
+    }
     }
   } catch { /* 指针异常回退包内置内核 */ }
   // 双架构：优先当前 CPU 架构的独立内核（也承载内核自更新），再退回通用文件。

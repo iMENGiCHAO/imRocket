@@ -79,6 +79,8 @@
 | 自定义外观配色 | ✅ 已收口 | 产品固定跟随系统浅/深色，不提供自定义配色；旧配色入口返回明确不支持提示，文档不再宣传 |
 | WebDAV 加密备份 | ✅ | `src/main/webdav.ts` + 设置页「WebDAV 加密备份」：用户自带 WebDAV 地址/账号/应用密码，强制至少 6 位备份口令，本机加密后 PUT 上传、GET 下载并复用备份恢复确认流程；`tests/webdav.test.cjs` 实测 Basic Auth / MKCOL / PUT / GET / 超限 / 加解密 |
 | 端到端加密云同步（iCloud / CloudKit） | 🚧 需 Apple 账号 | 当前不做自有云同步宣传；可用 WebDAV 加密备份自行同步 |
+| Windows / Linux 桌面版 | ⛔ 未交付 | 尚无构建配置与平台适配，详见 `docs/CROSS-PLATFORM.md`；仅内核文件名解析已支持 Windows `.exe` |
+| Android / HarmonyOS 版 | ⛔ 未开始 | 需要独立原生工程与系统 VPN 能力，见 `docs/CROSS-PLATFORM.md` |
 | 长尾协议（Juicity / Brook 等） | ⛔ 随包内核无出站 | ZeroTier / Mieru 已接入（订阅识别、校验、mihomo 配置实测、节点编辑）；Juicity / Brook 当前随包 mihomo / sing-box 无对应出站，导入时明确提示并跳过，不伪造支持 |
 
 ## 七、验证与质量门禁

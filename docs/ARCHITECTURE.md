@@ -1,6 +1,15 @@
-# iMrocket架构说明
+# iMrocket 架构说明
 
-本文面向想了解实现细节、参与开发或排查问题的读者。对应版本 **v0.3.0**。
+本文面向想了解实现细节、参与开发或排查问题的读者。对应版本 **v2.0.1**。
+
+> **v2.0.1 双壳说明（先看这一段）**
+>
+> 现在打包出来的 `iMrocket.app` 不是单一 Electron 应用，而是两层：
+>
+> - 外层 `Contents/MacOS/iMrocketNative`：SwiftUI/AppKit 原生常驻壳，负责主窗口、菜单栏、系统代理、TUN、引擎生命周期、应用自更新；源码在 `native/shell/`（`main.swift`、`AppUI.swift`、`Engine.swift`、`ControlServer.swift`、`Support.swift`、`AppUpdater.swift` 等），日常启动走这一层。
+> - 内层 `Contents/Helpers/iMrocketStudio.app`：原 Electron + Vue 3 高级工具箱，按需启动，复用外层 `Resources/bin` 与 `Resources/geo`；源码在 `src/`。
+>
+> 下面第 1–4 节写于 v0.3.0 时期，描述的是 Electron Studio 的内部结构（模块清单、系统代理 `networksetup` 逻辑、Electron 生命周期）；原生壳的细节以 `native/shell/` 源码和 `docs/FEATURE-MATRIX.md` 为准。跨平台路线见 `docs/CROSS-PLATFORM.md`。
 
 ---
 

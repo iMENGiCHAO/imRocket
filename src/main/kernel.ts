@@ -15,10 +15,12 @@ export function normalizeKernel(v: unknown): KernelKind {
 }
 
 /** 按当前 CPU 架构选择随包二进制文件名（与 resources/bin 内的命名一致） */
-export function kernelBinaryNames(kernel: KernelKind, arch: string): string[] {
+export function kernelBinaryNames(kernel: KernelKind, arch: string, platform: string = process.platform): string[] {
   const a = arch === 'arm64' ? 'arm64' : 'x64'
   const base = kernel === 'singbox' ? 'sing-box' : 'mihomo'
-  return [base + '-' + a, base]
+  // Windows 只识别 .exe；macOS / Linux 共用 <base>-<arch> 命名（每个平台独立打包）
+  const ext = platform === 'win32' ? '.exe' : ''
+  return [base + '-' + a + ext, base + ext]
 }
 
 export function kernelConfigFileName(kernel: KernelKind): string {

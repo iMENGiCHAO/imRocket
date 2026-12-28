@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-28 — 仓库同步、跨平台基础准备
+
+- **GitHub main 同步**：上一轮未成功推送的原生壳改动（状态火箭图标、出口 IP 探测重试、MCP 配对指令与确认门槛、首页截图与文档）已同步到远端 `main`；介绍视频不再放进 Git 历史（16 MB 二进制改为 CDN 直链 + `docs/video/README.md` 说明），避免 clone/push 被大文件拖慢。
+- **Windows 内核命名准备**：`kernelBinaryNames` 支持按平台追加 `.exe` 后缀（Windows 解析 `mihomo-x64.exe` / `sing-box-x64.exe` 等），`coreBin` 在 Windows 下不再用 POSIX 可执行位判断用户目录自定义内核；macOS / Linux 命名保持 `<name>-<arch>` 不变。`tests/v090-singbox-kernel.test.cjs` 新增 4 条断言。
+- **文档补齐**：新增 `docs/CROSS-PLATFORM.md` 记录 macOS 已交付、Windows/Linux 未交付、Android/HarmonyOS 未开始的真实状态与分阶段实施顺序；`docs/ARCHITECTURE.md` 顶部补充 v2.0.1「原生 SwiftUI 外壳 + Electron Studio 工具箱」双壳说明，不再把 Electron Studio 结构当成整个应用。
+- **验证**：`tests/v090-singbox-kernel.test.cjs` PASS=37 FAIL=0；`tests/hardening.test.cjs` PASS=21 FAIL=0。
+
 ## 2026-12-28 — 首页/设置页排版、智能选优排除直连、视频与文档更新
 
 - **首页与设置页排版**：首页主卡改为与菜单栏一致的状态火箭图标（未连接灰黑模板，已连接红色火箭 + 右下角绿点），下载/上传速率改为圆角等宽大数字与竖分隔线，出口 IP / TUN / 断网保护改为胶囊标签；「智能选优」「健康自愈」双卡等高对齐、按钮满宽贴底。设置页页头同样使用状态火箭，分组圆角、轻阴影与浅色图标底统一，TUN 网络栈在紧凑窗口保持单行不换行；宽屏侧栏顶部保留品牌 LOGO，主窗口内不再重复同一品牌图标。

@@ -79,6 +79,10 @@ test('kernelBinaryNames 按内核与架构生成候选名', () => {
   eq(K.kernelBinaryNames('singbox', 'x64'), ['sing-box-x64', 'sing-box'])
   eq(K.kernelBinaryNames('singbox', 'arm64'), ['sing-box-arm64', 'sing-box'])
   eq(K.kernelBinaryNames('singbox', 'ia32'), ['sing-box-x64', 'sing-box'])
+  eq(K.kernelBinaryNames('mihomo', 'x64', 'linux'), ['mihomo-x64', 'mihomo'])
+  eq(K.kernelBinaryNames('mihomo', 'arm64', 'linux'), ['mihomo-arm64', 'mihomo'])
+  eq(K.kernelBinaryNames('mihomo', 'x64', 'win32'), ['mihomo-x64.exe', 'mihomo.exe'])
+  eq(K.kernelBinaryNames('singbox', 'arm64', 'win32'), ['sing-box-arm64.exe', 'sing-box.exe'])
 })
 test('配置文件与命令参数：mihomo 保持原形态，sing-box 用 -D/-c/run 与 check', () => {
   eq(K.kernelConfigFileName('mihomo'), 'config.yaml')
