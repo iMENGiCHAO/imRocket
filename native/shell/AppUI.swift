@@ -768,12 +768,13 @@ private struct CompactShellHost: View {
     @State private var lastScrollY: CGFloat = 0
 
     var body: some View {
-        ZStack(alignment: .bottomLeading) {
-            TabContentHost(engine: engine, tabs: tabs, wideMode: $wideMode)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            bottomBarOverlay
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        TabContentHost(engine: engine, tabs: tabs, wideMode: $wideMode)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // 用 safeAreaInset 给悬浮底栏真实占位：滚动内容自动避让，不会出现末行被胶囊压住/半透明穿透。
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                bottomBarOverlay
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onReceive(NotificationCenter.default.publisher(for: .imrocketScrollOffset)) { n in
             if let y = n.userInfo?["offset"] as? CGFloat { self.handleScroll(y) }
         }
@@ -802,6 +803,8 @@ private struct CompactShellHost: View {
                         .foregroundStyle(XTheme.blue)
                 }
                 .buttonStyle(PressScaleButtonStyle(pressedScale: 0.92))
+                .accessibilityLabel("展开底部导航栏")
+                .accessibilityHint("回到首页并恢复完整导航")
                 .padding(.leading, 20)
                 .transition(.scale(scale: 0.85).combined(with: .opacity))
             } else {
@@ -823,6 +826,8 @@ private struct CompactShellHost: View {
                             .foregroundStyle(selected ? XTheme.blue : Color.secondary)
                         }
                         .buttonStyle(PressScaleButtonStyle(pressedScale: 0.88))
+                        .accessibilityLabel(tab.title + (selected ? "，当前页面" : ""))
+                        .accessibilityAddTraits(selected ? [.isSelected] : [])
                     }
                 }
                 .padding(.horizontal, 8)
@@ -1006,7 +1011,7 @@ struct ConnectionsTabView: View {
             }
             .padding(.horizontal, 16)
             .padding(.top, 12)
-            .padding(.bottom, 96)
+            .padding(.bottom, 12)
             .trackScrollOffset()
         }
         .coordinateSpace(name: "imrocketScroll")
@@ -1685,7 +1690,7 @@ struct HomeTabView: View {
             }
             .padding(.horizontal, 16)
             .padding(.top, 12)
-            .padding(.bottom, wideMode ? 24 : 92)
+            .padding(.bottom, wideMode ? 24 : 12)
             .trackScrollOffset()
         }
         .coordinateSpace(name: "imrocketScroll")
@@ -1966,7 +1971,7 @@ struct NodesTabView: View {
                     .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(XTheme.hairline, lineWidth: 0.5))
                     .padding(.horizontal, 16)
                     .padding(.top, 4)
-                    .padding(.bottom, 92)
+                    .padding(.bottom, 12)
                     .trackScrollOffset()
                 }
                 .coordinateSpace(name: "imrocketScroll")
@@ -2854,7 +2859,7 @@ struct SubsTabView: View {
                 }
                 .padding(.top, 6)
             }
-            .padding(.bottom, 92)
+            .padding(.bottom, 12)
             .trackScrollOffset()
         }
         .coordinateSpace(name: "imrocketScroll")
@@ -3595,8 +3600,9 @@ struct SubCard: View {
             }
 
             if hasUrl {
-                Text((item["url"] as? String) ?? "")
+                Text(displayUrl)
                     .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    .help("订阅地址已隐藏敏感参数，完整链接请用菜单复制")
             }
 
             let pc = (item["proxyCount"] as? Int) ?? (item["nodeCount"] as? Int) ?? (item["nodeCount"] as? NSNumber)?.intValue ?? 0
@@ -3642,6 +3648,22 @@ struct SubCard: View {
     private var hasUrl: Bool {
         guard let u = item["url"] as? String else { return false }
         return !u.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// 订阅地址展示脱敏：只显示 host + 截断的 path，query/fragment 一律以 ••• 代替。
+    /// 完整地址仍可通过「复制订阅链接」/「编辑订阅」查看，避免列表里裸展示 token。
+    private var displayUrl: String {
+        guard let raw = item["url"] as? String,
+              let comps = URLComponents(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let host = comps.host, !host.isEmpty else { return "—" }
+        var out = host
+        let p = comps.path
+        if !p.isEmpty && p != "/" {
+            let head = p.count > 18 ? String(p.prefix(18)) + "…" : p
+            out += head
+        }
+        if comps.query != nil || comps.fragment != nil { out += "?•••" }
+        return out
     }
 
     private var relativeUpdated: String {
@@ -4114,7 +4136,7 @@ struct SettingsTabView: View {
             }
             .padding(.horizontal, 16)
             .padding(.top, 12)
-            .padding(.bottom, wideMode ? 28 : 96)
+            .padding(.bottom, wideMode ? 28 : 12)
             .trackScrollOffset()
         }
         .coordinateSpace(name: "imrocketScroll")

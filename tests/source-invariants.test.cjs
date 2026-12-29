@@ -591,6 +591,10 @@ test('src/main 中 export function 必须被其它模块 / 测试引用（无死
   for (const f of fs.readdirSync(testsDir).filter(f => f.endsWith('.cjs'))) corpus.set('tests/' + f, fs.readFileSync(path.join(testsDir, f), 'utf-8'))
   const preloadDir = path.join(SRC, 'preload')
   if (fs.existsSync(preloadDir)) for (const f of fs.readdirSync(preloadDir).filter(f => f.endsWith('.ts'))) corpus.set('preload/' + f, fs.readFileSync(path.join(preloadDir, f), 'utf-8'))
+  // worker 也是 src 下的真实消费者（原生常驻 worker 用 withSettingsLock 等 main 导出），必须纳入引用语料，
+  // 否则 worker 独有的引用会被误判成死导出。
+  const workerDir = path.join(SRC, 'worker')
+  if (fs.existsSync(workerDir)) for (const f of fs.readdirSync(workerDir).filter(f => f.endsWith('.ts') || f.endsWith('.cjs'))) corpus.set('worker/' + f, fs.readFileSync(path.join(workerDir, f), 'utf-8'))
   const dead = collectDeadExports(corpus, files)
   ok(dead.length === 0, '疑似死导出（无任何引用）: ' + dead.join(', '))
 })

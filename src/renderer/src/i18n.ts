@@ -148,6 +148,8 @@ const RULES: Array<[RegExp, string]> = [
   [/^顺序可疑（(.+)）$/, 'Suspicious order ($1)'],
   [/^可合并（(.+)）$/, 'Merge candidates ($1)'],
   [/^可删 · 0 命中（(.+)）$/, 'Deletable · 0 hits ($1)'],
+  // 规则推荐（流量账本驱动）——流量账本驱动的候选规则建议
+  [/^规则推荐（流量账本驱动 · (\d+)）$/, 'Rule suggestions (flow-ledger driven · $1)'],
 ]
 
 let PHRASES: Array<[string, string]> = []

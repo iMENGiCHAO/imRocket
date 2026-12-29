@@ -10,6 +10,15 @@ import { headersToText, parseHeaderText } from '../header-utils'
 
 const addText = ref('')
 const addName = ref('')
+/** 列表里脱敏展示订阅/源链接：只保留 host + 截断 path，query/fragment 用 ••• 代替 */
+function maskUrl(raw: string): string {
+  try {
+    const u = new URL(String(raw || '').trim())
+    if (!u.host) return '—'
+    const p = u.pathname && u.pathname !== '/' ? (u.pathname.length > 18 ? u.pathname.slice(0, 18) + '…' : u.pathname) : ''
+    return u.host + p + (u.search || u.hash ? '?•••' : '')
+  } catch { return '—' }
+}
 const addTextarea = ref<HTMLTextAreaElement | null>(null)
 const busy = ref('')
 const autoSubText = computed(() => {
@@ -497,7 +506,7 @@ async function confirmRemove() {
           <input type="checkbox" :checked="s.enabled !== false" @change="toggleFreeSource(s)" :aria-label="'启用免费源 ' + s.name" />
           <span style="min-width:0">
             <span class="row-title" style="display:block">{{ s.name }}</span>
-            <span class="row-sub" style="display:block;word-break:break-all">{{ s.url }}</span>
+            <span class="row-sub" style="display:block;word-break:break-all">{{ maskUrl(s.url) }}</span>
             <span v-if="s.last" class="row-sub" style="display:block">{{ s.last.ok ? ('上次：' + s.last.count + ' 个节点 · ' + (s.last.ms || 0) + 'ms') : ('上次失败：' + (s.last.error || '无节点')) }}</span>
             <span v-if="freeTestResult[s.url]" class="row-sub" style="display:block">{{ freeTestResult[s.url].ok ? ('测试：' + freeTestResult[s.url].count + ' 个节点') : ('测试失败：' + (freeTestResult[s.url].error || '')) }}</span>
           </span>

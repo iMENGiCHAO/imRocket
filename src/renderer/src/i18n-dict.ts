@@ -2289,4 +2289,7 @@ export const EN_DICT: Record<string, string> = {
   "例如：公开节点合集": "e.g. Public node collection",
   "源链接": "Source URL",
   "测试并添加采集源": "Test and add source",
+  "建议新增": "Suggest adding",
+  "规则推荐（流量账本驱动 · ": "Rule suggestions (flow-ledger driven · ",
+  "规则推荐（流量账本驱动 ·": "Rule suggestions (flow-ledger driven ·",
 }
