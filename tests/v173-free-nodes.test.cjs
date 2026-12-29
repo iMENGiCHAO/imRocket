@@ -223,7 +223,7 @@ async function main() {
     const w = read('src/worker/index.ts')
     for (const cmd of ["cmd === 'free-sources'", "cmd === 'free-save-sources'", "cmd === 'free-reset-sources'", "cmd === 'free-test-source'"]) ok(w.includes(cmd), 'worker 缺 ' + cmd)
     ok(w.includes('isAllowedFreeSourceUrl(url)') && w.includes('源地址重复') && w.includes('raw.length > 40'), 'free-save-sources 缺地址校验/去重/数量上限')
-    ok(w.includes('freePool.maxDelayMs') && w.includes('maxDelayMs'), 'free-pool 未持久化 maxDelayMs')
+    ok((w.includes('freePool.maxDelayMs') || w.includes('freePool?.maxDelayMs')) && w.includes('maxDelayMs'), 'free-pool 未持久化 maxDelayMs')
     const eng = read('native/shell/Engine.swift')
     for (const fn of ['func loadFreeSources', 'func saveFreeSources', 'func resetFreeSources', 'func testFreeSource']) ok(eng.includes(fn), 'Engine 缺 ' + fn)
     ok(eng.includes('completion: ((Bool, String, Int, String) -> Void)?'), 'refreshFreePool 未回传每源统计')

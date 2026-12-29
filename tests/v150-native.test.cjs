@@ -42,7 +42,7 @@ async function main() {
 
   await test('原生控制契约：/show、GET/POST 双兼容、scene、URL Scheme route/select、单实例提前加锁', () => {
     const uiSwift = read('native/shell/AppUI.swift')
-    ok(uiSwift.includes('ZStack(alignment: .bottomLeading)') && uiSwift.includes('.padding(.leading, 20)') && uiSwift.includes('.frame(maxWidth: .infinity, alignment: .leading)') && uiSwift.includes('Image(systemName: "house.fill")'), '原生底栏收起态须为靠左 20pt 主页胶囊（不居中）')
+    ok(uiSwift.includes('.safeAreaInset(edge: .bottom, spacing: 0)') && uiSwift.includes('.padding(.leading, 20)') && uiSwift.includes('.frame(maxWidth: .infinity, alignment: .leading)') && uiSwift.includes('Image(systemName: "house.fill")'), '原生底栏用 safeAreaInset 占位，收起态为靠左 20pt 主页胶囊（不居中）')
     ok(uiSwift.includes('offset > lastScrollY + 4') && uiSwift.includes('offset < lastScrollY - 4') && uiSwift.includes('offset < 28') && uiSwift.includes('ScrollOffsetSpy'), '原生底栏滚动收缩/展开迟滞阈值与 AppKit boundsDidChange 监听缺失')
     const eng = read('native/shell/Engine.swift')
         ok(eng.includes('head == "show"') && eng.includes('self?.onShowMainWindow?()'), '原生 dispatchControl 快路径含 /show（MCP/CLI 需要）')
