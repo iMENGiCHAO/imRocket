@@ -78,6 +78,36 @@ export function parseNettopSamples(output: string, intervalMs = 1000): NetmonSna
   return { ok: true, ts: Date.now(), intervalMs, processes, totalDownRate, totalUpRate, available: true }
 }
 
+/** 解析 lsof -nP -iTCP -sTCP:ESTABLISHED 输出：本地源端口 → 进程名（用于把 mihomo 连接归因到发起进程） */
+export function parseLsofProcessPorts(output: string): Map<number, string> {
+  const map = new Map<number, string>()
+  for (const line of String(output || '').split(/\r?\n/)) {
+    const parts = line.trim().split(/\s+/)
+    if (parts.length < 9 || parts[0] === 'COMMAND') continue
+    const name = parts.find((x) => x.includes('->')) || ''
+    const m = /:(\d+)->/.exec(name)
+    if (!m) continue
+    const port = Number(m[1])
+    if (Number.isFinite(port) && port > 0 && !map.has(port)) map.set(port, parts[0])
+  }
+  return map
+}
+
+/** 采样当前 ESTABLISHED TCP 的本地端口 → 进程名映射（lsof 普通用户可用，不依赖 root） */
+export function sampleProcessPortMap(timeoutMs = 4000): Promise<Map<number, string>> {
+  if (process.platform !== 'darwin') return Promise.resolve(new Map())
+  return new Promise((resolve) => {
+    execFile('/usr/sbin/lsof', ['-nP', '-iTCP', '-sTCP:ESTABLISHED'], {
+      timeout: timeoutMs,
+      maxBuffer: 4 * 1024 * 1024,
+      encoding: 'utf-8'
+    }, (err, stdout) => {
+      if (err && !stdout) { resolve(new Map()); return }
+      resolve(parseLsofProcessPorts(stdout || ''))
+    })
+  })
+}
+
 /** 采集一次真实进程级流量快照（macOS nettop，两帧 1 秒间隔） */
 export function sampleProcessNet(intervalSec = 1): Promise<NetmonSnapshot> {
   const intervalMs = Math.max(1, Math.round(intervalSec)) * 1000

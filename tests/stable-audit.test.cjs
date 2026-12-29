@@ -31,13 +31,39 @@ test('UI 入口收敛：侧栏不再重复高级工具箱，设置版本只显�
 test('自动选最快：默认 url-test 模式下强制实测并固定最优节点', () => {
   const eng = read('native/shell/Engine.swift')
   ok(eng.includes('settingsWriteLock.lock()'), 'settings 更新有串行写锁')
-  ok(/private func pickFastestSync\(forceManual: Bool = false\)/.test(eng), 'pickFastestSync 支持手动强制模式')
+  ok(/private func pickFastestSync\(forceManual: Bool = false, autoMode: Bool = false, referenceDelay: Int = 0\)/.test(eng), 'pickFastestSync 支持手动强制与后台自动模式')
   ok(eng.includes('if !forceManual && !groupMode && !crossMode && gTypeEarly != "Selector"'), '仅非手动场景才允许 url-test 早退')
   ok(eng.includes('if forceManual {\n            _ = updateSettings(["pinnedNode": best.key])\n            rebuildForPinIfNeeded()'), '手动模式会固定最优节点并重建为 Selector')
   ok(/pickFastestSync\(forceManual: true\)/.test(eng), '手动选优/控制接口调用强制模式')
   const lockedRebuild = (eng.match(/withWorkerWriteLock \{ .*runWorkerRaw\(\["rebuild"\]/g) || []).length
   ok(lockedRebuild >= 2, '配置重建与 worker 写锁串行（实际 ' + lockedRebuild + '）')
   ok(eng.includes('if !smart && !mainGroupIsSelector() { return }'), '自动组节点失效时不误记切回原节点')
+})
+
+test('选优与守护：滞回、长冷却、连续失败确认与指数退避', () => {
+  const eng = read('native/shell/Engine.swift')
+  ok(eng.includes('Double(best.value) <= Double(curD) * 0.78'), '自动选优要求新节点快至少 22%')
+  ok(eng.includes('smartPickPendingNode == best.key && nowTs - smartPickPendingAt <= 900'), '连续两轮同一候选才切换')
+  ok(eng.includes('let interval: TimeInterval = pendingConfirm ? 60 : 600'), '自动选优冷却拉长到 10 分钟')
+  ok(eng.includes('if autoMode && gTypeEarly != "Selector"'), '后台自动选优不重建配置')
+  ok(eng.includes('let pickLimit = autoMode ? 12'), '后台自动选优只测 12 个短名单')
+  ok(eng.includes('let neededFailures = coreProcessAlive ? 3 : 2'), '守护连续失败确认')
+  ok(eng.includes('min(1800.0, baseCooldown * pow(2.0'), '内核重启指数退避')
+  ok(eng.includes('proxyReapplyStreak >= 2 && nowSec - lastProxyReapplyAt >= backoff'), '系统代理重写确认与退避')
+})
+
+test('归因与免费池：进程端口反查、空规则不硬归因、协议白名单', () => {
+  const netmon = read('src/main/netmon.ts')
+  const streams = read('src/main/streams.ts')
+  const audit = read('src/main/rule-audit.ts')
+  const free = read('src/main/free-nodes.ts')
+  const sub = read('src/main/subscription.ts')
+  ok(netmon.includes('export function sampleProcessPortMap'), 'lsof 进程端口采样存在')
+  ok(streams.includes('enrichConnectionProcess(list)') && streams.includes('flowTracker.enrichPendingProcess'), '连接链路接入进程归因')
+  ok(audit.includes('if (!rawRule) return null'), '空 rule 记录不再按 host/port 猜规则')
+  ok(free.includes("new Set(['masque', 'wireguard', 'openvpn', 'zerotier'])"), '免费池异常协议白名单')
+  ok(free.includes('isFreePoolSupportedType(p)'), '免费池入库前过滤异常协议')
+  ok(sub.includes("'DST-PORT,53,DIRECT'"), 'DNS 53 端口显式直连规则')
 })
 
 console.log(`\nPASS=${pass} FAIL=${fail}`)

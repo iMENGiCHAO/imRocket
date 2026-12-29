@@ -640,18 +640,19 @@ function round1(n: number): number {
   return Math.round(n * 10) / 10
 }
 
-/** 用账本里的 (rule, rulePayload) 定位规则下标；内核给的 rule 是权威来源，找不到就记未归因 */
+/** 用账本里的 (rule, rulePayload) 定位规则下标；内核给的 rule 是权威来源，找不到就记未归因。
+ *  注意：空 rule 的流量（UDP/DNS 等内核未回填 rule）必须计入未归因，绝不能按 host/port 猜一条规则硬算命中。 */
 function locateFlowIndex(rules: AuditRuleInput[], f: FlowAttributionRecord): number | null {
-  const rt = normType(f.rule || '')
+  const rawRule = String(f.rule || '').trim()
+  if (!rawRule) return null
+  const rt = normType(rawRule)
   const rp = normPayload(f.rulePayload || '')
   if (rt) {
     const isFinal = FINAL_TYPES.has(rt)
     const idx = rules.findIndex((r) => normType(r.type) === rt && (isFinal || normPayload(r.payload) === rp))
     if (idx >= 0) return idx
-    return null
   }
-  // 旧记录没有 rule 字段时才做保守匹配
-  return locateRuleIndex(rules, { host: f.host, destinationPort: f.port })
+  return null
 }
 
 /**

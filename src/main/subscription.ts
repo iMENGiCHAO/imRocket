@@ -2133,7 +2133,9 @@ export const DIRECT_SERVICE_RULES = [
   'DOMAIN-SUFFIX,nvidia.cn,DIRECT',
   // 国内加密 DNS 上游直连（respect-rules 时避免绕代理导致解析变慢/失败）
   'DOMAIN-SUFFIX,alidns.com,DIRECT',
-  'DOMAIN-SUFFIX,doh.pub,DIRECT'
+  'DOMAIN-SUFFIX,doh.pub,DIRECT',
+  // 明文 DNS 53 端口显式直连，避免 UDP/53 落到无规则空桶
+  'DST-PORT,53,DIRECT'
 ]
 
 /**

@@ -93,11 +93,21 @@ export interface FreeSourceResult {
   ms: number
 }
 
+/** 免费池协议白名单：免费公开源里 MASQUE/WireGuard/OpenVPN/ZeroTier 绝大多数无法在本机直连存活，
+ *  且大量 504/0ms 会污染测速与智能选优候选池，入库前直接剔除（内核仍支持，用户自有付费订阅不受影响）。 */
+export const FREE_POOL_EXCLUDED_TYPES = new Set(['masque', 'wireguard', 'openvpn', 'zerotier'])
+
+export function isFreePoolSupportedType(p: any): boolean {
+  const t = String((p && p.type) || '').toLowerCase()
+  return !!t && !FREE_POOL_EXCLUDED_TYPES.has(t)
+}
+
 export interface FreePoolFetchResult {
   proxies: any[]
   rawCount: number
   duplicateCount: number
   invalidCount: number
+  excludedCount: number
   sources: FreeSourceResult[]
 }
 
@@ -114,19 +124,21 @@ export function proxyDedupeKey(p: any): string {
 }
 
 /** 纯函数：去重 + 校验，返回保留的节点与统计 */
-export function dedupeAndValidate(proxies: any[]): { proxies: any[]; duplicateCount: number; invalidCount: number } {
+export function dedupeAndValidate(proxies: any[]): { proxies: any[]; duplicateCount: number; invalidCount: number; excludedCount: number } {
   const seen = new Set<string>()
   const out: any[] = []
   let invalidCount = 0
   let duplicateCount = 0
+  let excludedCount = 0
   for (const p of (Array.isArray(proxies) ? proxies : [])) {
     if (!isValidProxy(p)) { invalidCount++; continue }
+    if (!isFreePoolSupportedType(p)) { excludedCount++; continue }
     const key = proxyDedupeKey(p)
     if (!key || seen.has(key)) { duplicateCount++; continue }
     seen.add(key)
     out.push(p)
   }
-  return { proxies: out, duplicateCount, invalidCount }
+  return { proxies: out, duplicateCount, invalidCount, excludedCount }
 }
 
 /** 纯函数：把节点数组序列化成可被 parseSubscriptionText 再次解析的订阅正文（Clash JSON 是合法 YAML） */
@@ -187,6 +199,7 @@ export async function fetchFreePool(
     rawCount: raw.length,
     duplicateCount: ded.duplicateCount,
     invalidCount: ded.invalidCount,
+    excludedCount: ded.excludedCount,
     sources: settled.map((s) => s.result)
   }
 }

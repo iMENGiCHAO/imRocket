@@ -61,7 +61,7 @@
 
 | 能力 | 状态 | 说明 |
 | --- | --- | --- |
-| 本地 MCP Server | ✅ | 15 工具 / 2 资源 / 4 提示词；含 `imrocket_flow_query`、`imrocket_rule_attribution`、`imrocket_audit_log`，直读本机账本与审计文件，打包态原生壳下也可用 |
+| 本地 MCP Server | ✅ | 19 工具 / 2 资源 / 5 提示词；含 `imrocket_flow_query`、`imrocket_rule_attribution`、`imrocket_audit_log`，直读本机账本与审计文件，打包态原生壳下也可用 |
 | `imrocket` CLI | ✅ | 与 MCP 共用 worker 能力 |
 | URL Scheme | ✅ | `imrocket://` 动作（连接、选节点、加订阅、切路由、配色等），同时兼容历史 deep link 前缀 |
 | 本地 HTTP 控制接口 | ✅ | Unix Socket 控制面：`/status`、`/show`、`/quit`、`/app-update` 等 |

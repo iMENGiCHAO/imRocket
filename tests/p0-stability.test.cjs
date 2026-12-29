@@ -1,0 +1,100 @@
+'use strict'
+// P0 稳定性行为门禁：lsof 进程归因、空 rule 不误归因、免费池异常协议剔除、DNS 53 直连规则
+const fs = require('node:fs')
+const path = require('node:path')
+const os = require('node:os')
+const vm = require('node:vm')
+const { createRequire } = require('node:module')
+const base = path.resolve(__dirname, '..')
+const req = createRequire(path.join(base, 'package.json'))
+const esbuild = req('esbuild')
+let pass = 0, fail = 0
+const failures = []
+function ok(v, msg) { if (!v) throw new Error(msg || 'expected truthy') }
+function eq(a, b, msg) { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error((msg || 'not equal') + ': ' + JSON.stringify(a) + ' != ' + JSON.stringify(b)) }
+function test(name, fn) {
+  return Promise.resolve().then(fn).then(() => { pass++; console.log('  PASS ' + name) },
+    (e) => { fail++; failures.push(name + ': ' + e.message); console.log('  FAIL ' + name + ' -> ' + e.message) })
+}
+function loadBundle(entry) {
+  const out = esbuild.buildSync({ entryPoints: [path.join(base, entry)], bundle: true, write: false, format: 'cjs', platform: 'node', logLevel: 'silent', external: ['electron'] }).outputFiles[0].text
+  const m = { exports: {} }
+  const stubbedReq = (id) => id === 'electron' ? { app: { getPath: () => os.tmpdir() } } : require(id)
+  vm.runInThisContext('(function(exports,module,require){' + out + '\n})')(m.exports, m, stubbedReq)
+  return m.exports
+}
+const netmon = loadBundle('src/main/netmon.ts')
+const flow = loadBundle('src/main/flow-ledger.ts')
+const audit = loadBundle('src/main/rule-audit.ts')
+const free = loadBundle('src/main/free-nodes.ts')
+const read = (rel) => fs.readFileSync(path.join(base, rel), 'utf-8')
+
+async function main() {
+  await test('parseLsofProcessPorts 把本地源端口映射到发起进程名', () => {
+    const sample = [
+      'COMMAND     PID     USER   FD   TYPE             DEVICE SIZE/OFF NODE NAME',
+      'Doubao    88063 zhouchao   43u  IPv4 0x48e1d2d8a0ee7264      0t0  TCP 127.0.0.1:52620->127.0.0.1:7897 (ESTABLISHED)',
+      'mihomo-x6 90743 zhouchao  171u  IPv4 0xf1d0ba597cbcf1f6      0t0  TCP 127.0.0.1:7897->127.0.0.1:52620 (ESTABLISHED)',
+      'curl      12345 zhouchao    5u  IPv4 0x1                     0t0  TCP 127.0.0.1:51816->127.0.0.1:7897 (ESTABLISHED)'
+    ].join('\n')
+    const m = netmon.parseLsofProcessPorts(sample)
+    eq(m.get(52620), 'Doubao', '52620 应归因 Doubao')
+    eq(m.get(51816), 'curl', '51816 应归因 curl')
+    ok(m.get(7897) === 'mihomo-x6', '7897 保留反查结果')
+  })
+
+  await test('FlowTracker.enrichPendingProcess 在表连接也能补上进程，结算记录 process 非空', () => {
+    const tr = new flow.FlowTracker()
+    const conn = { id: 'c1', start: new Date().toISOString(), upload: 10, download: 20, chains: ['节点A', 'PROXY'], rule: 'MATCH', metadata: { host: 'example.com', network: 'tcp', sourcePort: 52620, process: '' } }
+    eq(tr.ingest([conn], Date.now()), [])
+    tr.enrichPendingProcess((c) => (c.metadata.sourcePort === 52620 ? 'Doubao' : ''))
+    const closed = tr.flush(Date.now() + 1000)
+    eq(closed.length, 1)
+    const rec = flow.buildFlowRecord(closed[0].conn, { endAt: closed[0].endAt, firstSeenAt: closed[0].firstSeenAt })
+    eq(rec.process, 'Doubao', '账本记录应带发起进程')
+  })
+
+  await test('规则归因：空 rule 的账本记录进未归因，不再按域名/端口硬猜规则命中', () => {
+    const rules = [
+      { type: 'DOMAIN-SUFFIX', payload: 'example.com', proxy: 'PROXY' },
+      { type: 'DST-PORT', payload: '53', proxy: 'DIRECT' },
+      { type: 'MATCH', payload: '', proxy: 'DIRECT' }
+    ]
+    const flows = [
+      { rule: '', rulePayload: '', host: 'example.com', port: 443, up: 5, down: 10 },
+      { rule: 'DomainSuffix', rulePayload: 'example.com', host: 'example.com', port: 443, up: 100, down: 200 }
+    ]
+    const r = audit.attributeRules(rules, flows)
+    eq(r.entries[0].hits, 1, '只有带 rule 的记录才计入命中')
+    eq(r.summary.matched, 1, 'matched=1')
+    eq(r.summary.unmatched, 1, '空 rule 计入 unmatched')
+    ok(!r.flowSuggestions.some((s) => s.index === 2 && s.action === 'delete'), '兜底 MATCH 不出删除建议')
+  })
+
+  await test('免费池协议白名单：masque/wireguard/openvpn 入库前剔除并计数', () => {
+    const proxies = [
+      { name: 'vmess-ok', type: 'vmess', server: '1.1.1.1', port: 443, uuid: 'u' },
+      { name: 'wg', type: 'wireguard', server: '2.2.2.2', port: 51820, 'private-key': 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=', 'public-key': 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=', ip: '10.0.0.2/32' },
+      { name: 'masque', type: 'masque', server: '3.3.3.3', port: 443, 'private-key': 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=', 'public-key': 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=', ip: '10.0.0.3/32' }
+    ]
+    const r = free.dedupeAndValidate(proxies)
+    eq(r.proxies.length, 1, '只保留 vmess')
+    eq(r.proxies[0].name, 'vmess-ok')
+    eq(r.excludedCount, 2, '剔除 2 个异常协议')
+    ok(free.isFreePoolSupportedType({ type: 'trojan' }) === true)
+    ok(free.isFreePoolSupportedType({ type: 'openvpn' }) === false)
+  })
+
+  await test('源码接线：DNS 53 显式直连 · 选优滞回 · 守护退避', () => {
+    const sub = read('src/main/subscription.ts')
+    const eng = read('native/shell/Engine.swift')
+    ok(sub.includes("'DST-PORT,53,DIRECT'"), '配置规则含 DST-PORT,53,DIRECT')
+    ok(eng.includes('Double(best.value) <= Double(curD) * 0.78') && eng.includes('smartPickPendingNode == best.key'), '智能选优有 22% 阈值与双次确认')
+    ok(eng.includes('let interval: TimeInterval = pendingConfirm ? 60 : 600'), '后台选优冷却 10 分钟')
+    ok(eng.includes('let neededFailures = coreProcessAlive ? 3 : 2'), '守护连续失败确认')
+  })
+
+  console.log(`\nPASS=${pass} FAIL=${fail}${fail ? '\n' + failures.join('\n') : ''}`)
+  process.exit(fail ? 1 : 0)
+}
+main()

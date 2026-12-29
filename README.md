@@ -107,7 +107,7 @@
 - 策略组、DNS 进阶（fake-ip / DoH / 域名白名单）、全局路由、Hosts、重写、脚本、模块
 
 ### 自动化与开放能力
-- 本地 **MCP Server**（15 工具 / 2 资源 / 4 提示词，含 `imrocket_flow_query` / `imrocket_rule_attribution` / `imrocket_audit_log`，直接读本机账本与控制器，打包态原生壳下也可用）、`imrocket` CLI、URL Scheme（`imrocket://`，兼容历史 deep link 前缀）
+- 本地 **MCP Server**（19 工具 / 2 资源 / 5 提示词，含 `imrocket_flow_query` / `imrocket_rule_attribution` / `imrocket_audit_log`，直接读本机账本与控制器，打包态原生壳下也可用）、`imrocket` CLI、URL Scheme（`imrocket://`，兼容历史 deep link 前缀）
 - **AI 配对与安全护栏**：设置页「复制配对指令」一次复制操作规范（安全红线、工具用法、工作流）与本机 MCP 配置；MCP 工具带只读 / 破坏性标注，高风险操作（断开连接、切换 rule / global / direct）必须先得到用户确认并带 `confirm: true` 才会执行
 - 一键健康自愈（体检 → 修复 → 反馈）、局域网 iPhone 伴侣 **RemoteLink**（HTTPS + 证书指纹固定）
 - 单实例全机锁（同一台 Mac 只有一个 iMrocket 在跑）、退出清理全部关联进程、`/quit` 控制路由

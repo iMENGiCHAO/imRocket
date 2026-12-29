@@ -3633,7 +3633,7 @@ function registerIpc(): void {
     const sources = resolveFreeSources(st)
     const r = await fetchFreePool((url, timeoutMs) => fetchFreeSourceText(url, st, coreState.running, timeoutMs), sources, 20000)
     if (!r.proxies.length) {
-      return { ok: false, error: sources.length ? '所有免费源都未取到可用节点（可能被墙或源已失效）' : '没有启用的免费源，请先在「管理免费源」里启用或添加', rawCount: r.rawCount, duplicateCount: r.duplicateCount, invalidCount: r.invalidCount, sources: r.sources, count: 0 }
+      return { ok: false, error: sources.length ? '所有免费源都未取到可用节点（可能被墙或源已失效）' : '没有启用的免费源，请先在「管理免费源」里启用或添加', rawCount: r.rawCount, duplicateCount: r.duplicateCount, invalidCount: r.invalidCount, excludedCount: r.excludedCount, sources: r.sources, count: 0 }
     }
     const savePool = async (proxies: any[], probed: number): Promise<void> => {
       const subs = loadSubs()
@@ -3645,7 +3645,7 @@ function registerIpc(): void {
       s.nodeCount = proxies.length
       s.updatedAt = now
       s.lastError = ''
-      s.pool = { rawCount: r.rawCount, duplicateCount: r.duplicateCount, invalidCount: r.invalidCount, sources: r.sources, probed, updatedAt: now, maxDelayMs: Number(opts?.maxDelayMs) || 0 }
+      s.pool = { rawCount: r.rawCount, duplicateCount: r.duplicateCount, invalidCount: r.invalidCount, excludedCount: r.excludedCount, sources: r.sources, probed, updatedAt: now, maxDelayMs: Number(opts?.maxDelayMs) || 0 }
       saveSubContent(subs)
       await applyConfigHot()
       if (win && !win.isDestroyed()) win.webContents.send('evt:subs-updated')
@@ -3654,17 +3654,21 @@ function registerIpc(): void {
     let finalProxies = r.proxies
     let probed = 0
     const maxDelayMs = Number(opts?.maxDelayMs) || 0
-    if (opts?.probe !== false && coreState.running && maxDelayMs > 0) {
+    if (opts?.probe !== false && coreState.running && finalProxies.length) {
       const st2: any = loadSettings()
       const { delays, aliveCount } = await probeDelaysStrict(finalProxies.map((p) => String(p.name || '')), {
         controllerPort: getControllerPort(), secret: getControllerSecret(), testUrl: st2.delayTestUrl || DEFAULT_DELAY_TEST_URL, timeoutMs: Math.min(5000, Number(st2.delayTestTimeout || 5) * 1000)
       })
       probed = Object.keys(delays).length
-      const alive = filterByDelay(finalProxies, delays, maxDelayMs)
+      // 真实测活：配置了延迟阈值就按阈值筛；没配阈值也剔除全部测不通的死节点（不再只测不筛）
+      const alive = maxDelayMs > 0
+        ? filterByDelay(finalProxies, delays, maxDelayMs)
+        : finalProxies.filter((p) => Number(delays[String(p.name || '')]) > 0)
       if (alive.length) { finalProxies = alive; await savePool(finalProxies, probed) }
-      return { ok: true, rawCount: r.rawCount, duplicateCount: r.duplicateCount, invalidCount: r.invalidCount, count: finalProxies.length, probed, aliveCount, filteredByDelay: alive.length > 0, note: alive.length ? '' : '无节点达到延迟阈值 ' + maxDelayMs + 'ms，已保留全部节点未过滤', sources: r.sources }
+      const note = alive.length ? '' : (maxDelayMs > 0 ? '无节点达到延迟阈值 ' + maxDelayMs + 'ms，已保留全部节点未过滤' : '测活未通过任何节点，已保留全部节点未过滤')
+      return { ok: true, rawCount: r.rawCount, duplicateCount: r.duplicateCount, invalidCount: r.invalidCount, excludedCount: r.excludedCount, count: finalProxies.length, probed, aliveCount, filteredByDelay: alive.length > 0, note, sources: r.sources }
     }
-    return { ok: true, rawCount: r.rawCount, duplicateCount: r.duplicateCount, invalidCount: r.invalidCount, count: finalProxies.length, probed, sources: r.sources }
+    return { ok: true, rawCount: r.rawCount, duplicateCount: r.duplicateCount, invalidCount: r.invalidCount, excludedCount: r.excludedCount, count: finalProxies.length, probed, sources: r.sources }
   })
 
   ipcMain.handle('sub:remove', async (_e, id: string) => {

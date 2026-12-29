@@ -174,6 +174,16 @@ export class FlowTracker {
     return closed
   }
 
+  /** 给在表连接补进程归因（例如内核 process 为空、由 lsof 源端口映射稍后补齐） */
+  enrichPendingProcess(resolve: (conn: any) => string): void {
+    for (const cur of this.pending.values()) {
+      const md = cur.conn && cur.conn.metadata
+      if (!md || md.process || md.processPath) continue
+      const name = resolve(cur.conn)
+      if (name) md.process = name
+    }
+  }
+
   /** 盲结算全部在表连接（流停止 / 应用退出 / 内核重启时调用） */
   flush(now: number): ClosedConn[] {
     const out: ClosedConn[] = []

@@ -264,7 +264,7 @@ async function runCommand(args: string[]): Promise<any> {
     const r = await withSubsRollback(async () => {
       const pool = await fetchFreePool((url, timeoutMs) => fetchFreeSourceText(url, st, coreRunning, timeoutMs), sources, 20000)
       if (!pool.proxies.length) {
-        return { ok: false, error: sources.length ? '所有免费源都未取到可用节点（可能被墙或源已失效）' : '没有启用的免费源，请先在设置里启用或添加', rawCount: pool.rawCount, duplicateCount: pool.duplicateCount, invalidCount: pool.invalidCount, sources: pool.sources, count: 0, proxyCount: -1 }
+        return { ok: false, error: sources.length ? '所有免费源都未取到可用节点（可能被墙或源已失效）' : '没有启用的免费源，请先在设置里启用或添加', rawCount: pool.rawCount, duplicateCount: pool.duplicateCount, invalidCount: pool.invalidCount, excludedCount: pool.excludedCount, sources: pool.sources, count: 0, proxyCount: -1 }
       }
       const savePool = async (proxies: any[], probed: number): Promise<{ proxyCount: number; configChanged: boolean }> => {
         const subs = loadSubs()
@@ -276,7 +276,7 @@ async function runCommand(args: string[]): Promise<any> {
         s.nodeCount = proxies.length
         s.updatedAt = now
         s.lastError = ''
-        s.pool = { rawCount: pool.rawCount, duplicateCount: pool.duplicateCount, invalidCount: pool.invalidCount, sources: pool.sources, probed, updatedAt: now, maxDelayMs }
+        s.pool = { rawCount: pool.rawCount, duplicateCount: pool.duplicateCount, invalidCount: pool.invalidCount, excludedCount: pool.excludedCount, sources: pool.sources, probed, updatedAt: now, maxDelayMs }
         saveSubContent(subs)
         const built = writeConfigValidated(loadSettings())
         return { proxyCount: built.proxyCount, configChanged: built.changed }
@@ -337,7 +337,7 @@ async function runCommand(args: string[]): Promise<any> {
               : '测活无节点响应（全部超时），已保留全部节点未过滤')
         }
       }
-      return { ok: true, rawCount: pool.rawCount, duplicateCount: pool.duplicateCount, invalidCount: pool.invalidCount, count: finalProxies.length, probed, aliveCount, filteredByDelay, note: reloadNote, sources: pool.sources, proxyCount: built.proxyCount, configChanged: built.configChanged }
+      return { ok: true, rawCount: pool.rawCount, duplicateCount: pool.duplicateCount, invalidCount: pool.invalidCount, excludedCount: pool.excludedCount, count: finalProxies.length, probed, aliveCount, filteredByDelay, note: reloadNote, sources: pool.sources, proxyCount: built.proxyCount, configChanged: built.configChanged }
     })
     return r
   }

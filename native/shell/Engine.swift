@@ -87,6 +87,11 @@ final class NativeEngine: NSObject, ObservableObject {
     private var soakTimer: DispatchSourceTimer?
     private var childProc: Process?
     private var lastProbeFailed = false
+    private var guardFailStreak = 0
+    private var guardRestartStreak = 0
+    private var lastGuardHealthyAt: TimeInterval = 0
+    private var proxyReapplyStreak = 0
+    private var lastProxyReapplyAt: TimeInterval = 0
     private var lastCoreRestartAt: TimeInterval = 0
     private var lastSwitchAt: TimeInterval = 0
     private var lastExitProbeAt: TimeInterval = 0
@@ -1402,12 +1407,18 @@ final class NativeEngine: NSObject, ObservableObject {
             let coreProcessAlive = childAlive || (hs.ok && hs.coreAlive)
             let nowSec = Date().timeIntervalSince1970
             let sinceRestart = nowSec - lastCoreRestartAt
-            let minCooldown: Double = coreProcessAlive ? 120 : 30
-            let confirmedDeadOrFailed = !coreProcessAlive || lastProbeFailed
-            let shouldRestart = confirmedDeadOrFailed && sinceRestart >= minCooldown
-            AppLog.log("guard: /version status=\(versionStatus) processAlive=\(coreProcessAlive) lastFailed=\(lastProbeFailed) sinceRestart=\(Int(sinceRestart))s -> \(shouldRestart ? "restart" : "observe")")
+            // 连续失败确认：进程还在但控制器超时要连续 3 次（约 90s）才重启；进程确实不在也要 2 次确认，避免瞬断误杀
+            guardFailStreak += 1
+            let neededFailures = coreProcessAlive ? 3 : 2
+            // 指数退避：连续重启越多，冷却越长（120s→240s→…上限 30min；进程已死时从 30s 起）
+            let baseCooldown: Double = coreProcessAlive ? 120 : 30
+            let backoff = min(1800.0, baseCooldown * pow(2.0, Double(min(max(0, guardRestartStreak), 5))))
+            let shouldRestart = guardFailStreak >= neededFailures && sinceRestart >= backoff
+            AppLog.log("guard: /version status=\(versionStatus) processAlive=\(coreProcessAlive) failStreak=\(guardFailStreak)/\(neededFailures) sinceRestart=\(Int(sinceRestart))s backoff=\(Int(backoff))s -> \(shouldRestart ? "restart" : "observe")")
             if shouldRestart {
                 lastProbeFailed = false
+                guardFailStreak = 0
+                guardRestartStreak += 1
                 lastCoreRestartAt = nowSec
                 lock.lock()
                 coreRestarts += 1
@@ -1419,12 +1430,17 @@ final class NativeEngine: NSObject, ObservableObject {
                 refreshUIFlags()
             } else {
                 lastProbeFailed = true
-                lock.lock(); lastError = "控制器探测超时，下轮复核"; lock.unlock()
+                lock.lock(); lastError = "控制器探测超时，已连续失败 \(guardFailStreak) 次，等待确认"; lock.unlock()
                 refreshUIFlags()
             }
             return
         }
         lastProbeFailed = false
+        guardFailStreak = 0
+        let healthyNow = Date().timeIntervalSince1970
+        lastGuardHealthyAt = healthyNow
+        // 稳定运行 30 分钟后再清零连续重启计数，避免长期退避惩罚
+        if guardRestartStreak > 0 && healthyNow - lastCoreRestartAt > 1800 { guardRestartStreak = 0 }
 
         if syncedMode != nil || syncedGroup != nil || syncedNode != nil {
             if let m = syncedMode {
@@ -1441,15 +1457,26 @@ final class NativeEngine: NSObject, ObservableObject {
         if !tunOn && sysOn {
             lock.lock(); sysProxyActive = ownAny; lock.unlock()
             if !ownActiveSvc {
-                let ok = SysProxyManager.shared.apply(port: sysProxyApplyPort())
-                lock.lock()
-                proxyReapplies += 1
-                proxyRestores += 1
-                sysProxyActive = ok || SysProxyManager.shared.ownProxyActive(sysProxyApplyPort())
-                lastAction = "reapply-proxy"
-                lastError = ""
-                lock.unlock()
-                AppLog.log("guard: re-applied system proxy")
+                // 系统代理重写也要确认：连续 2 个守卫周期缺失才补，且指数退避（15s → 30s → … 上限 5min）
+                proxyReapplyStreak += 1
+                let nowSec = Date().timeIntervalSince1970
+                let backoff = min(300.0, 15.0 * pow(2.0, Double(min(max(0, proxyReapplyStreak - 2), 5))))
+                if proxyReapplyStreak >= 2 && nowSec - lastProxyReapplyAt >= backoff {
+                    lastProxyReapplyAt = nowSec
+                    let ok = SysProxyManager.shared.apply(port: sysProxyApplyPort())
+                    lock.lock()
+                    proxyReapplies += 1
+                    proxyRestores += 1
+                    sysProxyActive = ok || SysProxyManager.shared.ownProxyActive(sysProxyApplyPort())
+                    lastAction = "reapply-proxy"
+                    lastError = ""
+                    lock.unlock()
+                    if ok { proxyReapplyStreak = 0; lastProxyReapplyAt = 0 }
+                    AppLog.log("guard: re-applied system proxy ok=\(ok)")
+                }
+            } else {
+                proxyReapplyStreak = 0
+                lastProxyReapplyAt = 0
             }
         }
 
@@ -1550,10 +1577,13 @@ final class NativeEngine: NSObject, ObservableObject {
         let now = Date().timeIntervalSince1970
         let smart = smartPickEnabled()
         if d > 0 {
-            // 节点存活：智能选优开启时按冷却周期（3 分钟）重新评估，当前变慢则自动切到更快节点
-            if smart, now - lastSmartPickAt >= 180, now - lastSwitchAt >= 60 {
+            // 节点存活：智能选优开启时按长冷却（默认 10 分钟）重新评估；不重建配置、不全池重测
+            let pendingConfirm = !smartPickPendingNode.isEmpty
+            let interval: TimeInterval = pendingConfirm ? 60 : 600
+            let switchGap: TimeInterval = pendingConfirm ? 30 : 120
+            if smart, now - lastSmartPickAt >= interval, now - lastSwitchAt >= switchGap {
                 lastSmartPickAt = now
-                let (ok, name, ms) = pickFastestSync()
+                let (ok, name, ms) = pickFastestSync(autoMode: true, referenceDelay: d)
                 if ok && !name.isEmpty && name != cur {
                     lastSwitchAt = now
                     AppLog.log("smart-pick: \(cur) -> \(name) (\(ms)ms)")
@@ -2689,6 +2719,8 @@ final class NativeEngine: NSObject, ObservableObject {
     private let proxyGroupTypes: Set<String> = ["Selector", "URLTest", "Fallback", "LoadBalance", "Relay"]
     private let proxySpecialNames: Set<String> = ["DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE", "GLOBAL"]
     private var lastSmartPickAt: TimeInterval = 0
+    private var smartPickPendingNode = ""
+    private var smartPickPendingAt: TimeInterval = 0
     private var pickDelayCache: [String: (Int, TimeInterval)] = [:]
     private let pickCacheLock = NSLock()
 
@@ -2832,7 +2864,7 @@ final class NativeEngine: NSObject, ObservableObject {
     }
 
     /// 智能选优：组内（当前分组内最快）/ 跨组（全部策略组叶子合并池）/ 两者同时开启（各组先选最快，主组再从合并池选全局最快）
-    private func pickFastestSync(forceManual: Bool = false) -> (Bool, String, Int) {
+    private func pickFastestSync(forceManual: Bool = false, autoMode: Bool = false, referenceDelay: Int = 0) -> (Bool, String, Int) {
         guard coreRunningSnapshot(), let p = ControllerHTTP.jsonObject("GET", "/proxies", timeout: 5) else { return (false, "", -1) }
         let dict = p["proxies"] as? [String: Any] ?? [:]
         let gName = selectorGroupName(proxies: dict)
@@ -2843,6 +2875,10 @@ final class NativeEngine: NSObject, ObservableObject {
         let now = (grp["now"] as? String) ?? ""
         let currentLeaf = resolveNodeChain(dict, group: gName, now: now).leaf
         let gTypeEarly = (grp["type"] as? String) ?? ""
+        // 后台自动选优只热切 Selector；url-test/fallback 由内核自己轮换，绝不为了自动选优去重建配置
+        if autoMode && gTypeEarly != "Selector" {
+            return currentLeaf.isEmpty ? (false, "", -1) : (true, currentLeaf, referenceDelay)
+        }
         // 未开启智能选优且主组是内核自动测速组（url-test/fallback/load-balance）时无需逐个测速：
         // 内核自己会选，直接返回它当前实际选中的叶子即可，避免关闭智能选优或主组热重载后白测几十个节点造成卡顿
         if !forceManual && !groupMode && !crossMode && gTypeEarly != "Selector" {
@@ -2876,7 +2912,8 @@ final class NativeEngine: NSObject, ObservableObject {
         }
         if candidates.isEmpty { return (false, "", -1) }
         // 千节点免费池先做候选短名单，避免一次选优耗时一分钟；跨组合并时给每个分组都留名额
-        let pickLimit = crossMode ? 48 : 32
+        // 后台自动选优只测更短的候选名单（12 个），进一步减少 CPU 与测速风暴
+        let pickLimit = autoMode ? 12 : (crossMode ? 48 : 32)
         if candidates.count > pickLimit {
             var chosen: [String] = []
             var seenPick = Set<String>()
@@ -2899,6 +2936,27 @@ final class NativeEngine: NSObject, ObservableObject {
         }
         let delays = measureCandidateDelays(candidates, directAll: all, proxyGroup: gName, dict: dict)
         guard let best = delays.min(by: { $0.value < $1.value }) else { return (false, "", -1) }
+        if autoMode {
+            // 滞回：新节点必须比当前快至少 22%（延迟 ≤ 当前 78%），且连续两轮都是同一候选才切换，避免 3 分钟一换出口 IP
+            let curD = referenceDelay > 0 ? referenceDelay : (delays[currentLeaf] ?? 0)
+            let curName = currentLeaf.isEmpty ? best.key : currentLeaf
+            let significantlyFaster = curD > 0 && best.key != curName && Double(best.value) <= Double(curD) * 0.78
+            if !significantlyFaster {
+                smartPickPendingNode = ""
+                smartPickPendingAt = 0
+                return (true, curName, curD > 0 ? curD : best.value)
+            }
+            let nowTs = Date().timeIntervalSince1970
+            if smartPickPendingNode == best.key && nowTs - smartPickPendingAt <= 900 {
+                smartPickPendingNode = ""
+                smartPickPendingAt = 0
+            } else {
+                smartPickPendingNode = best.key
+                smartPickPendingAt = nowTs
+                AppLog.log("smart-pick: candidate \(best.key) \(best.value)ms vs current \(curName) \(curD)ms, awaiting confirmation")
+                return (true, curName, curD)
+            }
+        }
         // 组内 + 跨组同时开启：先让每个可选中的子分组各自切到组内最快，再把主组切到合并池全局最快
         if crossMode && groupMode {
             for (gn, leaves) in groupLeaves {

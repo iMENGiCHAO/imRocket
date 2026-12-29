@@ -7,8 +7,42 @@ import { controllerAuthHeaders } from './controller-auth'
 import { updateTrayTraffic } from './tray'
 import { getTimeline } from './timeline'
 import { FlowTracker, buildFlowRecord, flowRuntime, getFlowLedger } from './flow-ledger'
+import { sampleProcessPortMap } from './netmon'
 
 let streamGen = 0
+// 进程归因：mihomo 在非 root 下拿不到 process，由 lsof 按本地源端口反查发起进程（TCP）
+let processPortMap = new Map<number, string>()
+let processPortSampledAt = 0
+let processPortSampling = false
+function refreshProcessPortMap(force = false): void {
+  const now = Date.now()
+  if (processPortSampling || (!force && now - processPortSampledAt < 2500)) return
+  processPortSampling = true
+  processPortSampledAt = now
+  sampleProcessPortMap().then((m) => { if (m.size) processPortMap = m }).catch((e) => console.error('[process-attrib] lsof 采样失败:', e)).finally(() => { processPortSampling = false })
+}
+/** 给 mihomo 连接补上发起进程：优先内核自带 process，空时按 metadata.sourcePort 反查 lsof */
+export function enrichConnectionProcess(list: any[]): void {
+  let needSample = false
+  for (const c of list) {
+    const md = c && c.metadata
+    if (!md || md.process || md.processPath) continue
+    if (String(md.network || '') !== 'tcp') continue
+    const port = Number(md.sourcePort) || 0
+    if (port <= 0) continue
+    const name = processPortMap.get(port)
+    if (name) md.process = name
+    else needSample = true
+  }
+  if (needSample) refreshProcessPortMap()
+  try {
+    flowTracker.enrichPendingProcess((c) => {
+      const md = (c && c.metadata) || {}
+      if (String(md.network || '') !== 'tcp') return ''
+      return processPortMap.get(Number(md.sourcePort) || 0) || ''
+    })
+  } catch (e) { console.error('[process-attrib] 在表连接补归因失败:', e) }
+}
 // 流量账本：跟踪活跃连接生命周期（上秒在、这秒不在 = 已结束，按最终字节数记账）
 let flowTracker = new FlowTracker()
 /** 关闭/重新开启流量账本时丢弃在表连接，避免把禁用期间的关闭误算到开启之后 */
@@ -134,6 +168,7 @@ export function startStreams(): void {
     trafficState.connections = list.length
     if (typeof d.downloadTotal === 'number' && d.downloadTotal >= 0) trafficState.downTotal = d.downloadTotal
     if (typeof d.uploadTotal === 'number' && d.uploadTotal >= 0) trafficState.upTotal = d.uploadTotal
+    try { enrichConnectionProcess(list) } catch (e) { console.error('[process-attrib] 连接进程归因失败:', e) }
     send('evt:connections', d)
     // 记录域名访问历史（同 host 幂等去重，内部 Set）。
     // 关键：mihomo 每秒推的是全量活跃连接，已处理过的长连接直接跳过（按 id 比对），
