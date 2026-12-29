@@ -505,8 +505,10 @@ async function saveMux() {
 }
 
 function onMenuCheckUpdate() { void checkUpdate() }
+function onMenuCheckCoreUpdate() { void checkCoreUpdate() }
 onMounted(async () => {
   window.addEventListener('xhj-check-update', onMenuCheckUpdate)
+  window.addEventListener('xhj-check-core-update', onMenuCheckCoreUpdate)
   void loadRollbackInfo()
   void loadSoak()
   try {
@@ -537,6 +539,7 @@ onUnmounted(() => {
   if (tunTimer) { clearInterval(tunTimer); tunTimer = null }
   if (tunProbeTimer) { clearTimeout(tunProbeTimer); tunProbeTimer = null }
   window.removeEventListener('xhj-check-update', onMenuCheckUpdate)
+  window.removeEventListener('xhj-check-core-update', onMenuCheckCoreUpdate)
 })
 onBeforeUnmount(() => {
   if (offKs) { offKs(); offKs = null }

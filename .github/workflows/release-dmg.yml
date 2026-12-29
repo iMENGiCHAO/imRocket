@@ -1,14 +1,17 @@
 name: Build Release DMG
 
 # 在 GitHub 托管 macOS runner 上构建 universal DMG 并上传到指定 Release。
-# 本地产物上传 GitHub 带宽不稳定时，用它补齐 Release 资产；latest.json 由 release-manifest.yml 刷新。
+# 触发方式：GitHub Release 发布后自动构建；或手动 workflow_dispatch 指定 tag 重建。
+# DMG 上传成功后同流程生成/上传 latest.json，保证客户端自动巡检始终拿到与 DMG 匹配的摘要。
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v2.0.1)'
+        description: 'Release tag (e.g. v2.0.2)'
         required: true
-        default: 'v2.0.1'
+        default: 'v2.0.2'
+  release:
+    types: [published]
 
 permissions:
   contents: write
@@ -20,6 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
           lfs: true
       - uses: actions/setup-node@v4
         with:
@@ -38,6 +42,15 @@ jobs:
               "https://github.com/electron/electron/releases/download/v${VER}/electron-v${VER}-darwin-${ARCH}.zip"
           done
           ls -la build/electron-cache
+      - name: Verify package version matches tag
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          PKG=$(node -p "require('./package.json').version")
+          TAG_VER="${TAG#v}"
+          echo "package=$PKG tag=$TAG_VER"
+          test "$PKG" = "$TAG_VER"
       - name: Build universal app and DMG
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
@@ -45,7 +58,7 @@ jobs:
       - name: Upload DMG to release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ inputs.tag }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
@@ -54,3 +67,10 @@ jobs:
           shasum -a 256 "$DMG"
           gh release upload "$TAG" "$DMG" --repo "$REPO" --clobber
           gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[] | "\(.name) \(.size)"'
+      - name: Build and upload latest.json
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          REPO: ${{ github.repository }}
+          REQUIRE_ASSET: '1'
+        run: python3 .github/scripts/update-release-manifest.py

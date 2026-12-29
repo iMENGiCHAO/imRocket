@@ -81,7 +81,7 @@ async function main() {
     const mcpWrap = read('resources/bin/imrocket-mcp')
     ok(mcpWrap.includes('Helpers/iMrocketStudio.app/Contents/MacOS/iMrocket'), 'imrocket-mcp 启动器未适配嵌套 Studio Electron')
     const mcp = read('resources/bin/imrocket-mcp.cjs')
-    ok(mcp.includes("const VERSION = '2.0.1'") && mcp.includes("socketRequest('POST', '/mode', { value: mode }, 30000)"), 'MCP 版本或 /mode 超时配置不正确')
+    ok(mcp.includes(`const VERSION = '${JSON.parse(read('package.json')).version}'`) && mcp.includes("socketRequest('POST', '/mode', { value: mode }, 30000)"), 'MCP 版本或 /mode 超时配置不正确')
   })
 
   await test('CSS 拟物覆盖层清理与深色 --tab-glass 修复', () => {

@@ -85,6 +85,7 @@ final class NativeEngine: NSObject, ObservableObject {
     private var autoUpdateTimer: DispatchSourceTimer?
     private var ratesTimer: DispatchSourceTimer?
     private var soakTimer: DispatchSourceTimer?
+    private var updateCheckTimer: DispatchSourceTimer?
     private var childProc: Process?
     private var lastProbeFailed = false
     private var guardFailStreak = 0
@@ -129,6 +130,8 @@ final class NativeEngine: NSObject, ObservableObject {
     @Published var kernelUpdateStatus: [String: Any] = ["phase": "idle", "percent": 0]
     private var kernelUpdateBusy = false
     private var kernelUpdateTask: Process?
+    private var lastAppAutoCheckAt: TimeInterval = 0
+    private var lastKernelAutoCheckAt: TimeInterval = 0
     /// 应用自更新状态机（检查 GitHub Release → 下载 → SHA-256 → 安装 → 重启）：
     /// phase=idle/checking/available/uptodate/downloading/verifying/installing/relaunching/error
     @Published var appUpdateStatus: [String: Any] = ["phase": "idle", "percent": 0]
@@ -173,6 +176,7 @@ final class NativeEngine: NSObject, ObservableObject {
         autoUpdateTimer?.cancel()
         ratesTimer?.cancel()
         soakTimer?.cancel()
+        updateCheckTimer?.cancel()
         stopPersistentWorker()
         controlServer?.stop()
         if lockFD >= 0 { close(lockFD) }
@@ -560,6 +564,28 @@ final class NativeEngine: NSObject, ObservableObject {
         st.setEventHandler { [weak self] in self?.soakTick() }
         st.resume()
         lock.lock(); soakTimer = st; lock.unlock()
+
+        // 应用与内核版本自动巡检：启动 25 秒后首查（不阻塞启动），之后每 6 小时一次；
+        // 只查版本并在发现新版时通过状态驱动 UI 提示，用户点更新才下载安装。
+        let ut = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+        ut.schedule(deadline: .now() + 25, repeating: 6 * 3600, leeway: .seconds(60))
+        ut.setEventHandler { [weak self] in self?.autoCheckUpdates() }
+        ut.resume()
+        lock.lock(); updateCheckTimer = ut; lock.unlock()
+    }
+
+    private func autoCheckUpdates() {
+        let now = Date().timeIntervalSince1970
+        lock.lock()
+        let stopped = terminating
+        let appDue = now - lastAppAutoCheckAt >= 6 * 3600
+        let kernelDue = now - lastKernelAutoCheckAt >= 6 * 3600
+        if appDue { lastAppAutoCheckAt = now }
+        if kernelDue { lastKernelAutoCheckAt = now }
+        lock.unlock()
+        guard !stopped else { return }
+        if appDue { startAppUpdateCheck(silent: true) }
+        if kernelDue { startKernelUpdateCheck(interactive: false) }
     }
 
     private func soakTick() {
@@ -4078,6 +4104,47 @@ final class NativeEngine: NSObject, ObservableObject {
         return r
     }
 
+    /// 只检查内核是否有新版（不下载）；发现新版时把状态置为 available，由设置页/全局提示条引导用户更新
+    func startKernelUpdateCheck(interactive: Bool = true) {
+        lock.lock()
+        if kernelUpdateBusy { lock.unlock(); return }
+        kernelUpdateBusy = true
+        let runningCopy = coreRunning
+        lock.unlock()
+        if interactive {
+            DispatchQueue.main.async { self.kernelUpdateStatus = ["phase": "checking", "percent": 0, "kernel": self.kernelKind()] }
+        }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self = self else { return }
+            defer { self.lock.lock(); self.kernelUpdateBusy = false; self.lock.unlock() }
+            self.lock.lock(); let prevLastError = self.lastError; self.lock.unlock()
+            let r = self.runWorkerRaw(["core-check-update", "--core-running", runningCopy ? "1" : "0"], timeout: 45)
+            if !r.ok && !interactive {
+                // 后台静默巡检失败不污染首页/状态栏的错误提示
+                self.lock.lock(); self.lastError = prevLastError; self.lock.unlock()
+            }
+            guard r.ok, let latest = (r.obj?["version"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !latest.isEmpty else {
+                if interactive {
+                    let reason = (r.obj?["error"] as? String) ?? "检查内核更新失败，请检查网络后重试"
+                    self.publishKernelUpdate(["phase": "error", "reason": reason])
+                }
+                return
+            }
+            self.lock.lock(); let cur = self.coreVersion.trimmingCharacters(in: .whitespacesAndNewlines); self.lock.unlock()
+            if cur.isEmpty || AppUpdater.isNewerVersion(latest, than: cur) {
+                let msg = cur.isEmpty ? "发现新内核版本 v\(latest)" : "发现新内核版本 v\(latest)（当前 v\(cur)）"
+                self.publishKernelUpdate(["phase": "available", "version": latest, "current": cur, "percent": 0, "kernel": self.kernelKind(), "message": msg])
+            } else if interactive {
+                self.publishKernelUpdate(["phase": "done", "version": latest, "percent": 100, "message": "内核已是最新版本 " + (cur.isEmpty ? latest : cur)])
+            } else {
+                let snap = self.kernelUpdateStatusSnapshot()
+                if String(describing: snap["phase"] ?? "idle") == "available" {
+                    self.publishKernelUpdate(["phase": "idle", "percent": 0, "message": ""])
+                }
+            }
+        }
+    }
+
     func startKernelUpdate() -> (Bool, String) {
         lock.lock()
         if kernelUpdateBusy { lock.unlock(); return (true, "内核正在更新中") }
@@ -4094,6 +4161,15 @@ final class NativeEngine: NSObject, ObservableObject {
             let script = EnvPaths.workerPath
             guard FileManager.default.fileExists(atPath: electron), FileManager.default.fileExists(atPath: script) else {
                 self.publishKernelUpdate(["phase": "error", "reason": "更新组件缺失"])
+                return
+            }
+            // 先轻量查上游版本：已是最新就直接结束，不再下载几十 MB 安装包
+            self.lock.lock(); let coreRunningCopy = self.coreRunning; let currentBefore = self.coreVersion; self.lock.unlock()
+            let preCheck = self.runWorkerRaw(["core-check-update", "--core-running", coreRunningCopy ? "1" : "0"], timeout: 45)
+            if preCheck.ok, let latest = (preCheck.obj?["version"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !latest.isEmpty,
+               !currentBefore.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               !AppUpdater.isNewerVersion(latest, than: currentBefore) {
+                self.publishKernelUpdate(["phase": "done", "version": latest, "percent": 100, "message": "当前内核已是最新版本 " + currentBefore])
                 return
             }
             let p = Process()
@@ -4178,7 +4254,8 @@ final class NativeEngine: NSObject, ObservableObject {
             }
             let curNorm = normalizeCoreVer(runningVer)
             let newNorm = normalizeCoreVer(version)
-            if !curNorm.isEmpty && curNorm == newNorm {
+            // 只有上游确实比当前运行版本更新才安装；相等或本地版本更新时不降级、不重复安装
+            if !curNorm.isEmpty && !AppUpdater.isNewerVersion(newNorm, than: curNorm) {
                 // 已是最新：清掉刚下载的临时文件，不再重复安装/重启
                 try? FileManager.default.removeItem(atPath: src)
                 self.publishKernelUpdate(["phase": "done", "version": version, "percent": 100, "message": "当前内核已是最新版本 " + version])
@@ -4270,23 +4347,25 @@ final class NativeEngine: NSObject, ObservableObject {
     }
 
     func currentAppVersion() -> String {
-        let v = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.1"
+        let v = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.2"
         return AppUpdater.cleanVersion(v)
     }
 
-    /// 检查 GitHub Releases 最新版（只查不下，不弹浏览器）
-    func startAppUpdateCheck() {
+    func startAppUpdateCheck() { startAppUpdateCheck(silent: false) }
+
+    /// 检查 GitHub Releases 最新版（只查不下，不弹浏览器）；silent=true 用于后台定时巡检，不闪“检查中”也不覆盖已有可用更新状态
+    func startAppUpdateCheck(silent: Bool) {
         lock.lock()
         if appUpdateBusy { lock.unlock(); return }
         appUpdateBusy = true
         lock.unlock()
-        publishAppUpdate(["phase": "checking", "percent": 0, "message": "正在检查最新版本…"])
+        if !silent { publishAppUpdate(["phase": "checking", "percent": 0, "message": "正在检查最新版本…"]) }
         let cur = currentAppVersion()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
             defer { self.lock.lock(); self.appUpdateBusy = false; self.lock.unlock() }
             guard let manifestURL = URL(string: AppUpdater.manifestURL), let apiURL = URL(string: AppUpdater.feedURL) else {
-                self.publishAppUpdate(["phase": "error", "reason": "更新地址无效"])
+                if !silent { self.publishAppUpdate(["phase": "error", "reason": "更新地址无效"]) }
                 return
             }
             let proxyPort = AppUpdater.updateProxyPort(coreRunning: self.coreRunning, mixedPort: self.mixedPort())
@@ -4323,6 +4402,10 @@ final class NativeEngine: NSObject, ObservableObject {
             if info == nil && proxyPort != nil { info = fetchRelease(url: apiURL, isManifest: false, proxyPort: proxyPort) }
             if info == nil { info = fetchRelease(url: apiURL, isManifest: false, proxyPort: nil) }
             guard let info = info else {
+                if silent {
+                    AppLog.log("app-update: background check failed (network or release assets unavailable)")
+                    return
+                }
                 self.lock.lock(); self.pendingAppRelease = nil; self.lock.unlock()
                 self.publishAppUpdate(["phase": "error", "reason": "检查更新失败，请检查网络后重试（或最新 Release 缺少带 SHA-256 摘要的 DMG 资产）"])
                 return
@@ -4330,9 +4413,11 @@ final class NativeEngine: NSObject, ObservableObject {
             if AppUpdater.isNewerVersion(info.version, than: cur) {
                 self.lock.lock(); self.pendingAppRelease = info; self.lock.unlock()
                 self.publishAppUpdate(["phase": "available", "latest": info.version, "tag": info.tag, "size": info.size, "notes": info.notes, "current": cur, "percent": 0, "message": "发现新版本 v\(info.version)"])
+                DispatchQueue.main.async { NSApp.dockTile.badgeLabel = "1" }
             } else {
                 self.lock.lock(); self.pendingAppRelease = nil; self.lock.unlock()
                 self.publishAppUpdate(["phase": "uptodate", "current": cur, "latest": info.version, "percent": 0, "message": "已是最新版本 v\(cur)"])
+                DispatchQueue.main.async { NSApp.dockTile.badgeLabel = nil }
             }
         }
     }
@@ -4346,6 +4431,7 @@ final class NativeEngine: NSObject, ObservableObject {
         guard ph == "available" else { lock.unlock(); return (false, "当前没有可安装的新版本") }
         appUpdateBusy = true
         lock.unlock()
+        DispatchQueue.main.async { NSApp.dockTile.badgeLabel = nil }
         let cur = currentAppVersion()
         publishAppUpdate(["phase": "downloading", "percent": 0, "latest": info.version, "message": "正在下载 v\(info.version)…"])
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in

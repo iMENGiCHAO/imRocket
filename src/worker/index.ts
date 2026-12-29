@@ -365,6 +365,27 @@ async function runCommand(args: string[]): Promise<any> {
   if (cmd === 'ping') {
     return { ok: true, pid: process.pid, electron: process.versions.electron || '', node: process.versions.node, userData }
   }
+  if (cmd === 'core-check-update') {
+    // 原生壳后台只查版本、不下载：发现上游新内核后给用户提示，用户确认再走 core-update-download
+    const { fetchLatestCoreRelease } = await import('../main/core-updater')
+    const st = loadSettings()
+    const k: 'mihomo' | 'singbox' = st.kernel === 'singbox' ? 'singbox' : 'mihomo'
+    const repo = k === 'singbox' ? 'SagerNet/sing-box' : 'MetaCubeX/mihomo'
+    const mp = Number(st.mixedPort) || DEFAULT_MIXED_PORT
+    const overrideProxy = String(process.env.IMROCKET_CORE_UPDATE_PROXY || '').trim()
+    const netOpts = (url: string) => {
+      try {
+        const h = new URL(url).hostname.toLowerCase()
+        if (h !== 'localhost' && h !== '127.0.0.1' && h !== '::1') {
+          if (overrideProxy) return { proxyUrl: overrideProxy, directFallback: true }
+          if (coreRunning) return { proxyUrl: 'http://127.0.0.1:' + mp, directFallback: true }
+        }
+      } catch {}
+      return { directFallback: true }
+    }
+    const info = await fetchLatestCoreRelease(repo, undefined, 20000, netOpts('https://api.github.com/repos/' + repo + '/releases/latest'), k)
+    return { ok: true, version: info.version, assetName: info.assetName, size: info.size || 0, kernel: k }
+  }
   if (cmd === 'core-update-download') {
     // 原生壳后台内核更新下载器：流式下载并实时输出进度行，下载到用户数据目录（不碰 .app 内签名文件）
     const { fetchLatestCoreRelease, downloadCoreAsset } = await import('../main/core-updater')
@@ -400,7 +421,7 @@ async function runCommand(args: string[]): Promise<any> {
     process.stdout.write('__CORE_STAGE__verified\n')
     return { ok: true, version: info.version, file: dl.file, sha256: dl.sha256, kernel: k }
   }
-  throw new Error('未知 worker 命令：' + cmd + '（支持 rebuild / import-sub / refresh-sub / update-subs / remove-sub / ensure-geo / install-helper / ping）')
+  throw new Error('未知 worker 命令：' + cmd + '（支持 rebuild / import-sub / refresh-sub / update-subs / remove-sub / ensure-geo / install-helper / ping / core-check-update / core-update-download）')
 }
 
 /** 常驻快速 worker（原生壳内置）：按行接收 {"id":n,"args":[...]}，顺序执行并回写 __WORKER_RESULT__。

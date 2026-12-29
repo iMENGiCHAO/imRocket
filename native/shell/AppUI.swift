@@ -695,19 +695,29 @@ private struct WideSidebarHost: View {
             .padding(.bottom, 2)
     }
 
+    private var settingsHasUpdate: Bool {
+        String(describing: engine.appUpdateStatus["phase"] ?? "") == "available"
+            || String(describing: engine.kernelUpdateStatus["phase"] ?? "") == "available"
+    }
+
     private func sidebarRow(_ tab: AppTab) -> some View {
         let selected = tabs.tab == tab
         return Button { tabs.tab = tab } label: {
-            rowLabel(icon: selected ? tab.selectedIcon : tab.icon, title: tab.title, selected: selected)
+            rowLabel(icon: selected ? tab.selectedIcon : tab.icon, title: tab.title, selected: selected, showDot: tab == .settings && settingsHasUpdate)
         }
         .buttonStyle(.plain)
     }
 
-    private func rowLabel(icon: String, title: String, selected: Bool) -> some View {
+    private func rowLabel(icon: String, title: String, selected: Bool, showDot: Bool = false) -> some View {
         HStack(spacing: 9) {
-            Image(systemName: icon)
-                .font(.system(size: 13, weight: .medium))
-                .frame(width: 18)
+            ZStack(alignment: .topTrailing) {
+                Image(systemName: icon)
+                    .font(.system(size: 13, weight: .medium))
+                    .frame(width: 18)
+                if showDot {
+                    Circle().fill(Color.red).frame(width: 6, height: 6).offset(x: 3, y: -2)
+                }
+            }
             Text(title)
                 .font(.system(size: 13, weight: selected ? .semibold : .regular))
             Spacer(minLength: 0)
@@ -745,6 +755,9 @@ private struct TabContentHost: View {
                 SettingsTabView(engine: engine, wideMode: $wideMode)
             }
         }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            UpdateNoticeBar(engine: engine, hidden: tabs.tab == .settings) { tabs.tab = .settings }
+        }
         .onChange(of: tabs.tab) { newVal in
             let t = CFAbsoluteTimeGetCurrent()
             AppLog.log(String(format: "ui.tab.change begin=%d t=%.3f", newVal.rawValue, t))
@@ -758,6 +771,53 @@ private struct TabContentHost: View {
     }
 }
 
+/// 全局更新提示条：后台巡检发现应用或内核有新版本时出现在内容区顶部，点“去更新”进入设置页，点关闭仅忽略本次提示
+private struct UpdateNoticeBar: View {
+    @ObservedObject var engine: NativeEngine
+    let hidden: Bool
+    let onOpen: () -> Void
+    @AppStorage("updatePromptDismissedKey") private var dismissedKey = ""
+
+    private var appAvailable: Bool { String(describing: engine.appUpdateStatus["phase"] ?? "") == "available" }
+    private var kernelAvailable: Bool { String(describing: engine.kernelUpdateStatus["phase"] ?? "") == "available" }
+    private var appLatest: String { (engine.appUpdateStatus["latest"] as? String) ?? "" }
+    private var kernelLatest: String { (engine.kernelUpdateStatus["version"] as? String) ?? "" }
+    private var promptKey: String { (appAvailable ? "app:" + appLatest : "") + "|" + (kernelAvailable ? "kernel:" + kernelLatest : "") }
+    private var promptText: String {
+        if appAvailable && kernelAvailable { return "发现新版本 v\(appLatest) 和新内核 v\(kernelLatest)" }
+        if appAvailable { return "发现新版本 v\(appLatest)，可下载安装" }
+        return "发现新内核版本 v\(kernelLatest)"
+    }
+
+    @ViewBuilder var body: some View {
+        if !hidden && (appAvailable || kernelAvailable) && !promptKey.isEmpty && dismissedKey != promptKey {
+            HStack(spacing: 10) {
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.system(size: 13))
+                    .foregroundStyle(XTheme.blue)
+                Text(promptText)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                Button("去更新") { onOpen() }
+                    .buttonStyle(XSecondaryButtonStyle(height: 24))
+                Button { dismissedKey = promptKey } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 22, height: 22)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("忽略本次更新提示")
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .background(XTheme.blue.opacity(0.10))
+            .overlay(alignment: .bottom) { Divider().opacity(0.45) }
+        }
+    }
+}
+
 // 紧凑模式：悬浮毛玻璃底栏，上滑收缩为靠左主页胶囊（保留 v150 结构约束）
 private struct CompactShellHost: View {
     @ObservedObject var engine: NativeEngine
@@ -766,6 +826,11 @@ private struct CompactShellHost: View {
 
     @State private var bottomCollapsed = false
     @State private var lastScrollY: CGFloat = 0
+
+    private var settingsHasUpdate: Bool {
+        String(describing: engine.appUpdateStatus["phase"] ?? "") == "available"
+            || String(describing: engine.kernelUpdateStatus["phase"] ?? "") == "available"
+    }
 
     var body: some View {
         TabContentHost(engine: engine, tabs: tabs, wideMode: $wideMode)
@@ -818,6 +883,11 @@ private struct CompactShellHost: View {
                             VStack(spacing: 3) {
                                 Image(systemName: selected ? tab.selectedIcon : tab.icon)
                                     .font(.system(size: 18, weight: selected ? .semibold : .regular))
+                                    .overlay(alignment: .topTrailing) {
+                                        if tab == .settings && settingsHasUpdate {
+                                            Circle().fill(Color.red).frame(width: 7, height: 7).offset(x: 4, y: -2)
+                                        }
+                                    }
                                 Text(tab.title)
                                     .font(.system(size: 10, weight: selected ? .semibold : .medium))
                             }
@@ -3757,6 +3827,8 @@ struct SettingsTabView: View {
         return ph == "checking" || ph == "downloading" || ph == "verifying" || ph == "installing" || ph == "restarting"
     }
     private var kernelUpdateFailed: Bool { String(describing: engine.kernelUpdateStatus["phase"] ?? "idle") == "error" }
+    private var kernelUpdateAvailable: Bool { String(describing: engine.kernelUpdateStatus["phase"] ?? "idle") == "available" }
+    private var kernelUpdateLatest: String { (engine.kernelUpdateStatus["version"] as? String) ?? "" }
     private var kernelUpdatePercent: Double {
         if let n = engine.kernelUpdateStatus["percent"] as? Double { return n }
         if let n = engine.kernelUpdateStatus["percent"] as? Int { return Double(n) }
@@ -3768,6 +3840,7 @@ struct SettingsTabView: View {
         if ph == "idle" { return "" }
         if ph == "error" { return (engine.kernelUpdateStatus["reason"] as? String) ?? "内核升级失败" }
         if ph == "done" { return (engine.kernelUpdateStatus["message"] as? String) ?? "内核已更新" }
+        if ph == "available" { return (engine.kernelUpdateStatus["message"] as? String) ?? "发现新内核版本 v\(kernelUpdateLatest)" }
         if ph == "checking" { return "正在检查最新内核版本…" }
         if ph == "downloading" { return "正在下载内核 \(Int(kernelUpdatePercent))%" }
         if ph == "verifying" { return "正在校验内核完整性…" }
@@ -3776,7 +3849,7 @@ struct SettingsTabView: View {
         return "正在更新内核…"
     }
 
-    private var appVersion: String { (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.1" }
+    private var appVersion: String { (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.2" }
     private var appUpdatePhase: String { String(describing: engine.appUpdateStatus["phase"] ?? "idle") }
     private var appUpdateBusy: Bool { ["checking", "downloading", "verifying", "installing", "relaunching"].contains(appUpdatePhase) }
     private var appUpdatePercent: Double {
@@ -4043,7 +4116,7 @@ struct SettingsTabView: View {
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Button(kernelUpdating ? "更新中…" : "更新内核") { _ = engine.startKernelUpdate() }
+                        Button(kernelUpdating ? "更新中…" : (kernelUpdateAvailable ? "更新内核 v\(kernelUpdateLatest)" : "更新内核")) { _ = engine.startKernelUpdate() }
                             .buttonStyle(XSecondaryButtonStyle(height: 28))
                             .disabled(kernelUpdating)
                     }

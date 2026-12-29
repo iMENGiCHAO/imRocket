@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-29 — v2.0.2 自动更新巡检与版本发布流水线
+
+- **应用更新自动巡检**：原生壳 `startTimers` 新增启动后 25 秒首查、之后每 6 小时一次的后台巡检；静默检查不打断设置页，发现 GitHub 新版本后发布 `available` 状态并点亮 Dock 角标。
+- **内核更新自动提示**：worker 新增轻量 `core-check-update` 命令；原生壳后台检查 mihomo / sing-box 上游最新版，发现新版后提示用户确认再更新；`startKernelUpdate` 增加预检查，已是最新时不再下载安装包，并用 SemVer 比较避免降级。
+- **全局提示与入口收口**：主窗口内容区顶部新增应用/内核更新提示条（可忽略当前版本组合），设置 tab 在侧栏与底栏显示红点；设置页内核版本区显示“发现新内核版本”。
+- **版本发布机制**：新增 `scripts/bump-version.mjs`（`npm run version:bump patch|minor|major`）统一同步 package、原生兜底版本、MCP、文档、测试与工作流版本锚点；版本升到 `2.0.2`。
+- **GitHub Release 自动化**：`release-dmg.yml` 在 Release 发布后自动构建 universal DMG 并上传，同时生成/上传 `latest.json`；`release-manifest.yml` 在 DMG 未就绪时跳过而非失败。Releases 标题与说明统一使用英文。
+
 ## 2026-12-29 — UI/交互体验与隐私护栏（订阅脱敏 · 底栏安全区 · 无障碍）
 
 - **订阅/源链接脱敏**：原生 `SubCard`（SwiftUI）与 Studio 免费源列表都不再裸展示完整 URL；展示改为 `host + 截断 path + ?•••`，token 等敏感参数不入列表，完整链接仍可通过「复制订阅链接 / 编辑订阅」获取。

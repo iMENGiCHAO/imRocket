@@ -129,7 +129,38 @@ watch(
 let offs: Array<() => void> = []
 let poll: any = null
 let histTimer: any = null
+let updateAutoTimer: any = null
+let updateAutoInterval: any = null
 let disposeUi: (() => void) | null = null
+
+/** Studio 后台更新巡检：启动 25s 后首查，之后每 6 小时查一次应用与内核；发现新版用带“查看”的提示引导到设置页 */
+async function autoCheckUpdates() {
+  const found: string[] = []
+  let needApp = false
+  let needCore = false
+  try {
+    const r: any = await window.api.checkUpdate()
+    if (r?.ok && r.hasUpdate) { found.push('应用 v' + r.info.version); needApp = true }
+  } catch { /* 后台巡检不打扰用户 */ }
+  try {
+    const r: any = await window.api.checkCoreUpdate()
+    if (r?.ok && r.hasUpdate) { found.push('内核 v' + r.info.version); needCore = true }
+  } catch { /* ignore */ }
+  if (!found.length) return
+  toast('发现新版本：' + found.join(' / '), {
+    kind: 'info',
+    duration: 9000,
+    actionLabel: '查看',
+    action: () => {
+      if (needApp) (window as any).__xhjAutoCheckUpdate = true
+      switchTab('settings')
+      setTimeout(() => {
+        if (needApp) window.dispatchEvent(new CustomEvent('xhj-check-update'))
+        if (needCore) window.dispatchEvent(new CustomEvent('xhj-check-core-update'))
+      }, 150)
+    }
+  })
+}
 
 /** 每个页面记住自己的滚动位置：切 Tab 从顶部开始，返回上一级恢复原位置 */
 const scrollByPage: Record<string, number> = {}
@@ -324,6 +355,9 @@ onMounted(async () => {
   }))
   // 流量曲线历史独立于「数据」页生命周期：切走再切回仍有最近 48 秒曲线，开机即开始采样
   histTimer = setInterval(() => { if (!document.hidden) recordTrafficHistory(S.traffic.up, S.traffic.down) }, 1000)
+  // 应用与内核版本后台巡检：先等首屏稳定，避免启动阶段抢网络/主线程
+  updateAutoTimer = setTimeout(() => { void autoCheckUpdates() }, 25000)
+  updateAutoInterval = setInterval(() => { void autoCheckUpdates() }, 6 * 3600 * 1000)
 
   // 资源护栏：mihomo 每秒推送一次流量/连接/日志。
   // 直接逐条写响应式状态会让 Vue 每秒重算整棵依赖树 —— 改为节流 + 批量合并。
@@ -472,7 +506,7 @@ onMounted(async () => {
   }, 5000)
 })
 
-onBeforeUnmount(() => { window.removeEventListener('keydown', onSideKey); offs.forEach((f) => f()); if (poll) clearInterval(poll); if (histTimer) clearInterval(histTimer); if (disposeUi) disposeUi(); screenEl?.removeEventListener('scroll', onScreenScroll); screenEl?.removeEventListener('pointerdown', onScreenPointerDown); screenEl?.removeEventListener('pointermove', onScreenPointerMove); screenEl?.removeEventListener('pointerup', onScreenPointerUp); screenEl?.removeEventListener('pointercancel', onScreenPointerCancel); for (const ev of ['wheel', 'touchstart', 'touchmove']) screenEl?.removeEventListener(ev, markUserScrollIntent); screenEl?.removeEventListener('keydown', onScrollKeydown); screenEl = null })
+onBeforeUnmount(() => { window.removeEventListener('keydown', onSideKey); offs.forEach((f) => f()); if (poll) clearInterval(poll); if (histTimer) clearInterval(histTimer); if (updateAutoTimer) clearTimeout(updateAutoTimer); if (updateAutoInterval) clearInterval(updateAutoInterval); if (disposeUi) disposeUi(); screenEl?.removeEventListener('scroll', onScreenScroll); screenEl?.removeEventListener('pointerdown', onScreenPointerDown); screenEl?.removeEventListener('pointermove', onScreenPointerMove); screenEl?.removeEventListener('pointerup', onScreenPointerUp); screenEl?.removeEventListener('pointercancel', onScreenPointerCancel); for (const ev of ['wheel', 'touchstart', 'touchmove']) screenEl?.removeEventListener(ev, markUserScrollIntent); screenEl?.removeEventListener('keydown', onScrollKeydown); screenEl = null })
 </script>
 
 <template>
