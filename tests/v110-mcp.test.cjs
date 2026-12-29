@@ -119,8 +119,8 @@ async function main() {
     const list = await mcp.call({ jsonrpc: '2.0', id: 3, method: 'tools/list' })
     const names = (list.result.tools || []).map((t) => t.name)
     const expected = ['imrocket_status', 'imrocket_connect', 'imrocket_disconnect', 'imrocket_set_mode', 'imrocket_list_nodes', 'imrocket_select_node', 'imrocket_show_window', 'imrocket_diagnose', 'imrocket_test_delay', 'imrocket_pick_fastest', 'imrocket_node_health', 'imrocket_autoheal']
-    expected.push('imrocket_flow_query', 'imrocket_rule_attribution', 'imrocket_audit_log')
-    ok('tools/list 返回 15 个工具', names.length === 15 && expected.every((n) => names.includes(n)), names.join(','))
+    expected.push('imrocket_flow_query', 'imrocket_rule_attribution', 'imrocket_audit_log', 'imrocket_free_sources', 'imrocket_free_source_test', 'imrocket_free_sources_import', 'imrocket_free_pool_collect')
+    ok('tools/list 返回 19 个工具', names.length === 19 && expected.every((n) => names.includes(n)), names.join(','))
     const modeTool = (list.result.tools || []).find((t) => t.name === 'imrocket_set_mode')
     ok('imrocket_set_mode schema 枚举 rule/global/direct', modeTool && modeTool.inputSchema.properties.mode.enum.join(',') === 'rule,global,direct')
     ok('imrocket_select_node 必填 name', (() => { const t = (list.result.tools || []).find((x) => x.name === 'imrocket_select_node'); return t && t.inputSchema.required.includes('name') })())
@@ -195,7 +195,7 @@ async function main() {
     // 12c. prompts/list + prompts/get + 未知提示词（全部围绕实际排障场景）
     const pl = await mcp.call({ jsonrpc: '2.0', id: 19, method: 'prompts/list' })
     const pnames = ((pl.result && pl.result.prompts) || []).map((p) => p.name)
-    ok('prompts/list 返回 4 个场景提示词', pnames.includes('fix-connection') && pnames.includes('pick-fastest') && pnames.includes('status-brief') && pnames.includes('node-health') && pnames.length === 4, pnames.join(','))
+    ok('prompts/list 返回 5 个场景提示词', pnames.includes('fix-connection') && pnames.includes('pick-fastest') && pnames.includes('status-brief') && pnames.includes('node-health') && pnames.includes('collect-free-sources') && pnames.length === 5, pnames.join(','))
     const pg = await mcp.call({ jsonrpc: '2.0', id: 21, method: 'prompts/get', params: { name: 'fix-connection' } })
     ok('prompts/get 返回排障用户消息', pg.result.messages[0].role === 'user' && /imrocket_diagnose/.test(pg.result.messages[0].content.text))
     const pbad = await mcp.call({ jsonrpc: '2.0', id: 22, method: 'prompts/get', params: { name: 'nope' } })

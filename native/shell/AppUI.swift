@@ -481,15 +481,14 @@ enum BrandIcon {
     }
 }
 
-/// 主窗口状态图标：与菜单栏一致（未连接为模板火箭，已连接为红色火箭），已连接时右下角保留绿点
+/// 主窗口状态图标：与菜单栏一致（灰白/系统色剪影火箭，仅连接后下方小火焰变红）；火焰红已表示连接，不再叠绿色圆点
 struct MainStatusIcon: View {
     @ObservedObject var engine: NativeEngine
     var size: CGFloat = 52
 
-    private static func image(connected: Bool) -> NSImage? {
-        let path = EnvPaths.resourcesDir + (connected ? "/tray-connected.png" : "/tray-normal.png")
+    private static func image(named name: String) -> NSImage? {
+        let path = EnvPaths.resourcesDir + "/" + name + ".png"
         if let img = NSImage(contentsOfFile: path), img.size.width > 0 { return img }
-        let name = connected ? "tray-connected" : "tray-normal"
         if let url = Bundle.main.url(forResource: name, withExtension: "png"), let img = NSImage(contentsOf: url), img.size.width > 0 { return img }
         return nil
     }
@@ -497,26 +496,28 @@ struct MainStatusIcon: View {
     var body: some View {
         let connected = engine.uiConnected
         ZStack(alignment: .bottomTrailing) {
-            if let img = Self.image(connected: connected) {
+            if let img = Self.image(named: "tray-normal") {
                 Image(nsImage: img)
-                    .renderingMode(connected ? .original : .template)
+                    .renderingMode(.template)
                     .resizable()
                     .interpolation(.high)
                     .scaledToFit()
                     .frame(width: size, height: size)
-                    .foregroundStyle(connected ? Color.clear : Color.primary.opacity(0.78))
+                    .foregroundStyle(connected ? Color.primary.opacity(0.88) : Color.secondary)
+                if connected, let flame = Self.image(named: "tray-flame") {
+                    Image(nsImage: flame)
+                        .renderingMode(.original)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFit()
+                        .frame(width: size, height: size)
+                        .allowsHitTesting(false)
+                }
             } else {
                 Image(systemName: connected ? "paperplane.fill" : "paperplane")
                     .font(.system(size: size * 0.68, weight: .semibold))
                     .foregroundStyle(connected ? Color.red : Color.secondary)
                     .frame(width: size, height: size)
-            }
-            if connected {
-                Circle()
-                    .fill(Color.green)
-                    .frame(width: max(10, size * 0.27), height: max(10, size * 0.27))
-                    .overlay(Circle().stroke(Color(NSColor.windowBackgroundColor), lineWidth: 2.5))
-                    .offset(x: size * 0.05, y: size * 0.05)
             }
         }
         .frame(width: size + 4, height: size + 4)
@@ -3926,12 +3927,13 @@ struct SettingsTabView: View {
                         }
                     }
                     divider
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(smartPickGroup && smartPickCross ? "各组先选最快，再选全局最快。" : (smartPickGroup ? "仅在当前分组内自动选最快。" : (smartPickCross ? "全部分组一起选全局最快。" : "未开启自动选优，可手动固定节点。")))
+                    HStack(spacing: 0) {
+                        Text(smartPickGroup && smartPickCross ? "组内 + 跨组同开，取全局最快" : (smartPickGroup ? "仅组内自动选优" : (smartPickCross ? "跨组合并自动选优" : "未开启，可手动选优")))
                             .font(.system(size: 10.5)).foregroundStyle(.secondary)
-                        Text("点选节点即固定；点「智能选优」恢复自动。")
-                            .font(.system(size: 10.5)).foregroundStyle(.secondary)
+                            .lineLimit(1).truncationMode(.tail)
+                        Spacer(minLength: 0)
                     }
+                    .padding(.vertical, 10)
                 }
 
                 group("外观与启动") {
@@ -4316,11 +4318,17 @@ struct MenuBarPopoverView: View {
 }
 // MARK: - AppKit 生命周期：原生主窗口 + NSStatusItem + NSPopover
 
+/// 菜单栏火焰叠加层：不拦截点击，始终叠在模板火箭的火焰位置
+final class FlameOverlayView: NSImageView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopoverDelegate {
     let engine = NativeEngine()
     let popoverModel = PopoverModel()
     var window: NSWindow?
     var statusItem: NSStatusItem?
+    var statusFlameView: FlameOverlayView?
     var popover: NSPopover?
     var cancellables: Set<AnyCancellable> = []
     let uiState = AppState()
@@ -4386,7 +4394,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         engine.openStudioPresenter = { [weak self] args in self?.openStudioFromShell(extraArgs: args) }
         reloadHotkeys()
 
-        // 菜单栏图标：统一使用透明底的品牌火箭；未连接用系统模板色，连接生效后直接显示红色火箭（无蓝色背景）
+        // 菜单栏图标：透明底品牌火箭模板（自动跟随菜单栏灰白/深色）；连接生效后仅火焰叠加红色（无蓝色背景）
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem = item
         if let btn = item.button {
@@ -4431,12 +4439,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     private func updateStatusIcon(connected: Bool) {
         guard let btn = statusItem?.button else { return }
         let res = EnvPaths.resourcesDir
-        let path = res + (connected ? "/tray-connected.png" : "/tray-normal.png")
-        if let img = NSImage(contentsOfFile: path) {
-            // 未连接用模板图标（随菜单栏明暗自动反色）；已连接保留红色火箭原色
-            img.isTemplate = !connected
+        // 箭体始终用系统模板（自动跟随菜单栏灰白/深色，与苹果状态栏一致）；仅已连接时在火焰区域叠加红色火焰
+        if let img = NSImage(contentsOfFile: res + "/tray-normal.png") {
+            img.isTemplate = true
             img.size = NSSize(width: 18, height: 18)
             btn.image = img
+            if statusFlameView == nil {
+                let fv = FlameOverlayView()
+                fv.imageScaling = .scaleAxesIndependently
+                fv.translatesAutoresizingMaskIntoConstraints = false
+                btn.addSubview(fv)
+                NSLayoutConstraint.activate([
+                    fv.centerXAnchor.constraint(equalTo: btn.centerXAnchor),
+                    fv.centerYAnchor.constraint(equalTo: btn.centerYAnchor),
+                    fv.widthAnchor.constraint(equalToConstant: 18),
+                    fv.heightAnchor.constraint(equalToConstant: 18)
+                ])
+                statusFlameView = fv
+            }
+            if let flame = NSImage(contentsOfFile: res + "/tray-flame.png") {
+                statusFlameView?.image = flame
+                statusFlameView?.isHidden = !connected
+            } else {
+                statusFlameView?.isHidden = true
+            }
         } else if connected {
             // 兜底：资源缺失时保留系统符号，不影响托盘可用
             let cfg = NSImage.SymbolConfiguration(pointSize: 16, weight: .semibold)

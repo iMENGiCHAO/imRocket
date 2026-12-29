@@ -116,6 +116,26 @@ export const AGENT_TOOL_CATALOG: AgentToolMeta[] = [
     name: 'imrocket_audit_log', category: 'read', icon: 'shield',
     title: { zh: '查看写操作审计', en: 'Read write audit log' },
     description: { zh: '读取规则清理、快照回滚等写操作留下的本地审计记录（含快照 id，可回滚）。', en: 'Reads local audit records for write operations such as rule cleanup and snapshot rollback, including rollback snapshot ids.' }
+  },
+  {
+    name: 'imrocket_free_sources', category: 'read', icon: 'nodes',
+    title: { zh: '查看免费节点源', en: 'List free-node sources' },
+    description: { zh: '列出免费节点池的采集源、启用状态、延迟阈值与上次采集结果（只读）。', en: 'Lists free-pool collection sources, enabled state, delay threshold and last results (read-only).' }
+  },
+  {
+    name: 'imrocket_free_source_test', category: 'read', icon: 'gauge',
+    title: { zh: '测试免费节点源', en: 'Test free-node source' },
+    description: { zh: '真实抓取并解析候选源，返回可解析节点数与耗时，不修改设置。', en: 'Fetches and parses a candidate source, returning proxy count and latency without changing settings.' }
+  },
+  {
+    name: 'imrocket_free_sources_import', category: 'control', icon: 'nodes',
+    title: { zh: '导入免费节点源', en: 'Import free-node sources' },
+    description: { zh: '把智能体搜集并初筛通过的源合并进免费池采集列表，自动校验公网地址、去重并限制 40 条。', en: 'Merges agent-vetted sources into the free-pool list with URL validation, dedupe and a 40-source cap.' }
+  },
+  {
+    name: 'imrocket_free_pool_collect', category: 'control', icon: 'bolt',
+    title: { zh: '采集免费节点池', en: 'Collect free-node pool' },
+    description: { zh: '抓取已启用源、去重测活并更新「免费节点池」订阅，完成后热重载。', en: 'Fetches enabled sources, dedupes, probes and refreshes the free-pool subscription, then hot-reloads.' }
   }
 ]
 
@@ -163,6 +183,14 @@ export const AGENT_PROMPT_CATALOG: AgentPromptMeta[] = [
     text: {
       zh: '调用 imrocket_node_health 巡检全部节点，告诉我可用与超时的数量、当前节点延迟，以及最快的三个节点。不要自动切换节点。',
       en: 'Call imrocket_node_health to scan all nodes, report alive/timeout counts, current node latency and the three fastest nodes. Do not switch nodes automatically.'
+    }
+  },
+  {
+    id: 'collect-free-sources', icon: 'nodes',
+    title: { zh: '全网搜集免费节点源', en: 'Discover free-node sources' },
+    text: {
+      zh: '帮我全网搜集新的公开免费节点订阅源：先调用 imrocket_free_sources 看已有源；再搜索近 30 天仍在更新的公开免费节点源（GitHub 仓库 / 公开订阅链接 / 技术社区整理页），只选 http(s) 公网地址、不带账号密码、不是本机或内网地址；每个候选先用 imrocket_free_source_test 实测，只把可解析出至少 10 个节点的源通过 imrocket_free_sources_import 导入并去重；最后调用 imrocket_free_pool_collect 采集并告诉我新增了哪些源、各解析多少节点、最终池内节点数。不要提交来源不明或需要登录、付费的链接。',
+      en: 'Discover new public free-node subscription sources: call imrocket_free_sources first; search public sources updated within the last 30 days (GitHub repos, public subscription URLs, community roundups), accepting only public http(s) URLs without credentials or private hosts; test every candidate with imrocket_free_source_test and import only those parsing at least 10 nodes via imrocket_free_sources_import; finally call imrocket_free_pool_collect and report new sources, per-source counts and the final pool size. Never submit unknown, login-gated or paid links.'
     }
   }
 ]

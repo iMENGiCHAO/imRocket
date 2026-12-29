@@ -1,5 +1,5 @@
-import { app, Menu, Tray, nativeImage, BrowserWindow } from 'electron'
-import { trayIconPng, type TrayStatus } from './tray-icon'
+import { app, Menu, Tray, nativeImage, nativeTheme, BrowserWindow } from 'electron'
+import { trayIconPng, type TrayStatus, type TrayTheme } from './tray-icon'
 import { loadSettings } from './store'
 import { formatTrayTitle, formatTrayTooltip, normalizeTraySpeed } from './tray-format'
 
@@ -7,10 +7,10 @@ let tray: Tray | null = null
 let trayTitle = ''
 let lastAppliedTitle = ''
 let traySpeedEnabled = true
-let lastImageStatus: TrayStatus | null = null
+let lastImageKey = ''
 let lastTooltip = ''
 let menuDirty = false
-const trayIconCache: Partial<Record<TrayStatus, Electron.NativeImage>> = {}
+const trayIconCache: Record<string, Electron.NativeImage> = {}
 
 /** 菜单栏实时状态：连接状态 + 上下行速率 */
 let trayState: { running: boolean; hasNode: boolean; up: number; down: number; tun: boolean } = { running: false, hasNode: false, up: 0, down: 0, tun: false }
@@ -79,26 +79,34 @@ export function updateTrayTraffic(up: number, down: number): void {
 /** 菜单栏点击动作绑定 */
 let getWinRef: () => BrowserWindow | null = () => null
 
+function currentTrayTheme(): TrayTheme {
+  try { return nativeTheme.shouldUseDarkColors ? 'dark' : 'light' } catch { return 'light' }
+}
+
 function trayIcon(status: TrayStatus): Electron.NativeImage {
-  // 32px 位图 + scaleFactor 2 → 16pt Retina 清晰；两种状态各缓存一份 NativeImage（每秒刷新速率时不再重画 PNG）
-  if (!trayIconCache[status]) {
-    const img = nativeImage.createFromBuffer(trayIconPng(status, 32), { scaleFactor: 2 })
-    // 未连接为深色模板，跟随 macOS 菜单栏明暗自动反色；已连接保留红色火箭原色
+  // 32px 位图 + scaleFactor 2 → 16pt Retina 清晰；两种状态按主题各缓存一份（每秒刷新速率时不再重画 PNG）
+  // 已连接：箭体剪影跟随菜单栏明暗（浅色黑 / 深色白），仅下方小火焰保持红色原色
+  const theme: TrayTheme = status === 'connected' ? currentTrayTheme() : 'light'
+  const key = status + ':' + theme
+  if (!trayIconCache[key]) {
+    const img = nativeImage.createFromBuffer(trayIconPng(status, 32, theme), { scaleFactor: 2 })
+    // 未连接为模板剪影，跟随 macOS 菜单栏明暗自动反色；已连接保留火焰红色原色
     if (status === 'disconnected') img.setTemplateImage(true)
-    trayIconCache[status] = img
+    trayIconCache[key] = img
   }
-  return trayIconCache[status] as Electron.NativeImage
+  return trayIconCache[key] as Electron.NativeImage
 }
 function currentTrayStatus(): TrayStatus {
-  // 通了 = 内核在跑 且 有可用节点 → 透明底红色火箭；否则深色模板火箭
+  // 通了 = 内核在跑 且 有可用节点 → 剪影火箭 + 红色小火焰；否则模板剪影火箭
   return trayState.running && trayState.hasNode ? 'connected' : 'disconnected'
 }
 function applyTrayImage(): void {
   if (!tray) return
   const st = currentTrayStatus()
-  // 只有状态真正变化时才调 tray.setImage（每秒流量更新只改标题/提示，不重设图标）
-  if (lastImageStatus !== st) {
-    lastImageStatus = st
+  const key = st + ':' + (st === 'connected' ? currentTrayTheme() : 'light')
+  // 只有状态或菜单栏明暗真正变化时才调 tray.setImage（每秒流量更新只改标题/提示，不重设图标）
+  if (lastImageKey !== key) {
+    lastImageKey = key
     tray.setImage(trayIcon(st))
   }
   const tip = formatTrayTooltip({
@@ -126,6 +134,8 @@ export function createTray(getWin: () => BrowserWindow | null): Tray {
   refreshTrayMenu(getWin)
   // 左键点击也弹出快捷菜单（macOS 标准行为），窗口显示放进菜单项
   tray.on('click', () => { try { tray?.popUpContextMenu() } catch { /* ignore */ } })
+  // 菜单栏明暗切换时同步已连接图标的箭体颜色（黑/白剪影），红色火焰不变
+  try { nativeTheme.on('updated', () => { applyTrayImage() }) } catch { /* ignore */ }
   return tray
 }
 

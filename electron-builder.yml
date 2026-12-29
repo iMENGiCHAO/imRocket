@@ -43,6 +43,10 @@ extraResources:
     to: tray-normal.png
   - from: build/tray-connected.png
     to: tray-connected.png
+  - from: build/tray-connected-dark.png
+    to: tray-connected-dark.png
+  - from: build/tray-flame.png
+    to: tray-flame.png
   # 开源许可与第三方声明必须随包分发
   - from: resources/licenses
     to: licenses

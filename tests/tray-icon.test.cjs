@@ -77,18 +77,35 @@ function stats(img) {
   return { n, r: n ? r / n : 0, g: n ? g / n : 0, b: n ? b / n : 0, white, orange, blue, redPx }
 }
 
-test('通网状态图标：32x32 RGBA 真 PNG，透明底红色火箭（无蓝色背景块）', () => {
+test('通网状态图标：32x32 RGBA，黑剪影火箭 + 仅下方小火焰为红色（浅色菜单栏）', () => {
   const img = decodePng(icon.trayIconPng('connected', 32))
   eq(img.w, 32, '宽 32'); eq(img.h, 32, '高 32')
   eq(img.px(0, 0)[3], 0, '左上角透明')
   eq(img.px(31, 31)[3], 0, '右下角透明')
   ok(img.px(16, 16)[3] > 200, '中心不透明')
-  ok(img.px(16, 16)[0] > 220 && img.px(16, 16)[1] < 90 && img.px(16, 16)[2] < 90, '火箭主体为红色')
+  ok(img.px(16, 16)[0] < 130 && img.px(16, 16)[1] < 130 && img.px(16, 16)[2] < 135, '火箭主体保持中性灰剪影而非整枚染红或纯黑')
   const s = stats(img)
   ok(s.n > 300, '不透明像素数 ' + s.n)
-  ok(s.redPx > 280, '红色火箭像素 ' + s.redPx)
   ok(s.blue === 0, '不再有蓝色背景像素 ' + s.blue)
-  ok(s.white === 0, '白色箭体已转红')
+  ok(s.white === 0, '浅色模式箭体为黑，不含白块')
+  ok(s.redPx > 30 && s.redPx < 200, '仅火焰为红色像素 ' + s.redPx)
+  let body = 0, flameRed = 0
+  for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
+    const [r, g, b, a] = img.px(x, y); if (a < 128) continue
+    if (r > 180 && g < 120 && b < 120) { if (x < 12 && y >= 21) flameRed++; else body++ }
+  }
+  ok(flameRed > 25, '左下角火焰为红色像素 ' + flameRed)
+  eq(body, 0, '火焰之外的箭体不应有红色像素 ' + body)
+})
+
+test('通网状态图标（深色菜单栏）：白剪影火箭 + 仅下方小火焰为红色', () => {
+  const img = decodePng(icon.trayIconPng('connected', 32, 'dark'))
+  ok(img.px(16, 16)[0] > 220 && img.px(16, 16)[1] > 220 && img.px(16, 16)[2] > 220, '深色模式箭体为白色剪影')
+  const s = stats(img)
+  ok(s.blue === 0, '无蓝色背景 ' + s.blue)
+  ok(s.redPx > 30 && s.redPx < 200, '仅火焰为红色像素 ' + s.redPx)
+  ok(s.white > 250, '箭体为白色像素 ' + s.white)
+  ok(!icon.trayIconPng('connected', 32, 'dark').equals(icon.trayIconPng('connected', 32, 'light')), '明暗两套字节不同')
 })
 
 test('未通状态：透明底深色模板火箭', () => {
@@ -103,40 +120,68 @@ test('未通状态：透明底深色模板火箭', () => {
   ok(s.r < 40 && s.g < 40 && s.b < 40, '模板为深色 avg=' + [s.r, s.g, s.b].map(v => v.toFixed(0)).join(','))
 })
 
-test('原生 64px 托盘素材：connected 与 normal 同源透明底，仅火箭染红', () => {
+test('原生 64px 托盘素材：connected 与 normal 同源，箭体保持剪影，仅左下火焰为红色；另有深色菜单栏白剪影版', () => {
   const cn = decodePng(fs.readFileSync(path.join(base, 'build/tray-connected.png')))
+  const cd = decodePng(fs.readFileSync(path.join(base, 'build/tray-connected-dark.png')))
   const nm = decodePng(fs.readFileSync(path.join(base, 'build/tray-normal.png')))
   eq([cn.w, cn.h], [64, 64], '64x64 素材')
   eq([nm.w, nm.h], [64, 64], '64x64 素材')
+  eq([cd.w, cd.h], [64, 64], '64x64 深色素材')
   eq(cn.px(0, 0)[3], 0, 'connected 左上透明')
   eq(nm.px(0, 0)[3], 0, 'normal 左上透明')
-  let red = 0, blue = 0, orange = 0, opaque = 0
+  let red = 0, blue = 0, opaque = 0, bodyRed = 0
   for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) {
-    const a = cn.px(x, y), b = nm.px(x, y)
+    const a = cn.px(x, y), b = nm.px(x, y), d = cd.px(x, y)
     eq(a[3], b[3], 'alpha 与 normal 一致')
+    eq(d[3], b[3], 'dark alpha 与 normal 一致')
+    if (b[3] >= 128) {
+      ok(b[0] < 40 && b[1] < 40 && b[2] < 40, 'normal 仍为深色剪影')
+    }
     if (a[3] < 128) continue
     opaque++
-    if (a[0] > 150 && a[1] < 110 && a[2] < 110) red++
+    if (a[0] > 150 && a[1] < 120 && a[2] < 120) { red++; if (!(x < 24 && y >= 44)) bodyRed++ }
     if (a[2] > 170 && a[2] > a[0] + 60) blue++
-    if (a[0] > 200 && a[1] > 90 && a[1] < 190 && a[2] < 90) orange++
   }
   ok(opaque > 1200, '不透明像素 ' + opaque)
-  ok(red > 1000, '红色火箭像素 ' + red)
+  ok(red > 80 && red < 450, '仅小火焰为红色像素 ' + red)
+  eq(bodyRed, 0, '火焰之外箭体不应染红 ' + bodyRed)
   ok(blue === 0, '无蓝色背景 ' + blue)
-  ok(orange > 30, '橙色尾焰保留 ' + orange)
-  ok(cn.px(32, 32)[0] > 220 && cn.px(32, 32)[1] < 90, '火箭主体为红色')
+  ok(cn.px(32, 32)[0] > 40 && cn.px(32, 32)[0] < 130 && cn.px(32, 32)[1] < 130, '浅色素材火箭主体为柔和灰（非纯黑）')
+  ok(cd.px(32, 32)[0] > 220 && cd.px(32, 32)[1] > 220 && cd.px(32, 32)[2] > 220, '深色素材火箭主体为白色')
 })
 
-test('两种状态图标不同且 TRAY_COLORS 语义为红/深色模板', () => {
+test('两种状态图标不同且 TRAY_COLORS 语义为火焰红/深色模板', () => {
   ok(!icon.trayIconPng('connected').equals(icon.trayIconPng('disconnected')), '两态字节不同')
-  eq(icon.TRAY_COLORS.connected, [255, 59, 48], 'connected 红')
+  eq(icon.TRAY_COLORS.connected, [255, 59, 48], 'connected 火焰红')
   eq(icon.TRAY_COLORS.disconnected, [0, 0, 0], 'disconnected 模板')
 })
 
-test('托盘状态判定与模板渲染：内核运行且有节点=connected(红)，否则 disconnected(模板)', () => {
+test('独立红色火焰叠层：透明底仅左下火焰有红色像素，供模板火箭叠加', () => {
+  const fl = decodePng(fs.readFileSync(path.join(base, 'build/tray-flame.png')))
+  eq([fl.w, fl.h], [64, 64], '64x64 火焰素材')
+  eq(fl.px(32, 32)[3], 0, '箭体位置透明')
+  let red = 0
+  for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) {
+    const [r, g, b, a] = fl.px(x, y); if (a < 128) continue
+    ok(x < 24 && y >= 44, '火焰区域在左下角')
+    ok(r > 180 && g < 120 && b < 120, '火焰像素为红色')
+    red++
+  }
+  ok(red > 100, '火焰像素数 ' + red)
+  const ui = fs.readFileSync(path.join(base, 'native/shell/AppUI.swift'), 'utf-8')
+  ok(ui.includes('img.isTemplate = true') && ui.includes('tray-flame.png'), '原生状态栏：模板火箭 + 独立红火焰叠层（自动跟随菜单栏灰白）')
+  ok(ui.includes('override func hitTest(_ point: NSPoint) -> NSView? { nil }'), '火焰叠层不拦截点击')
+  const ms = ui.indexOf('struct MainStatusIcon')
+  const iconSlice = ui.slice(ms, ui.indexOf('final class TabSelection', ms))
+  ok(iconSlice.length > 100 && !iconSlice.includes('Color.green'), '主窗口状态图标不再叠绿色圆点（火焰红即连接标识）')
+  ok(iconSlice.includes('Color.secondary'), '未连接主窗口图标为灰白次级色')
+})
+
+test('托盘状态判定与模板渲染：内核运行且有节点=connected(红火焰)，否则 disconnected(模板)', () => {
   ok(traySrc.includes("trayState.running && trayState.hasNode ? 'connected' : 'disconnected'"), 'currentTrayStatus 判定')
   ok(!traySrc.includes("return 'tun'"), '不再用 TUN 蓝色覆盖 LOGO 状态')
   ok(traySrc.includes('tray.setImage(trayIcon(st))'), '切换状态时设置整图')
+  ok(traySrc.includes('nativeTheme.shouldUseDarkColors'), '已连接图标按菜单栏明暗选黑/白剪影')
   ok(traySrc.includes("if (status === 'disconnected') img.setTemplateImage(true)"), '未连接使用系统模板渲染')
 })
 
