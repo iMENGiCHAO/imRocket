@@ -60,7 +60,13 @@ jobs:
           if (-not $exe) { throw 'iMrocket.exe not found in dist\win-unpacked' }
           $out = Join-Path $env:RUNNER_TEMP 'smoke-win.out'
           $err = Join-Path $env:RUNNER_TEMP 'smoke-win.err'
-          $p = Start-Process -FilePath $exe -ArgumentList '--smoke-test --disable-gpu' -PassThru -Wait -RedirectStandardOutput $out -RedirectStandardError $err
+          $p = Start-Process -FilePath $exe -ArgumentList '--smoke-test --disable-gpu' -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+          if (-not $p.WaitForExit(30000)) {
+            Get-Content $out -ErrorAction SilentlyContinue
+            Get-Content $err -ErrorAction SilentlyContinue
+            taskkill /PID $p.Id /T /F | Out-Null
+            throw 'smoke test did not exit within 30s'
+          }
           Get-Content $out -ErrorAction SilentlyContinue
           Get-Content $err -ErrorAction SilentlyContinue
           $text = (Get-Content $out -Raw -ErrorAction SilentlyContinue) + "`n" + (Get-Content $err -Raw -ErrorAction SilentlyContinue)
