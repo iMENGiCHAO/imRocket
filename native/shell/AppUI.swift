@@ -3877,7 +3877,7 @@ struct SettingsTabView: View {
                     row(icon: "bolt.fill", color: .orange) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("组内自动选优")
-                            Text("在当前分组内部自动选延迟最低的节点")
+                            Text("当前分组内自动选最快")
                                 .font(.system(size: 10.5)).foregroundStyle(.secondary)
                         }
                         Spacer()
@@ -3894,7 +3894,7 @@ struct SettingsTabView: View {
                     row(icon: "square.stack.3d.up.fill", color: .purple) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("跨组合并选优")
-                            Text("把所有策略组的节点合并候选，自动切到全局最快")
+                            Text("合并全部分组选全局最快")
                                 .font(.system(size: 10.5)).foregroundStyle(.secondary)
                         }
                         Spacer()
@@ -3912,7 +3912,7 @@ struct SettingsTabView: View {
                         row(icon: "pin.fill", color: .red) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("已固定节点")
-                                Text(pinnedNode + " · 不会自动跳转，保持出口 IP 稳定")
+                                Text(pinnedNode)
                                     .font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                             }
                             Spacer()
@@ -3926,13 +3926,11 @@ struct SettingsTabView: View {
                         }
                     }
                     divider
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(smartPickGroup && smartPickCross ? "组内 + 跨组同时开启：各组先选最快，主组再选全局最快；当前节点失效或明显变慢会自动切换（约 3 分钟巡检）。" : (smartPickGroup ? "仅组内选优：只在当前分组内挑最快，不会跨组。" : (smartPickCross ? "仅跨组合并选优：全部策略组节点作为一个候选池，选全局最快。" : "两项都关闭时只做手动一键选优；可在首页「智能选优」卡快速触发。")))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(smartPickGroup && smartPickCross ? "各组先选最快，再选全局最快。" : (smartPickGroup ? "仅在当前分组内自动选最快。" : (smartPickCross ? "全部分组一起选全局最快。" : "未开启自动选优，可手动固定节点。")))
                             .font(.system(size: 10.5)).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Text("手动点击任意节点会自动固定它，智能选优与自动巡检不会把它换走；点击「立即智能选优」或解除固定后恢复自动。")
+                        Text("点选节点即固定；点「智能选优」恢复自动。")
                             .font(.system(size: 10.5)).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
 
