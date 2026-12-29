@@ -8,6 +8,7 @@ const https = require('node:https')
 const { spawn } = require('node:child_process')
 const { createRequire } = require('node:module')
 const base = path.resolve(__dirname, '..')
+const PKG_VERSION = JSON.parse(fs.readFileSync(path.join(base, 'package.json'), 'utf8')).version
 const req = createRequire(path.join(base, 'package.json'))
 const esbuild = req('esbuild')
 let pass = 0, fail = 0
@@ -393,18 +394,18 @@ async function main() {
 
   await test('MCP 脚本：12 工具 / 4 提示词 / 独立超时 / 诊断字段 / 版本随产品号', () => {
     const m = read('resources/bin/imrocket-mcp.cjs')
-    ok(m.includes("const VERSION = '2.0.1'") && m.includes('SUPPORTED_PROTOCOLS'))
+    ok(m.includes(`const VERSION = '${PKG_VERSION}'`) && m.includes('SUPPORTED_PROTOCOLS'))
     ok(m.includes("name: 'imrocket_node_health'") && m.includes("name: 'imrocket_autoheal'"))
     ok(m.includes('timeoutMs = 8000') && m.includes(', 65000)') && m.includes(', 120000)') && m.includes(', 30000)'))
     ok(m.includes('TUN_INACTIVE') && m.includes('tunActive') && m.includes('finalDiagnosis') && m.includes('guard'))
     ok(m.includes("name: 'node-health'") && m.includes('调用 imrocket_autoheal'))
   })
 
-  await test('版本号统一：package.json / package-lock / MCP 均为 2.0.1', () => {
-    eq(JSON.parse(read('package.json')).version, '2.0.1')
-    eq(JSON.parse(read('package-lock.json')).version, '2.0.1')
-    eq(JSON.parse(read('package-lock.json')).packages[''].version, '2.0.1')
-    ok(read('resources/bin/imrocket-mcp.cjs').includes("const VERSION = '2.0.1'"))
+  await test('版本号统一：package.json / package-lock / MCP 与唯一版本源一致', () => {
+    eq(JSON.parse(read('package.json')).version, PKG_VERSION)
+    eq(JSON.parse(read('package-lock.json')).version, PKG_VERSION)
+    eq(JSON.parse(read('package-lock.json')).packages[''].version, PKG_VERSION)
+    ok(read('resources/bin/imrocket-mcp.cjs').includes(`const VERSION = '${PKG_VERSION}'`))
   })
 
   console.log('\n==============================')

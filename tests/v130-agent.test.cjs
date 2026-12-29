@@ -26,6 +26,7 @@ function loadBundle(entry) {
 const agent = loadBundle('src/main/agent-bridge.ts')
 const control = loadBundle('src/main/control-server.ts')
 const read = (rel) => fs.readFileSync(path.join(base, rel), 'utf-8')
+const PKG_VERSION = JSON.parse(read('package.json')).version
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'imrocket-v130-'))
 process.on('exit', () => { try { fs.rmSync(tmp, { recursive: true, force: true }) } catch {} })
 
@@ -185,7 +186,7 @@ async function main() {
 
   await test('MCP 脚本暴露 resources / prompts / diagnose 且版本 1.5.0', () => {
     const m = read('resources/bin/imrocket-mcp.cjs')
-    ok(m.includes("const VERSION = '2.0.1'"))
+    ok(m.includes(`const VERSION = '${PKG_VERSION}'`))
     ok(m.includes("method === 'resources/read'") && m.includes("method === 'prompts/get'"))
     ok(m.includes('imrocket://status') && m.includes('imrocket://nodes'))
     ok(m.includes('buildDiagnosis') && m.includes('imrocket_diagnose'))

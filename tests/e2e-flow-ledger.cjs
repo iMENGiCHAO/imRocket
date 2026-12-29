@@ -24,6 +24,7 @@ const { _electron: electron } = require('playwright-core')
 
 const ROOT = path.resolve(__dirname, '..')
 const MCP = path.join(ROOT, 'resources', 'bin', 'imrocket-mcp.cjs')
+const PKG_VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version
 
 let pass = 0, fail = 0
 const failures = []
@@ -354,7 +355,7 @@ async function launchApp(userData) {
     const mcp = spawnMcp({ IMROCKET_USER_DATA: userData, IMROCKET_SOCKET: path.join(userData, 'imrocket-control.sock') })
     try {
       const init = await mcp.call('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'e2e210', version: '1' } })
-      ok(init && init.result && init.result.serverInfo && init.result.serverInfo.version === '2.0.1', 'MCP initialize 版本 2.0.1')
+      ok(init && init.result && init.result.serverInfo && init.result.serverInfo.version === PKG_VERSION, `MCP initialize 版本 ${PKG_VERSION}`)
       mcp.notify('notifications/initialized')
       const list = await mcp.call('tools/list', {})
       const names = ((list.result && list.result.tools) || []).map((t) => t.name)

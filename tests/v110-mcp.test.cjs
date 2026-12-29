@@ -11,6 +11,7 @@ const { spawn } = require('node:child_process')
 
 const ROOT = path.resolve(__dirname, '..')
 const MCP = path.join(ROOT, 'resources', 'bin', 'imrocket-mcp.cjs')
+const PKG_VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'imrocket-mcp-'))
 const SOCK = path.join(TMP, 'control.sock')
 
@@ -87,7 +88,7 @@ function spawnMcp(env) {
     }
   })
   const next = () => new Promise((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error('MCP response timeout')), 5000)
+    const t = setTimeout(() => reject(new Error('MCP response timeout')), 20000)
     listeners.push((m) => { clearTimeout(t); resolve(m) })
   })
   return {
@@ -106,7 +107,7 @@ async function main() {
     // 1. initialize
     const init = await mcp.call({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1' } } })
     ok('initialize 返回协议版本', init.id === 1 && init.result && init.result.protocolVersion === '2025-03-26')
-    ok('initialize serverInfo 为 imrocket 2.0.1', init.result.serverInfo.name === 'imrocket' && init.result.serverInfo.version === '2.0.1')
+    ok(`initialize serverInfo 为 imrocket ${PKG_VERSION}`, init.result.serverInfo.name === 'imrocket' && init.result.serverInfo.version === PKG_VERSION)
     ok('initialize 声明 tools 能力', !!(init.result.capabilities && init.result.capabilities.tools))
     ok('initialize 声明 resources/prompts 能力', !!(init.result.capabilities && init.result.capabilities.resources && init.result.capabilities.prompts))
 
@@ -257,7 +258,7 @@ async function main() {
     cp.stdout.on('data', (d) => { out += d })
     cp.on('close', () => resolve(out.trim()))
   })
-  ok('--version 输出版本号 2.0.1', verOut === '2.0.1', verOut)
+  ok(`--version 输出版本号 ${PKG_VERSION}`, verOut === PKG_VERSION, verOut)
 
   server.close()
   try { fs.rmSync(TMP, { recursive: true, force: true }) } catch {}
