@@ -101,6 +101,11 @@ if (isStudio) {
   }
 }
 
+// Electron 桌面端支持 IMROCKET_USER_DATA 指定隔离数据目录（便携运行 / 自动化验收 / 多环境调试）
+if (!isStudio && String(process.env.IMROCKET_USER_DATA || '').trim()) {
+  try { app.setPath('userData', String(process.env.IMROCKET_USER_DATA).trim()) } catch { /* ignore */ }
+}
+
 let win: BrowserWindow | null = null
 let snapshotStore: SnapshotStore | null = null
 /** 最近一次写盘后配置里实际可用的节点数：0 时绝不自动接管系统代理或开启 TUN，避免把整机流量导向空代理 */

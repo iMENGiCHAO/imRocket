@@ -67,9 +67,10 @@ let lastLockWarnAt = 0
 function nativeFlowSamplerActive(): boolean {
   try {
     const f = path.join(app.getPath('userData'), 'flow-ledger', '.sampler.lock')
+    // 没有锁文件是常态（Electron 桌面端 / 首次启动），直接返回 false，不当作异常刷日志
+    if (!fs.existsSync(f)) return false
     return Date.now() - fs.statSync(f).mtimeMs < 15000
   } catch (e) {
-    // 没有锁文件是常态，最多每 60 秒落一次日志，避免刷屏
     const now = Date.now()
     if (now - lastLockWarnAt > 60000) { lastLockWarnAt = now; console.error('[flow-ledger] 检查原生采样锁失败:', e) }
     return false

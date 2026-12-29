@@ -160,7 +160,7 @@ jobs:
         run: |
           set -euo pipefail
           ls -la dist
-          gh release upload "$TAG" dist/iMrocket-*-linux-x64.AppImage dist/iMrocket-*-linux-*.tar.gz dist/iMrocket-*-linux-*.deb --repo "$REPO" --clobber
+          gh release upload "$TAG" dist/iMrocket-*-linux-*.AppImage dist/iMrocket-*-linux-*.tar.gz dist/iMrocket-*-linux-*.deb --repo "$REPO" --clobber
           gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[] | "\(.name) \(.size)"'
 
   finalize-manifest:

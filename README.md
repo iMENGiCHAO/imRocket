@@ -34,7 +34,7 @@
 | --- | --- | --- |
 | **macOS 13+** | Universal（Intel + Apple Silicon） | [iMrocket-2.0.4-universal.dmg](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.4-universal.dmg) |
 | **Windows 10/11** | x64 | [安装包 setup.exe](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.4-win-x64-setup.exe) · [便携版 zip](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.4-win-x64.zip) |
-| **Linux** | x64 | [AppImage](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.4-linux-x64.AppImage) · deb / tar.gz 见 [Releases](https://github.com/iMENGiCHAO/imRocket/releases/latest) |
+| **Linux** | x64 | [AppImage](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.4-linux-x86_64.AppImage) · [deb](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.4-linux-amd64.deb) · [tar.gz](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.4-linux-x64.tar.gz) |
 
 安装提示：
 
