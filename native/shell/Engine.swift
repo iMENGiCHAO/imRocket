@@ -204,10 +204,48 @@ final class NativeEngine: NSObject, ObservableObject {
         return d
     }
 
+    private var settingsLockPath: String { userData + "/settings.lock" }
+
+    /// 与 Node 侧 withFileLock 使用同一把 O_CREAT|O_EXCL 锁文件：原生壳 / 常驻 worker / Studio 串行写 settings.json
+    private func acquireSettingsFileLock() -> Int32 {
+        let deadline = Date().addingTimeInterval(3.0)
+        while true {
+            let fd = open(settingsLockPath, O_CREAT | O_EXCL | O_WRONLY, 0o600)
+            if fd >= 0 {
+                let payload = "\(getpid()) \(Int(Date().timeIntervalSince1970 * 1000))\n"
+                _ = payload.withCString { write(fd, $0, strlen($0)) }
+                return fd
+            }
+            if errno != EEXIST { return -1 }
+            if let attrs = try? FileManager.default.attributesOfItem(atPath: settingsLockPath),
+               let mtime = attrs[.modificationDate] as? Date, Date().timeIntervalSince(mtime) > 8.0 {
+                try? FileManager.default.removeItem(atPath: settingsLockPath)
+                continue
+            }
+            if Date() >= deadline { return -1 }
+            usleep(15000)
+        }
+    }
+
+    private func releaseSettingsFileLock(_ fd: Int32) {
+        guard fd >= 0 else { return }
+        close(fd)
+        try? FileManager.default.removeItem(atPath: settingsLockPath)
+    }
+
+    private func invalidateSettingsCache() {
+        settingsCacheLock.lock()
+        settingsCache = nil
+        settingsCacheLock.unlock()
+    }
+
     func updateSettings(_ patch: [String: Any]) -> [String: Any] {
         settingsWriteLock.lock()
         defer { settingsWriteLock.unlock() }
-        var s = settings()
+        let fileLock = acquireSettingsFileLock()
+        defer { releaseSettingsFileLock(fileLock) }
+        // 锁内必须重新读盘：settings() 的 mtime 缓存可能已被其他进程改写，拿旧缓存合并会覆盖别人的字段
+        var s = JSONFile.readDict(settingsPath)
         for (k, v) in patch { s[k] = v }
         _ = JSONFile.write(settingsPath, s, permissions: 0o600)
         let attrs = try? FileManager.default.attributesOfItem(atPath: settingsPath)
@@ -2534,11 +2572,22 @@ final class NativeEngine: NSObject, ObservableObject {
     }
 
     /// Studio 保存设置后委托原生壳应用：统一由原生壳重建配置并热载/重启/切 TUN，Studio 绝不直接操作内核进程与系统代理。
-    private func applyExternalSettingsSync(restart: Bool) -> (Bool, String) {
+    private func applyExternalSettingsSync(restart: Bool, reload: Bool = true) -> (Bool, String) {
+        // 外部进程刚写完 settings.json：先清 mtime 缓存强制读盘，避免相同时间戳粒度下读到旧值
+        invalidateSettingsCache()
         let s = settings()
         let newMode = ((s["mode"] as? String) ?? "rule").lowercased()
         if ["rule", "global", "direct", "scene"].contains(newMode) {
             lock.lock(); mode = newMode; lock.unlock()
+        }
+        if !reload {
+            // 纯显示设置（主题/语言/布局等）：只刷新设置缓存与界面，不重建配置、不热重载内核
+            DispatchQueue.main.async { [weak self] in
+                self?.dataRevision += 1
+                self?.onSettingsChanged?()
+            }
+            refreshUIFlags()
+            return (true, "")
         }
         DispatchQueue.main.async { [weak self] in self?.onSettingsChanged?() }
         let built = runWorkerRaw(["rebuild"], timeout: 100)
@@ -3399,7 +3448,9 @@ final class NativeEngine: NSObject, ObservableObject {
                 let applied = ok ? (coreRunning ? hotReloadOrRestart() : true) : false
                 return (applied ? 200 : 500, ["ok": applied, "message": applied ? "" : lastErrorSnapshot()])
             case "apply-settings":
-                let r = applyExternalSettingsSync(restart: params["restart"] == "1" || params["restart"] == "true")
+                let rv = (params["reload"] ?? "1").lowercased()
+                let reload = !(rv == "0" || rv == "false")
+                let r = applyExternalSettingsSync(restart: params["restart"] == "1" || params["restart"] == "true", reload: reload)
                 return (r.0 ? 200 : 500, ["ok": r.0, "message": r.1])
             case "tun":
                 let raw = (params["enable"] ?? params["value"] ?? (segs.count > 1 ? segs[1] : "0")).lowercased()

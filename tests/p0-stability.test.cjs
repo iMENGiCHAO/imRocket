@@ -16,10 +16,11 @@ function test(name, fn) {
   return Promise.resolve().then(fn).then(() => { pass++; console.log('  PASS ' + name) },
     (e) => { fail++; failures.push(name + ': ' + e.message); console.log('  FAIL ' + name + ' -> ' + e.message) })
 }
-function loadBundle(entry) {
+function loadBundle(entry, userDataDir) {
   const out = esbuild.buildSync({ entryPoints: [path.join(base, entry)], bundle: true, write: false, format: 'cjs', platform: 'node', logLevel: 'silent', external: ['electron'] }).outputFiles[0].text
   const m = { exports: {} }
-  const stubbedReq = (id) => id === 'electron' ? { app: { getPath: () => os.tmpdir() } } : require(id)
+  const dir = userDataDir || os.tmpdir()
+  const stubbedReq = (id) => id === 'electron' ? { app: { getPath: () => dir } } : require(id)
   vm.runInThisContext('(function(exports,module,require){' + out + '\n})')(m.exports, m, stubbedReq)
   return m.exports
 }
@@ -130,6 +131,43 @@ async function main() {
     ok(worker.includes('startNativeFlowSampler') && streams.includes('nativeFlowSamplerActive'), 'worker 采样与 Studio 锁去重')
     ok(eng.includes('syncTunKillSwitch') && eng.includes('KILLSWITCH 1') && eng.includes('KILLSWITCH 0'), '原生壳同步 pf 级 TUN kill switch')
     ok(eng.includes('uiKillswitchActive'), '原生 UI 断网保护徽标更新')
+  })
+
+  await test('设置损坏自动从 .bak 恢复；updateSettings 合并写入不丢字段', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'imr-store-'))
+    const store = loadBundle('src/main/store.ts', dir)
+    fs.writeFileSync(path.join(dir, 'settings.json'), '{半截坏文件')
+    fs.writeFileSync(path.join(dir, 'settings.json.bak'), JSON.stringify({ schemaVersion: 999, mixedPort: 18897, theme: 'dark' }))
+    const recovered = store.loadSettings()
+    eq(recovered.mixedPort, 18897, '应从 .bak 恢复 mixedPort')
+    eq(recovered.theme, 'dark', '应从 .bak 恢复 theme')
+    ok(!fs.readFileSync(path.join(dir, 'settings.json'), 'utf-8').startsWith('{半截'), '损坏的主文件应被修复')
+    store.updateSettings((cur) => ({ ...cur, pinnedNode: 'NodeX' }))
+    store.updateSettings((cur) => ({ ...cur, theme: 'light' }))
+    const after = store.loadSettings()
+    eq(after.theme, 'light'); eq(after.pinnedNode, 'NodeX', '两次独立更新不能互相覆盖')
+    ok(!fs.existsSync(path.join(dir, 'settings.lock')), '设置锁应释放')
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+
+  await test('设置同步分类：纯显示字段不重建内核，运行时/未知字段必须重载', () => {
+    const sync = loadBundle('src/main/settings-sync.ts')
+    ok(sync.settingsPatchNeedsNativeReload({ theme: 'dark', wideLayout: false, lang: 'en' }) === false, '纯 UI 字段不应触发内核重载')
+    ok(sync.settingsPatchNeedsNativeReload({ mode: 'global' }) === true, 'mode 必须重载')
+    ok(sync.settingsPatchNeedsNativeReload({ tun: { enable: true } }) === true, 'tun 必须重载')
+    ok(sync.settingsPatchNeedsNativeReload({ unknownFutureKey: 1 }) === true, '未知字段保守重载')
+    ok(sync.settingsPatchNeedsNativeApply({}) === false, '空补丁不调用原生壳')
+    const idx = read('src/main/index.ts')
+    ok(idx.includes("reload: settingsPatchNeedsNativeReload(patch) ? '1' : '0'"), 'Studio settings:set 传递 reload 参数')
+    ok(idx.includes('settingsPatchNeedsNativeApply') && idx.includes('saveSettings(prevSnapshot)'), '设置应用失败有回滚')
+  })
+
+  await test('源码接线：原生壳设置文件锁 + 纯 UI 快路径 + worker 原子回滚/退出收尾', () => {
+    const eng = read('native/shell/Engine.swift')
+    const worker = read('src/worker/index.ts')
+    ok(eng.includes('acquireSettingsFileLock') && eng.includes('O_CREAT | O_EXCL') && eng.includes('invalidateSettingsCache'), '原生壳共享 settings.lock 并清缓存')
+    ok(eng.includes('reload: Bool = true') && eng.includes('if !reload {') && eng.includes('let reload = !(rv == "0"'), '原生壳支持 reload=0 快路径')
+    ok(worker.includes('updateSettings((fresh') && worker.includes('writeFileAtomic(subsFile') && worker.includes('sampler?.stop()'), 'worker 使用锁内合并/原子回滚/退出结算采样')
   })
 
   console.log(`\nPASS=${pass} FAIL=${fail}${fail ? '\n' + failures.join('\n') : ''}`)

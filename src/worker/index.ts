@@ -4,15 +4,17 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
-import { loadSettings, saveSettings } from '../main/store'
+import { loadSettings, updateSettings } from '../main/store'
 import { loadSubs, saveSubContent, proxyMeta, parseSubscriptionText } from '../main/subscription'
 import { applyNodePatch, getNodeDetail } from '../main/node-edit'
+import { syncSettingsNodeRefs } from '../main/node-refs'
 import { writeConfigValidated } from '../main/config-build'
 import { addSubscriptionCore, refreshSubscriptionCore, updateSubscriptionsCore, fetchFreeSourceText, updateSubscriptionMetaCore } from '../main/sub-ops'
 import { ensureGeoData, ensurePersistentHelperForCurrentSettings, apiRequestRaw, configPath, getControllerPort, getControllerSecret, setControllerPort, setKernel, setMixedPort } from '../main/core'
 import { fetchFreePool, buildFreeSubContent, filterByDelay, resolveFreeSources, normalizeFreeSources, isAllowedFreeSourceUrl, probeDelaysStrict, FREE_NODE_SOURCES, FREE_POOL_SUB_ID, FREE_POOL_SUB_NAME } from '../main/free-nodes'
 import { DEFAULT_MIXED_PORT, DEFAULT_DELAY_TEST_URL } from '../main/defaults'
 import { startNativeFlowSampler } from './native-flow-sampler'
+import { writeFileAtomic } from '../main/atomic-file'
 
 function argVal(args: string[], key: string, def = ''): string {
   const i = args.indexOf(key)
@@ -38,10 +40,11 @@ function appUserData(): string {
 function withSubsRollback<T>(fn: () => Promise<T>): Promise<T> {
   const f = subsFilePath()
   const existed = fs.existsSync(f)
-  const before = existed ? fs.readFileSync(f) : null
+  const before = existed ? fs.readFileSync(f, 'utf-8') : null
   return fn().catch((err) => {
     try {
-      if (existed && before) fs.writeFileSync(f, before)
+      // 回滚也必须原子写：普通 writeFileSync 写到一半崩溃会留下半截订阅文件
+      if (existed && before !== null) writeFileAtomic(f, before)
       else if (fs.existsSync(f)) fs.unlinkSync(f)
     } catch { /* 尽力回滚 */ }
     throw err
@@ -91,7 +94,7 @@ async function runCommand(args: string[]): Promise<any> {
     } catch (e: any) {
       // 新内容能解析但内核预校验失败：回滚订阅内容，保留旧配置可用
       try {
-        if (existedBefore && beforeBytes) fs.writeFileSync(subsFile, beforeBytes)
+        if (existedBefore && beforeBytes) writeFileAtomic(subsFile, beforeBytes.toString('utf-8'))
         else if (fs.existsSync(subsFile)) fs.unlinkSync(subsFile)
       } catch { /* 尽力回滚 */ }
       throw e
@@ -170,12 +173,18 @@ async function runCommand(args: string[]): Promise<any> {
     try { patch = JSON.parse(argVal(args, '--patch', '{}')) } catch { return { ok: false, message: '节点修改参数不是合法 JSON' } }
     const r = await withSubsRollback(async () => {
       const subs = loadSubs()
-      const st = loadSettings()
+      const st = loadSettings() as any
       const res = applyNodePatch(subs, st, name, patch)
       if (!res.ok) return res
-      // 先按内存里的新设置/新订阅构建并预校验配置；校验失败直接抛错，不落盘任何文件
+      // 配置预校验会启动内核 -t，耗时不确定：不要占着 settings.lock，避免原生壳等待超时
       const built = writeConfigValidated(st, subs)
-      if (res.renamed) saveSettings(st)
+      if (res.renamed) {
+        // 改名涉及 settings 引用同步：用 updateSettings 在锁内读最新设置再同步，避免覆盖原生壳刚写入的字段
+        updateSettings((fresh: any) => {
+          syncSettingsNodeRefs(fresh, { from: res.oldName ?? name, to: res.name as string }, new Set<string>())
+          return fresh
+        })
+      }
       saveSubContent(subs)
       return { ...res, proxyCount: built.proxyCount, configChanged: built.changed, configPath: built.path }
     })
@@ -199,7 +208,6 @@ async function runCommand(args: string[]): Promise<any> {
     }
   }
   if (cmd === 'free-save-sources') {
-    const st: any = loadSettings()
     const rawJson = argVal(args, '--json')
     const hasDelay = args.includes('--max-delay')
     const nextDelay = Math.max(0, Number(argVal(args, '--max-delay', '0')) || 0)
@@ -216,21 +224,25 @@ async function runCommand(args: string[]): Promise<any> {
         seen.add(url)
       }
       const next = normalizeFreeSources(raw)
-      st.freePool = { ...(st.freePool || {}), sources: next, ...(hasDelay ? { maxDelayMs: nextDelay } : {}) }
-      saveSettings(st)
-      return { ok: true, sources: next, maxDelayMs: Number(st.freePool.maxDelayMs) || 0 }
+      // 只合并 freePool，不能在写盘时覆盖原生壳刚写入的 pinnedNode / sysProxyOn 等字段
+      const saved: any = updateSettings((cur: any) => ({
+        ...cur,
+        freePool: { ...(cur.freePool || {}), sources: next, ...(hasDelay ? { maxDelayMs: nextDelay } : {}) }
+      }))
+      return { ok: true, sources: next, maxDelayMs: Number(saved.freePool?.maxDelayMs) || 0 }
     }
     if (hasDelay) {
-      st.freePool = { ...(st.freePool || {}), maxDelayMs: nextDelay }
-      saveSettings(st)
+      updateSettings((cur: any) => ({ ...cur, freePool: { ...(cur.freePool || {}), maxDelayMs: nextDelay } }))
       return { ok: true, maxDelayMs: nextDelay }
     }
     return { ok: false, error: '缺少免费源列表参数' }
   }
   if (cmd === 'free-reset-sources') {
-    const st: any = loadSettings()
-    if (st.freePool) delete st.freePool.sources
-    saveSettings(st)
+    const st: any = updateSettings((cur: any) => {
+      const next = { ...cur, freePool: { ...(cur.freePool || {}) } }
+      if (next.freePool) delete next.freePool.sources
+      return next
+    })
     return { ok: true, sources: resolveFreeSources(st).map((x) => ({ ...x })) }
   }
   if (cmd === 'free-test-source') {
@@ -251,11 +263,10 @@ async function runCommand(args: string[]): Promise<any> {
   if (cmd === 'free-pool') {
     const maxDelayMs = Number(argVal(args, '--max-delay', '0')) || 0
     await ensureGeoData()
-    const st = loadSettings()
-    // 记住用户选择的延迟过滤阈值，下次打开或采集时保持一致
-    if ((Number((st as any).freePool?.maxDelayMs) || 0) !== maxDelayMs) {
-      ;(st as any).freePool = { ...((st as any).freePool || {}), maxDelayMs }
-      saveSettings(st)
+    let st: any = loadSettings()
+    // 记住用户选择的延迟过滤阈值，下次打开或采集时保持一致（只在设置锁内改 freePool，不覆盖其它字段）
+    if ((Number(st.freePool?.maxDelayMs) || 0) !== maxDelayMs) {
+      st = updateSettings((cur: any) => ({ ...cur, freePool: { ...(cur.freePool || {}), maxDelayMs } }))
     }
     // 先同步控制器端口与内核种类：否则 apiGet/重载默认打 9090（打到别的实例或连接拒绝）
     setControllerPort(Number(st.controllerPort) || 9090)
@@ -396,7 +407,8 @@ async function runCommand(args: string[]): Promise<any> {
  *  只承接毫秒级配置/读取类命令，避免每次点击都冷启动 Electron Studio；长任务仍走一次性 worker 隔离。 */
 async function serve(): Promise<void> {
   // 原生壳常驻 worker 兼做流量账本采样：不依赖 Studio 打开也能持续落账与补进程归因
-  try { startNativeFlowSampler(process.env.IMROCKET_USER_DATA || appUserData()) } catch (e) { console.error('[native-flow] 启动失败:', e) }
+  let sampler: ReturnType<typeof startNativeFlowSampler> | null = null
+  try { sampler = startNativeFlowSampler(process.env.IMROCKET_USER_DATA || appUserData()) } catch (e) { console.error('[native-flow] 启动失败:', e) }
   const readline = require('node:readline') as typeof import('node:readline')
   const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
   let chain: Promise<void> = Promise.resolve()
@@ -417,7 +429,10 @@ async function serve(): Promise<void> {
       }
     })
   })
-  rl.on('close', () => { chain.then(() => process.exit(0)) })
+  rl.on('close', () => {
+    // 退出前先结算在表连接并清掉采样锁，避免最后一批流量丢失和锁文件残留
+    chain.then(() => { try { sampler?.stop() } catch { /* ignore */ } }).then(() => process.exit(0))
+  })
 }
 
 const argv = process.argv.slice(2)

@@ -1,6 +1,6 @@
 import { app } from 'electron'
 import fs from 'node:fs'
-import { writeWithBackup } from './atomic-file'
+import { writeWithBackup, writeFileAtomic, backupPathOf, withFileLock } from './atomic-file'
 import { migrateSettings } from './settings-migrate'
 import type { NetScene } from './net-scenes'
 import { DEFAULT_MUX_SETTINGS, normalizeMuxSettings, normalizeSubHeaders, sanitizeUserAgent, type MuxSettings } from './request-options'
@@ -317,13 +317,17 @@ export const DEFAULTS: Settings = {
 
 const file = (): string => path.join(app.getPath('userData'), 'settings.json')
 
-export function loadSettings(): Settings {
+function loadSettingsCore(insideLock = false): Settings {
   try {
     const raw = JSON.parse(fs.readFileSync(file(), 'utf-8'))
     // 应用升级后旧配置自动迁移到当前 schema（只加字段/改语义/删废弃项，不丢用户数据）
     const mig = migrateSettings(raw)
     if (mig.changed) {
-      try { saveSettings({ ...DEFAULTS, ...mig.settings } as unknown as Settings) } catch { /* 迁移落盘失败不阻断启动 */ }
+      const migrated = { ...DEFAULTS, ...mig.settings } as unknown as Settings
+      try {
+        if (insideLock) saveSettingsCore(migrated)
+        else saveSettings(migrated)
+      } catch { /* 迁移落盘失败不阻断启动 */ }
     }
     const dns = { ...DEFAULTS.dns, ...(mig.settings.dns || {}) }
     const tun = { ...DEFAULTS.tun, ...(mig.settings.tun || {}) }
@@ -372,13 +376,51 @@ export function loadSettings(): Settings {
     // 主题固定跟随系统（用户要求：不弄配色，浅深跟随系统）；自定义配色已废弃
     if (typeof merged.currentScene !== 'string' || !merged.scenes.some(x => x.id === merged.currentScene)) merged.currentScene = DEFAULTS.currentScene
     return merged
-  } catch {
+  } catch (e: any) {
+    // 主设置损坏/半写：优先从 .bak 自动恢复，不能静默回到默认值把用户配置冲掉
+    try {
+      const bak = backupPathOf(file())
+      if (fs.existsSync(bak)) {
+        const raw = JSON.parse(fs.readFileSync(bak, 'utf-8'))
+        console.error('[store] settings.json 无法读取，已从备份恢复:', e?.message || e)
+        const repaired = JSON.stringify(raw, null, 2) + '\n'
+        if (insideLock) writeFileAtomic(file(), repaired)
+        else withFileLock(settingsLockFile(), () => writeFileAtomic(file(), repaired))
+        return loadSettingsCore(insideLock)
+      }
+    } catch (be) {
+      console.error('[store] 备份恢复失败，使用默认设置:', be)
+    }
     return JSON.parse(JSON.stringify(DEFAULTS))
   }
 }
 
-export function saveSettings(s: Settings): void {
+function saveSettingsCore(s: Settings): void {
   fs.mkdirSync(path.dirname(file()), { recursive: true })
   // 原子写 + 备份：写到一半崩溃也不会留下半截 JSON（配置损坏会导致内核起不来 → 断网）
   writeWithBackup(file(), JSON.stringify(s, null, 2) + '\n')
 }
+
+function settingsLockFile(): string {
+  return path.join(app.getPath('userData'), 'settings.lock')
+}
+
+export function loadSettings(): Settings {
+  return loadSettingsCore(false)
+}
+
+export function saveSettings(s: Settings): void {
+  // 跨进程互斥：原生壳 / 常驻 worker / Studio 同时写 settings.json 时排队，避免最后一次写覆盖别人的改动
+  withFileLock(settingsLockFile(), () => saveSettingsCore(s))
+}
+
+/** 在跨进程锁内做「读最新设置 → 修改 → 写回」，禁止调用方在回调里 await 异步任务 */
+export function updateSettings(mutator: (cur: Settings) => Settings): Settings {
+  return withFileLock(settingsLockFile(), () => {
+    const cur = loadSettingsCore(true)
+    const next = mutator(cur)
+    saveSettingsCore(next)
+    return next
+  })
+}
+

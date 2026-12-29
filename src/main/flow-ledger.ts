@@ -471,7 +471,7 @@ export class FlowLedger {
     const day = localDayKey(rec.endAt)
     try {
       fs.mkdirSync(this.dir, { recursive: true })
-      fs.appendFileSync(path.join(this.dir, day + '.jsonl'), JSON.stringify(rec) + '\n', 'utf-8')
+      fs.appendFileSync(path.join(this.dir, day + '.jsonl'), JSON.stringify(rec) + '\n', { encoding: 'utf-8', mode: 0o600 })
     } catch {
       return false
     }

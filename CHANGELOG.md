@@ -1,5 +1,22 @@
 # Changelog
 
+## 2026-12-29 — UI/交互体验与隐私护栏（订阅脱敏 · 底栏安全区 · 无障碍）
+
+- **订阅/源链接脱敏**：原生 `SubCard`（SwiftUI）与 Studio 免费源列表都不再裸展示完整 URL；展示改为 `host + 截断 path + ?•••`，token 等敏感参数不入列表，完整链接仍可通过「复制订阅链接 / 编辑订阅」获取。
+- **悬浮底栏安全区**：紧凑窗口 `CompactShellHost` 从 ZStack overlay 改为 `.safeAreaInset(edge: .bottom)`，内容自动避让，不再用硬编码 92/96 底 padding（各页统一回到 12pt 收尾留白）；解决末行被胶囊压住/半透明穿透。
+- **无障碍补齐**：底栏 5 个 tab 按钮与收缩态主页胶囊增加 `accessibilityLabel` / `accessibilityAddTraits(.isSelected)`。
+- **清理死导入**：`src/worker/index.ts` 未使用的 `saveSettings` 导入移除；并修复并行重构后 worker 的 `withSettingsLock` / `syncSettingsNodeRefs` 旧导入（改用 `updateSettings` + `node-refs`）。
+- **门禁修复**：`source-invariants` 死导出扫描语料纳入 `src/worker`，避免 worker 独有引用被误判为死导出；新增 `tests/ui-sprint-2026-12-29.test.cjs`（13 断言）保护上述改动。
+
+## 2026-12-29 — 底层架构审计：设置单一事实来源与资源收尾
+
+- 新增跨进程文件锁 `withFileLock`：原生壳 / 常驻 worker / Studio 写 settings.json 统一排队，锁内读最新值合并写回，修复多进程互相覆盖设置。
+- settings.json 损坏时自动从 `.bak` 原子恢复；备份改为原子写，避免主备同时损坏。
+- Studio 纯显示设置（主题 / 语言 / 布局等）改走原生 `reload=0` 快路径，不再触发配置重建与内核热重载；原生应用失败自动回滚设置快照。
+- worker 节点改名改为锁内引用合并、预校验不再长时间持锁；订阅回滚改为原子写；自然退出结算在线流量并清理采样锁。
+- 审计日志超过 2MB 自动压回最近 2000 条；流量账本/审计/活动记录写入权限收紧为 0600。
+- 新增 `docs/ARCHITECTURE-AUDIT-2026-12-29.md`，记录问题、取舍、公开资料参考与未完成边界。
+
 ## 2026-12-29 — 稳定性加固与审计跟进
 
 - 原生壳常驻 worker 新增流量账本采样（每秒 `/connections` 结算 + lsof 源端口进程归因），Studio 主进程检测采样锁去重；真机账本已产出 `process=curl` / `process=iMrocketN` 的非空归因记录。

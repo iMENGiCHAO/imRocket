@@ -156,13 +156,16 @@ export function startNativeFlowSampler(userData: string, intervalMs = 1000): Nat
   if (typeof timer.unref === 'function') timer.unref()
   void tick()
 
+  const onExit = (): void => { try { fs.unlinkSync(lockFile) } catch { /* ignore */ } }
   const stop = (): void => {
+    if (stopped) return
     stopped = true
     if (timer) clearInterval(timer)
     timer = null
+    try { process.removeListener('exit', onExit) } catch { /* ignore */ }
     flush(Date.now())
     try { fs.unlinkSync(lockFile) } catch { /* 锁文件可能已不存在 */ }
   }
-  process.once('exit', () => { try { fs.unlinkSync(lockFile) } catch { /* ignore */ } })
+  process.once('exit', onExit)
   return { stop, tick }
 }

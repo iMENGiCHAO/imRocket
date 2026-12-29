@@ -141,7 +141,7 @@ export class ActivityStore {
   private append(rec: ActivityRecord): void {
     try {
       fs.mkdirSync(path.dirname(this.file), { recursive: true })
-      fs.appendFileSync(this.file, serialize(rec) + '\n', 'utf-8')
+      fs.appendFileSync(this.file, serialize(rec) + '\n', { encoding: 'utf-8', mode: 0o600 })
     } catch (e) { console.error('[activity] 写盘失败:', e) }
   }
 
@@ -150,7 +150,7 @@ export class ActivityStore {
     try {
       const all = this.readAll()
       const text = all.map(serialize).join('\n') + (all.length ? '\n' : '')
-      fs.writeFileSync(this.file, text, 'utf-8')
+      fs.writeFileSync(this.file, text, { encoding: 'utf-8', mode: 0o600 })
       this.seenHosts.clear()
       for (const r of all) if (r.t === 'visit') this.seenHosts.add(r.host)
     } catch { /* 忽略 */ }
@@ -158,7 +158,7 @@ export class ActivityStore {
 
   /** 清空 */
   clear(): void {
-    try { fs.writeFileSync(this.file, '', 'utf-8') } catch { /* 忽略 */ }
+    try { fs.writeFileSync(this.file, '', { encoding: 'utf-8', mode: 0o600 }) } catch { /* 忽略 */ }
     this.seenHosts.clear()
     this.loaded = true
   }

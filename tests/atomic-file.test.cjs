@@ -14,7 +14,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'xhj-atomic-'))
 const src = fs.readFileSync(path.join(base, 'src/main/atomic-file.ts'), 'utf-8')
 fs.writeFileSync(path.join(tmp, 'atomic-file.ts'), src)
 esbuild.buildSync({ entryPoints: [path.join(tmp, 'atomic-file.ts')], bundle: true, platform: 'node', format: 'cjs', outfile: path.join(tmp, 'af.cjs'), nodePaths: [path.join(base, 'node_modules')] })
-const { writeFileAtomic, writeJsonAtomic, writeWithBackup, restoreBackup, backupPathOf } = require(path.join(tmp, 'af.cjs'))
+const { writeFileAtomic, writeJsonAtomic, writeWithBackup, restoreBackup, backupPathOf, withFileLock } = require(path.join(tmp, 'af.cjs'))
 
 let pass = 0, fail = 0;
 const failures = [];
@@ -107,6 +107,34 @@ function ok(v, msg) { if (!v) throw new Error(msg || 'expected truthy'); }
       JSON.parse(fs.readFileSync(p, 'utf-8')); // 读回必须能解析
     }
     ok(true);
+  });
+
+  console.log('\n== D. 跨进程文件锁（settings 并发写保护）==');
+  await test('两个子进程在锁内各加 25 次，最终计数必须是 50（不丢更新）', async () => {
+    const lock = path.join(tmp, 'counter.lock');
+    const data = path.join(tmp, 'counter.json');
+    writeJsonAtomic(data, { n: 0 });
+    const { spawn } = require('node:child_process');
+    const code = "const fs=require('fs');const {withFileLock,writeJsonAtomic}=require(" + JSON.stringify(path.join(tmp, 'af.cjs')) + ");" +
+      "for(let i=0;i<25;i++){withFileLock(" + JSON.stringify(lock) + ",()=>{const o=JSON.parse(fs.readFileSync(" + JSON.stringify(data) + ",'utf8'));" +
+      "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,3);writeJsonAtomic(" + JSON.stringify(data) + ",{n:o.n+1});});}";
+    const kids = [0, 1].map(() => new Promise((resolve, reject) => {
+      const c = spawn(process.execPath, ['-e', code], { stdio: 'inherit' });
+      c.on('exit', (n) => n === 0 ? resolve() : reject(new Error('child exit ' + n)));
+    }));
+    await Promise.all(kids);
+    const final = JSON.parse(fs.readFileSync(data, 'utf-8'));
+    ok(final.n === 50, '并发丢更新: n=' + final.n);
+    ok(!fs.existsSync(lock), '锁文件未释放');
+  });
+  await test('进程崩溃遗留的过期锁会被自动回收', async () => {
+    const lock = path.join(tmp, 'stale.lock');
+    fs.writeFileSync(lock, '99999', { mode: 0o600 });
+    const old = new Date(Date.now() - 60_000);
+    fs.utimesSync(lock, old, old);
+    const got = withFileLock(lock, () => 'ok', { timeoutMs: 1000, staleMs: 1000 });
+    ok(got === 'ok', '过期锁未回收');
+    ok(!fs.existsSync(lock), '回收后锁文件未清理');
   });
 
   console.log('\n==============================');

@@ -15,6 +15,64 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
+function sleepSync(ms: number): void {
+  if (ms <= 0) return
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+  } catch {
+    const end = Date.now() + ms
+    while (Date.now() < end) { /* 极端环境无 SharedArrayBuffer 时忙等兜底 */ }
+  }
+}
+
+export interface FileLockOptions {
+  timeoutMs?: number
+  staleMs?: number
+}
+
+/**
+ * 跨进程互斥锁（O_CREAT|O_EXCL 锁文件）。
+ * 用于 settings.json 这类会被原生壳 / 常驻 worker / Studio 同时读写的文件：
+ * 只在锁内做 load→merge→save，避免两个进程各拿旧快照互相覆盖（丢设置）。
+ * 锁内不等待异步任务；持有时间应控制在几十毫秒内。进程崩溃留下的锁超过 staleMs 自动回收。
+ */
+export function withFileLock<T>(lockPath: string, fn: () => T, opts: FileLockOptions = {}): T {
+  const timeoutMs = Math.max(100, Number(opts.timeoutMs) || 3000)
+  const staleMs = Math.max(1000, Number(opts.staleMs) || 8000)
+  const dir = path.dirname(lockPath)
+  fs.mkdirSync(dir, { recursive: true })
+  const deadline = Date.now() + timeoutMs
+  let fd: number | null = null
+  let lastErr: unknown = null
+  while (fd === null) {
+    try {
+      fd = fs.openSync(lockPath, 'wx', 0o600)
+      try { fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, at: Date.now() }) + '\n', 'utf-8') } catch { /* 锁内容仅用于排障，不影响互斥 */ }
+      break
+    } catch (e: any) {
+      lastErr = e
+      if (e && e.code !== 'EEXIST') throw e
+      try {
+        const st = fs.statSync(lockPath)
+        if (Date.now() - st.mtimeMs > staleMs) {
+          try { fs.unlinkSync(lockPath) } catch { /* 其他进程已回收 */ }
+          continue
+        }
+      } catch { /* 锁刚被释放，立即重试 */ }
+      if (Date.now() >= deadline) {
+        throw new Error('等待文件锁超时：' + lockPath + '（' + String((lastErr as any)?.code || lastErr) + '）')
+      }
+      sleepSync(12 + Math.floor(Math.random() * 18))
+    }
+  }
+  try {
+    return fn()
+  } finally {
+    try { if (fd !== null) fs.closeSync(fd) } catch { /* ignore */ }
+    try { fs.unlinkSync(lockPath) } catch { /* ignore */ }
+  }
+}
+
 /** 原子写入 UTF-8 文本文件 */
 export function writeFileAtomic(filePath: string, data: string): void {
   const dir = path.dirname(filePath)
@@ -65,8 +123,8 @@ export function writeWithBackup(filePath: string, data: string): void {
     if (fs.existsSync(filePath)) {
       oldData = fs.readFileSync(filePath, 'utf-8')
       hadOld = true
-      fs.writeFileSync(bak, oldData, { encoding: 'utf-8', mode: 0o600 })
-      try { fs.chmodSync(bak, 0o600) } catch { /* 某些卷不支持 chmod */ }
+      // 备份也必须原子写：否则崩在复制备份途中会把上一份可用备份也写坏
+      writeFileAtomic(bak, oldData)
     }
   } catch { /* 备份失败不阻断主流程，下面还有回滚兜底 */ }
   try {

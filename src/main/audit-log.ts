@@ -6,6 +6,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
+import { writeFileAtomic } from './atomic-file'
 
 export interface AuditEntry {
   id: string
@@ -31,7 +32,16 @@ export function appendAudit(dir: string, entry: Record<string, unknown>): AuditE
   } as AuditEntry
   try {
     fs.mkdirSync(dir, { recursive: true })
-    fs.appendFileSync(path.join(dir, AUDIT_FILE), JSON.stringify(out) + '\n', 'utf-8')
+    const file = path.join(dir, AUDIT_FILE)
+    fs.appendFileSync(file, JSON.stringify(out) + '\n', { encoding: 'utf-8', mode: 0o600 })
+    // 审计日志只追加会无限增长：超过 2MB 时压回最近 2000 条（原子替换，不留下半截文件）
+    try {
+      const st = fs.statSync(file)
+      if (st.size > 2 * 1024 * 1024) {
+        const lines = fs.readFileSync(file, 'utf-8').split('\n').filter((l) => l.trim())
+        writeFileAtomic(file, lines.slice(-2000).join('\n') + '\n')
+      }
+    } catch { /* 压缩失败不影响本次审计已写入 */ }
   } catch { /* 审计写失败不阻断业务，由调用方自行决定是否提示 */ }
   return out
 }

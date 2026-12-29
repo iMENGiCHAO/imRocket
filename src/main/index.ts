@@ -10,7 +10,7 @@ import { writeWithBackup, writeJsonAtomic } from './atomic-file'
 import {startCore, stopCore, startCoreElevated, stopCoreElevated, apiGet, apiRequest, coreState, coreBin, configPath, validateConfigText, reloadConfig, ensureGeoData, setCoreExitHook, setCoreCrashHook, setCoreBeforeSpawnHook, setCoreReadyHook, setTunLive, isElevatedRunning, getControllerPort, setControllerPort, setMixedPort, getControllerSecret, setKernel, getKernel, isPersistentHelperActive, markElevatedCoreLost } from './core'
 import { helperPing, helperSetKillSwitch, helperStatus as readHelperStatus, buildHelperUninstallCommand } from './persistent-helper'
 import { normalizeKernel } from './kernel'
-import { loadSettings, saveSettings, DEFAULTS } from './store'
+import { loadSettings, saveSettings, updateSettings, DEFAULTS } from './store'
 import { loadSubs, saveSubContent, rebuildAll, rebuildAllSingbox, singboxRulesToMihomoLines, fetchUrl, parseUserInfo, parseSubscriptionText, proxyMeta, checkSubContent, toNodeUri, applySubFilter, markSubscriptionSuccess, markSubscriptionFailure, isSubscriptionAutoDue, type Subscription, type FetchResult } from './subscription'
 import { normalizeMuxSettings, normalizeSubHeaders, resolveSubRequest, sanitizeUserAgent } from './request-options'
 import { applyProxyAll, restoreServices, snapshotServices, saveSnapshot, loadSnapshot, clearSnapshot, normalizeBaselineSnapshot, detectForeignProxy, detectForeignProxyInServices, assertProxySafe, isOwnProxyState, activeServiceName, type SvcState, type StaleLocalProxy } from './sysproxy'
@@ -73,6 +73,7 @@ import { buildAgentInfo, pingControlSocket } from './agent-bridge'
 import { auditRules, summarizeRuleAudit, suggestPruning, attributeRules, applyRuleAuditActions } from './rule-audit'
 import { getFlowLedger, configureFlowLedger, flowRuntime, normalizeFlowConfig, aggregateRecords, toCsv, toJson } from './flow-ledger'
 import { getAuditLog, recordAudit } from './audit-log'
+import { settingsPatchNeedsNativeApply, settingsPatchNeedsNativeReload } from './settings-sync'
 import { traceStartup } from './startup-trace'
 import { startMenubar, stopMenubar, syncMenubar } from './menubar'
 import { addSubscriptionCore, refreshSubscriptionCore, updateSubscriptionsCore, fetchSubUrlSmart, fetchFreeSourceText, updateSubscriptionMetaCore } from './sub-ops'
@@ -3241,42 +3242,59 @@ function registerIpc(): void {
     traySpeed: normalizeTraySpeed(loadSettings().traySpeed)
   }))
   ipcMain.handle('settings:get', () => loadSettings())
-  ipcMain.handle('settings:set', async (_e, patch: any) => {
-    const cur = loadSettings()
-    const next = { ...cur, ...patch }
-    // v0.9.0：内核选择只接受 mihomo / singbox，其余值归一化为默认 mihomo 并落盘
-    if (patch.kernel !== undefined) next.kernel = normalizeKernel(patch.kernel)
-    if (patch.dns) next.dns = { ...cur.dns, ...patch.dns }
-    if (patch.tun) next.tun = { ...cur.tun, ...patch.tun }
-    if (patch.frontProxy) next.frontProxy = { ...cur.frontProxy, ...patch.frontProxy }
-    if (patch.subUserAgent !== undefined) {
-      const rawUa = String(patch.subUserAgent ?? '').trim()
-      const ua = sanitizeUserAgent(rawUa)
-      if (rawUa && !ua) throw new Error('订阅 User-Agent 包含非法控制字符')
-      next.subUserAgent = ua
-    }
-    if (patch.subHeaders !== undefined) {
-      const hr = normalizeSubHeaders(patch.subHeaders)
-      if (!hr.ok) throw new Error('订阅请求头无效：' + hr.errors[0])
-      next.subHeaders = hr.headers
-    }
-    if (patch.mux !== undefined) next.mux = normalizeMuxSettings({ ...(cur.mux || {}), ...(patch.mux || {}) })
-    if (patch.killSwitch !== undefined) {
-      const kpatch = typeof patch.killSwitch === 'boolean' ? { enable: patch.killSwitch } : (patch.killSwitch && typeof patch.killSwitch === 'object' ? patch.killSwitch : {})
-      next.killSwitch = normalizeKillSwitch({ ...(cur.killSwitch || {}), ...kpatch })
-    }
-    if (patch.shortcuts !== undefined) {
-      const un = normalizeShortcutSettings({ ...((cur.shortcuts as any) || {}), ...(patch.shortcuts && typeof patch.shortcuts === 'object' ? patch.shortcuts : {}) })
-      if (un.errors.length) throw new Error(un.errors[0])
-      next.shortcuts = un.settings
-    }
-    if (patch.flowLedger !== undefined) next.flowLedger = normalizeFlowConfig({ ...(cur.flowLedger || {}), ...(patch.flowLedger && typeof patch.flowLedger === 'object' ? patch.flowLedger : {}) })
-    if (patch.traySpeed !== undefined) next.traySpeed = normalizeTraySpeed(patch.traySpeed)
-    if (patch.menubarEnabled !== undefined) next.menubarEnabled = !!patch.menubarEnabled
-    if (patch.pinnedNode !== undefined) next.pinnedNode = typeof patch.pinnedNode === 'string' ? patch.pinnedNode.trim() : ''
-    // 明确开启智能选优时解除手动固定，恢复自动选优
-    if (patch.smartPickGroup === true || patch.smartPickCross === true) next.pinnedNode = ''
-    saveSettings(next)
+  ipcMain.handle('settings:set', async (_e, rawPatch: any) => {
+    const patch = rawPatch && typeof rawPatch === 'object' ? rawPatch : {}
+    let prevSnapshot: any = null
+    // 读最新设置 → 校验 → 写回 都在跨进程锁内完成，避免和原生壳 / 常驻 worker 的写入互相覆盖
+    const next = updateSettings((cur) => {
+      prevSnapshot = JSON.parse(JSON.stringify(cur))
+      const next = { ...cur, ...patch }
+      // v0.9.0：内核选择只接受 mihomo / singbox，其余值归一化为默认 mihomo 并落盘
+      if (patch.kernel !== undefined) next.kernel = normalizeKernel(patch.kernel)
+      if (patch.mixedPort !== undefined) {
+        const v = Number(patch.mixedPort)
+        if (!Number.isInteger(v) || v < 1024 || v > 65535) throw new Error('混合端口需为 1024–65535 的整数')
+        next.mixedPort = v
+      }
+      if (patch.controllerPort !== undefined) {
+        const v = Number(patch.controllerPort)
+        if (!Number.isInteger(v) || v < 1024 || v > 65535) throw new Error('控制器端口需为 1024–65535 的整数')
+        next.controllerPort = v
+      }
+      if ((patch.mixedPort !== undefined || patch.controllerPort !== undefined) && next.controllerPort === next.mixedPort) throw new Error('控制器端口不能与混合端口相同')
+      if (patch.mode !== undefined && !['rule', 'global', 'direct', 'scene'].includes(String(patch.mode))) throw new Error('路由模式无效')
+      if (patch.dns) next.dns = { ...cur.dns, ...patch.dns }
+      if (patch.tun) next.tun = { ...cur.tun, ...patch.tun }
+      if (patch.frontProxy) next.frontProxy = { ...cur.frontProxy, ...patch.frontProxy }
+      if (patch.subUserAgent !== undefined) {
+        const rawUa = String(patch.subUserAgent ?? '').trim()
+        const ua = sanitizeUserAgent(rawUa)
+        if (rawUa && !ua) throw new Error('订阅 User-Agent 包含非法控制字符')
+        next.subUserAgent = ua
+      }
+      if (patch.subHeaders !== undefined) {
+        const hr = normalizeSubHeaders(patch.subHeaders)
+        if (!hr.ok) throw new Error('订阅请求头无效：' + hr.errors[0])
+        next.subHeaders = hr.headers
+      }
+      if (patch.mux !== undefined) next.mux = normalizeMuxSettings({ ...(cur.mux || {}), ...(patch.mux || {}) })
+      if (patch.killSwitch !== undefined) {
+        const kpatch = typeof patch.killSwitch === 'boolean' ? { enable: patch.killSwitch } : (patch.killSwitch && typeof patch.killSwitch === 'object' ? patch.killSwitch : {})
+        next.killSwitch = normalizeKillSwitch({ ...(cur.killSwitch || {}), ...kpatch })
+      }
+      if (patch.shortcuts !== undefined) {
+        const un = normalizeShortcutSettings({ ...((cur.shortcuts as any) || {}), ...(patch.shortcuts && typeof patch.shortcuts === 'object' ? patch.shortcuts : {}) })
+        if (un.errors.length) throw new Error(un.errors[0])
+        next.shortcuts = un.settings
+      }
+      if (patch.flowLedger !== undefined) next.flowLedger = normalizeFlowConfig({ ...(cur.flowLedger || {}), ...(patch.flowLedger && typeof patch.flowLedger === 'object' ? patch.flowLedger : {}) })
+      if (patch.traySpeed !== undefined) next.traySpeed = normalizeTraySpeed(patch.traySpeed)
+      if (patch.menubarEnabled !== undefined) next.menubarEnabled = !!patch.menubarEnabled
+      if (patch.pinnedNode !== undefined) next.pinnedNode = typeof patch.pinnedNode === 'string' ? patch.pinnedNode.trim() : ''
+      // 明确开启智能选优时解除手动固定，恢复自动选优
+      if (patch.smartPickGroup === true || patch.smartPickCross === true) next.pinnedNode = ''
+      return next
+    })
     if (patch.flowLedger !== undefined) syncFlowLedgerFromSettings(next)
     if (patch.kernel !== undefined) setKernel(next.kernel)
     if (patch.shortcuts !== undefined && !isStudio) refreshGlobalShortcuts()
@@ -3293,9 +3311,20 @@ function registerIpc(): void {
     if (patch.autoUpdateMin !== undefined) startAutoUpdateTimer()
     if (patch.lang !== undefined) { installAppMenu(() => win, next.lang === 'en' ? 'en' : 'zh'); refreshTrayMenu(() => win) }
     if (patch.mode !== undefined || patch.netScenes !== undefined) ensureNetSceneWatcher()
-    if (isStudio && patch.kernel === undefined) {
-      const r = await nativeControlRequest('/apply-settings', 'POST', { restart: '0' }, 220000)
-      if (r.status !== 200 || !r.json?.ok) throw new Error(String(r.json?.message || r.json?.error || '原生壳应用设置失败'))
+    if (isStudio && settingsPatchNeedsNativeApply(patch)) {
+      // 纯显示设置只让原生壳刷新界面；只有影响配置/运行时的字段才触发 config rebuild + 热重载
+      let nativePath = '/apply-settings'
+      let nativeBody: Record<string, string> = { restart: '0', reload: settingsPatchNeedsNativeReload(patch) ? '1' : '0' }
+      if (patch.kernel !== undefined) { nativePath = '/kernel'; nativeBody = { value: next.kernel === 'singbox' ? 'sing-box' : 'mihomo' } }
+      const r = await nativeControlRequest(nativePath, 'POST', nativeBody, 220000)
+      if (r.status !== 200 || !r.json?.ok) {
+        // 原生壳应用失败：把 settings.json 回滚到修改前，避免 UI 报错但磁盘留下了未生效配置
+        if (prevSnapshot) {
+          try { saveSettings(prevSnapshot) } catch (e) { console.error('[settings:set] 回滚设置失败:', e) }
+          if (patch.kernel !== undefined) { try { setKernel(prevSnapshot.kernel) } catch { /* ignore */ } }
+        }
+        throw new Error(String(r.json?.message || r.json?.error || (patch.kernel !== undefined ? '原生壳切换内核失败' : '原生壳应用设置失败')))
+      }
     }
     return next
   })
