@@ -3,7 +3,7 @@
  * 与 subscription.ts 的 parseNodeUri / toNodeUri 对称，保证 parse -> to -> parse 可逆。
  */
 
-export const PROTO_URI_RE = /^(vmess|vless|ss|ssr|trojan|hysteria2?|hy2?|tuic|anytls|snell|socks5h?|socks|https?|wireguard|awg|amneziawg|ssh):\/\//im
+export const PROTO_URI_RE = /^(vmess|vless|ss|ssr|trojan|hysteria2?|hy2?|tuic|anytls|snell|socks5h?|socks|https?|wireguard|awg|amneziawg|ssh|mieru):\/\//im
 
 /** 宽松 base64 解码：兼容 URL-safe、缺失 padding 和换行空白 */
 export function b64DecodeLoose(s: string): string {
@@ -317,6 +317,24 @@ export function parseExtraUri(uri: string): any | null {
       }
       return proxy
     }
+    if (/^mieru:\/\//i.test(u0)) {
+      const u = new URL(u0)
+      const q = u.searchParams
+      const transport = String(q.get('transport') || q.get('protocol') || 'TCP').toUpperCase()
+      const range = String(q.get('port-range') || q.get('portRange') || q.get('range') || '').replace(':', '-')
+      const proxy: any = {
+        name: decodeURIComponent(u.hash.slice(1)) || 'mieru-node',
+        type: 'mieru',
+        server: u.hostname,
+        transport: transport === 'UDP' ? 'UDP' : 'TCP',
+        username: decodeURIComponent(u.username || ''),
+        password: decodeURIComponent(u.password || '')
+      }
+      const port = Number(u.port) || 0
+      if (range) proxy['port-range'] = range
+      else proxy.port = port > 0 ? port : 443
+      return proxy
+    }
     if (/^ssh:\/\//i.test(u0)) {
       const u = new URL(u0)
       const proxy: any = {
@@ -498,6 +516,14 @@ export function toExtraUri(p: any): string {
     const scheme = p.tls ? 'https' : 'http'
     const port = p.port || (p.tls ? 443 : 8080)
     return scheme + '://' + auth + p.server + ':' + port + (qs ? '?' + qs : '') + '#' + name
+  }
+  if (p.type === 'mieru') {
+    const q = new URLSearchParams()
+    q.set('transport', String(p.transport || 'TCP').toUpperCase())
+    if (p['port-range']) q.set('port-range', String(p['port-range']))
+    const auth = encodeURIComponent(p.username || '') + ':' + encodeURIComponent(p.password || '')
+    const hostPort = p['port-range'] ? p.server : (p.server + ':' + (p.port || 443))
+    return 'mieru://' + auth + '@' + hostPort + '?' + q.toString() + '#' + name
   }
   if (p.type === 'wireguard' || p.type === 'amneziawg') {
     const awgOpt = (p['amnezia-wg-option'] && typeof p['amnezia-wg-option'] === 'object') ? p['amnezia-wg-option'] : null

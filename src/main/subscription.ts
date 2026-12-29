@@ -1550,7 +1550,7 @@ function _subIniProxies(text: string): any[] {
 
 function _subUriLines(text: string): any[] {
   const out: any[] = []
-  const findRe = /(?:^|\s)((?:vmess|vless|ss|ssr|trojan|hysteria2?|hy2?|tuic|anytls|snell|socks5h?|socks|https?|wireguard|awg|amneziawg|ssh):\/\/[^\s]+)/i
+  const findRe = /(?:^|\s)((?:vmess|vless|ss|ssr|trojan|hysteria2?|hy2?|tuic|anytls|snell|socks5h?|socks|https?|wireguard|awg|amneziawg|ssh|mieru):\/\/[^\s]+)/i
   for (const raw of text.split(/\r?\n/)) {
     let line = raw.trim().replace(/^\uFEFF/, '')
     if (!line || line.startsWith('#') || line.startsWith(';') || line.startsWith('//')) continue

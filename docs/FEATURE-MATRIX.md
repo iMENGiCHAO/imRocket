@@ -1,6 +1,6 @@
 # iMrocket 功能矩阵
 
-> 对应版本：v2.0.1（2026-12-26）。只记录仓库里已有实现与可复跑验证的能力；“规划中”表示尚未实现，不当作已有功能宣传。
+> 对应版本：v2.0.1（2026-12-29）。只记录仓库里已有实现与可复跑验证的能力；“规划中”表示尚未实现，不当作已有功能宣传。
 
 ## 一、内核与网络
 
@@ -9,12 +9,12 @@
 | mihomo 内核 | ✅ | `src/main/kernel.ts`、`config-build.ts` | 默认内核，YAML 配置，预校验 `-t` 通过才落盘 |
 | sing-box 第二内核 | ✅ | `src/main/kernel.ts`、`src/main/core-updater.ts` | JSON 配置，`check` 预校验；设置里一键切换，失败回滚 |
 | 内核独立升级 | ✅ | `src/main/core-updater.ts` | 从上游 GitHub Releases 按架构挑包，SHA-256 校验，失败回滚 |
-| TUN 模式 | ✅ | `native/helperd.c`、`src/main/persistent-helper.ts`、`native/shell/Engine.swift` | 持久化 root 特权助手（一次授权后免密启停），pf 断网保护；mihomo 支持 mixed / mips / gVisor / system 四种 TUN 网络栈，原生设置页与工具箱设置页均可切换，TUN 开启时热载生效 |
+| TUN 模式 | ✅ | `native/helperd.c`、`src/main/persistent-helper.ts`、`native/shell/Engine.swift` | 持久化 root 特权助手（一次授权后免密启停），pf 断网保护：TUN 开启且设置启用断网保护时，原生壳同步调用助手 KILLSWITCH 1 写入 pf anchor 规则，关闭 TUN/断开连接/退出时解除；mihomo 支持 mixed / mips / gVisor / system 四种 TUN 网络栈，原生设置页与工具箱设置页均可切换，TUN 开启时热载生效 |
 | 系统代理防漂移 | ✅ | `native/shell/Support.swift`、`Engine.swift` | 快照/还原/外部覆盖保护，异常退出自动还原网络 |
 | 订阅更新与筛选 | ✅ | `src/main/subscription.ts`、`src/main/streams.ts`、`src/worker/index.ts`（list-nodes） | 代理优先抓取、失败回退直连、退避重试、正则筛选、节点排序；原生壳未连接时也能浏览已导入节点，导入后首页 / 节点页立即刷新，点击自动连接并切换 |
 | 单节点详情与编辑 | ✅ | `native/shell/AppUI.swift`、`native/shell/Engine.swift`、`src/worker/index.ts`（node-detail / node-update）、`src/main/node-edit.ts` | 原生详情卡片随侧边栏展开/收起自适应居中或底部形态；可编辑名称、服务器、端口、UUID/密码/用户名/加密/flow/传输、SNI、TLS、跳过证书校验、UDP；写回订阅并热重载，改名同步引用；仅保留底部关闭入口；TLS 走 IP 且无 SNI 时告警并支持从节点名一键补全 SNI |
 | 免费节点池 | ✅ | `src/main/free-nodes.ts`、`src/worker/index.ts`（free-sources / free-save-sources / free-reset-sources / free-test-source）、`native/shell/AppUI.swift` | 公开源聚合去重 → 真内核测活过滤（默认“仅测活”也会剔除超时节点，可选延迟上限）→ 写入内置订阅；原生与工具箱均可手动添加/编辑/启停/单源测试/删除/恢复默认采集源，保存前真实抓取验证，拒绝私网与非 http(s) 链接 |
-| 协议覆盖 | ✅ 主流 | mihomo / sing-box | SS / SSR / VMess / VLESS / Trojan / Hysteria2 / TUIC / AnyTLS / WireGuard / AmneziaWG / ZeroTier / Mieru / Snell / SSH 等；AmneziaWG / ZeroTier / Mieru 仅 mihomo（sing-box 跳过并给出原因） |
+| 协议覆盖 | ✅ 主流 | mihomo / sing-box | SS / SSR / VMess / VLESS / Trojan / Hysteria2 / TUIC / AnyTLS / WireGuard / AmneziaWG / ZeroTier / Mieru / Snell / SSH 等；Mieru 支持订阅配置与 `mieru://` 分享链接解析/回写；AmneziaWG / ZeroTier / Mieru 仅 mihomo（sing-box 跳过并给出原因） |
 
 ## 二、分流与规则
 
@@ -23,8 +23,8 @@
 | 规则、策略组、全局路由 | ✅ | `src/main/subscription.ts`、`src/main/config-build.ts` | 配置 / 代理 / 直连 / 场景四种全局模式 |
 | 规则集（Rule Providers） | ✅ | `src/main/rule-provider.ts` | ETag / SHA-256 本地缓存，条件更新，失败保留旧缓存 |
 | 规则测试 | ✅ | `src/main/rule-test.ts` | 单条规则命中推演 |
-| 流量账本 Flow Ledger | ✅ | `src/main/flow-ledger.ts`、`FlowLedgerView.vue` | 连接结束按天 JSONL 落盘，域名 / 规则 / 订阅 / 节点 / 进程五维聚合，按进程下钻显示归因链，CSV/JSON 导出 |
-| 规则体检 2.0 | ✅ | `src/main/rule-audit.ts` | 用账本真实命中归因每条规则，给出 0 命中可删 / 顺序可疑 / 可合并建议；一键清理前自动快照，可回滚 |
+| 流量账本 Flow Ledger | ✅ | `src/main/flow-ledger.ts`、`FlowLedgerView.vue` | 连接结束按天 JSONL 落盘，域名 / 规则 / 订阅 / 节点 / 进程五维聚合，按进程下钻显示归因链，CSV/JSON 导出；原生壳常驻 worker 每秒轮询 `/connections` 结算并用 lsof 按源端口补进程归因（Studio 主进程检测采样锁自动去重） |
+| 规则体检 2.0 | ✅ | `src/main/rule-audit.ts` | 用账本真实命中归因每条规则，给出 0 命中可删 / 顺序可疑 / 可合并建议；对未归因的高流量域名/进程给出候选规则推荐（仅推荐不自动写入）；一键清理前自动快照，可回滚 |
 | 写操作审计 | ✅ | `src/main/audit-log.ts` | `audit-log.jsonl` 记录规则清理、快照回滚等写操作 |
 | 配置快照与回滚 | ✅ | `src/main/snapshots.ts` | 关键写操作前自动留快照 |
 | 场景（Wi-Fi / 网关自动切换） | ✅ | `src/main/net-scenes.ts` | 路由变化事件驱动 + 定时兜底复核 |
@@ -85,7 +85,7 @@
 
 ## 七、验证与质量门禁
 
-- 测试套件集中在 `tests/`，单文件独立运行，`tests/run-all.sh` 全量门禁 107 个套件。
+- 测试套件集中在 `tests/`，单文件独立运行，`tests/run-all.sh` 全量门禁 119 个套件（含文档一致性 `docs-consistency` 与 P0 稳定性 `p0-stability`）。
 - 隔离真机 E2E（临时 userData + 动态端口，不碰正在运行的代理）：`tests/e2e-flow-ledger.cjs`（流账本 / 体检 / MCP 闭环）、`tests/e2e-quit-cleanup.cjs`、`tests/e2e-kernel-update.cjs` 等。
 - 原生层 Swift 离线单测：`tests/native-shell-tests.swift`（76 项，含应用自更新与 release 清单/本机代理回退 19 项）；原生壳静态与集成约束：`tests/v150-native.test.cjs`。
 - 前端国际化：`tests/i18n-full.test.cjs`（中英切换不残留未翻译文案）。

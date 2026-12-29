@@ -590,6 +590,9 @@ export interface FlowAttributionRecord {
   down?: number
   startAt?: number
   endAt?: number
+  process?: string
+  network?: string
+  chains?: string[]
 }
 
 export interface RuleAttributionEntry {
@@ -617,9 +620,21 @@ export interface FlowAttributionSummary {
   lastAt: number
 }
 
+export interface RuleRecommendation {
+  id: string
+  type: string
+  payload: string
+  proxy: string
+  hits: number
+  bytes: number
+  confidence: AuditConfidence
+  reason: string
+}
+
 export interface FlowAttributionResult {
   entries: RuleAttributionEntry[]
   flowSuggestions: AuditSuggestion[]
+  recommendations: RuleRecommendation[]
   summary: FlowAttributionSummary
 }
 
@@ -817,7 +832,66 @@ export function attributeRules(
     }
   }
 
-  return { entries, flowSuggestions, summary }
+  // 4) 流量账本驱动的规则推荐：未归因流量里高流量域名/进程，给出可新增的候选规则（不自动写入）
+  const recommendations: RuleRecommendation[] = []
+  if (flowList.length > 0 && summary.unmatched > 0) {
+    const defaultProxy = (() => {
+      const known = new Set<string>()
+      for (const r of ruleList) {
+        const px = String(r.proxy || '').trim()
+        if (px && !BUILTIN_POLICIES.has(px.toUpperCase())) known.add(px)
+      }
+      if (known.has('PROXY')) return 'PROXY'
+      if (known.size) return Array.from(known)[0]
+      return 'PROXY'
+    })()
+    const groups = new Map<string, { type: string; payload: string; hits: number; bytes: number; proxies: Map<string, number> }>()
+    for (const f of flowList) {
+      if (locateFlowIndex(ruleList, f) !== null) continue
+      const host = String(f.host || '').trim().toLowerCase()
+      const proc = String(f.process || '').trim()
+      const isDomain = !!host && !/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) && host.includes('.')
+      if (isDomain) {
+        // 已经有显式规则能命中这个域名，就不再重复推荐
+        const covered = ruleList.some((r) => {
+          const rt = normType(r.type)
+          if (FINAL_TYPES.has(rt)) return false
+          return ruleMatchesConnection(r, { host, destinationPort: numOrNull(f.port) ?? 0 }) === true
+        })
+        if (covered) continue
+      }
+      let key = ''
+      let type = ''
+      let payload = ''
+      if (isDomain) { key = 'domain:' + host; type = 'DOMAIN-SUFFIX'; payload = host }
+      else if (proc) { key = 'process:' + proc; type = 'PROCESS-NAME'; payload = proc }
+      else continue
+      const g = groups.get(key) || { type, payload, hits: 0, bytes: 0, proxies: new Map<string, number>() }
+      g.hits += 1
+      g.bytes += Math.max(0, numOrNull(f.up) ?? 0) + Math.max(0, numOrNull(f.down) ?? 0)
+      const chain0 = Array.isArray(f.chains) && f.chains.length ? String(f.chains[0] || '').trim() : ''
+      const px = chain0 || defaultProxy
+      g.proxies.set(px, (g.proxies.get(px) || 0) + 1)
+      groups.set(key, g)
+    }
+    const sorted = Array.from(groups.entries()).sort((a, b) => b[1].bytes - a[1].bytes).slice(0, 8)
+    for (const [key, g] of sorted) {
+      const proxy = Array.from(g.proxies.entries()).sort((a, b) => b[1] - a[1])[0][0]
+      const mb = g.bytes >= 1048576 ? (Math.round((g.bytes / 1048576) * 10) / 10) + ' MB' : Math.round(g.bytes / 1024) + ' KB'
+      recommendations.push({
+        id: key,
+        type: g.type,
+        payload: g.payload,
+        proxy,
+        hits: g.hits,
+        bytes: g.bytes,
+        confidence: g.hits >= 3 || g.bytes >= 1048576 ? 'high' : 'medium',
+        reason: `账本里 ${g.hits} 条未归因连接、${mb}；建议新增 ${g.type},${g.payload},${proxy}（仅推荐，不自动写入）`
+      })
+    }
+  }
+
+  return { entries, flowSuggestions, recommendations, summary }
 }
 
 // ---------------- 规则行解析与「一键清理」应用（纯函数） ----------------

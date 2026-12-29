@@ -4949,7 +4949,7 @@ function registerIpc(): void {
   // ---- 网络洞察：统一时间线 / 配置快照 / 规则体检 ----
   ipcMain.handle('rules:audit', async () => {
     try {
-      if (!coreState.running) return { ok: false, message: '内核未运行，请先开启连接后再做规则体检', total: 0, hitCount: 0, unhitCount: 0, hitRate: 0, coverage: { totalConnections: 0, unmatchedRuleCount: 0, rate: 0 }, unhit: [], shadowed: [], conflicts: [], suggestions: [], flowSuggestions: [], attribution: { entries: [], flowSuggestions: [], summary: { records: 0, matched: 0, unmatched: 0, bytes: 0, firstAt: 0, lastAt: 0 } }, byStrategy: {}, byType: {}, generatedAt: new Date().toISOString() }
+      if (!coreState.running) return { ok: false, message: '内核未运行，请先开启连接后再做规则体检', total: 0, hitCount: 0, unhitCount: 0, hitRate: 0, coverage: { totalConnections: 0, unmatchedRuleCount: 0, rate: 0 }, unhit: [], shadowed: [], conflicts: [], suggestions: [], flowSuggestions: [], attribution: { entries: [], flowSuggestions: [], recommendations: [], summary: { records: 0, matched: 0, unmatched: 0, bytes: 0, firstAt: 0, lastAt: 0 } }, byStrategy: {}, byType: {}, generatedAt: new Date().toISOString() }
       const [rules, cr] = await Promise.all([
         runtimeRulesWithExtra(),
         apiGet('/connections').catch(() => ({ connections: [] }))
@@ -4957,7 +4957,7 @@ function registerIpc(): void {
       const connections = Array.isArray(cr && cr.connections) ? cr.connections : []
       const res = auditRules(rules, connections)
       // 规则体检 2.0：把流量账本样本归因到每条规则（0 命中 / 顺序可疑 / 可合并）
-      let attribution: any = { entries: [], flowSuggestions: [], summary: { records: 0, matched: 0, unmatched: 0, bytes: 0, firstAt: 0, lastAt: 0 } }
+      let attribution: any = { entries: [], flowSuggestions: [], recommendations: [], summary: { records: 0, matched: 0, unmatched: 0, bytes: 0, firstAt: 0, lastAt: 0 } }
       try { attribution = attributeRules(rules, getFlowLedger().exportRecords({})) } catch { /* 账本不可读不阻断原有体检 */ }
       return {
         ok: true, ...res,
@@ -4966,6 +4966,7 @@ function registerIpc(): void {
         sampleConnections: connections.length,
         attribution,
         flowSuggestions: attribution.flowSuggestions,
+        recommendations: attribution.recommendations || [],
         flowSummary: attribution.summary
       }
     } catch (e: any) { return { ok: false, message: '规则体检失败：' + String((e && e.message) || e), total: 0, unhit: [], shadowed: [], conflicts: [], suggestions: [], flowSuggestions: [] } }

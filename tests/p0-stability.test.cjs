@@ -27,6 +27,7 @@ const netmon = loadBundle('src/main/netmon.ts')
 const flow = loadBundle('src/main/flow-ledger.ts')
 const audit = loadBundle('src/main/rule-audit.ts')
 const free = loadBundle('src/main/free-nodes.ts')
+const share = loadBundle('src/main/share-protocols.ts')
 const read = (rel) => fs.readFileSync(path.join(base, rel), 'utf-8')
 
 async function main() {
@@ -92,6 +93,43 @@ async function main() {
     ok(eng.includes('Double(best.value) <= Double(curD) * 0.78') && eng.includes('smartPickPendingNode == best.key'), '智能选优有 22% 阈值与双次确认')
     ok(eng.includes('let interval: TimeInterval = pendingConfirm ? 60 : 600'), '后台选优冷却 10 分钟')
     ok(eng.includes('let neededFailures = coreProcessAlive ? 3 : 2'), '守护连续失败确认')
+  })
+
+
+  await test('流量账本规则推荐：未归因域名/进程给出候选规则，已命中流量不重复推荐', () => {
+    const rules = [
+      { type: 'DOMAIN-SUFFIX', payload: 'known.test', proxy: 'PROXY' },
+      { type: 'MATCH', payload: '', proxy: 'DIRECT' }
+    ]
+    const flows = [
+      { rule: 'DomainSuffix', rulePayload: 'known.test', host: 'a.known.test', port: 443, up: 1, down: 1 },
+      { rule: '', rulePayload: '', host: 'new.example.test', port: 443, up: 500, down: 2000000, chains: ['节点B', 'PROXY'] },
+      { rule: '', rulePayload: '', host: '', port: 8443, up: 10, down: 20, process: 'curl', chains: ['节点A', 'PROXY'] }
+    ]
+    const r = audit.attributeRules(rules, flows)
+    ok(Array.isArray(r.recommendations) && r.recommendations.length === 2, '应给出 2 条候选规则')
+    const dom = r.recommendations.find((x) => x.type === 'DOMAIN-SUFFIX')
+    ok(dom && dom.payload === 'new.example.test' && dom.proxy === '节点B' && dom.confidence === 'high', '域名候选规则与代理投票')
+    const proc = r.recommendations.find((x) => x.type === 'PROCESS-NAME')
+    ok(proc && proc.payload === 'curl' && proc.proxy === '节点A', '进程候选规则')
+  })
+
+  await test('协议长尾：mieru:// 分享链接解析与回写', () => {
+    const node = share.parseExtraUri('mieru://user1:p%40ss@1.2.3.4:443?transport=udp&port-range=20000-30000#Mieru%20Node')
+    ok(node && node.type === 'mieru' && node.server === '1.2.3.4' && node.username === 'user1' && node.password === 'p@ss', 'mieru 解析')
+    ok(node.transport === 'UDP' && node['port-range'] === '20000-30000' && node.port === undefined, 'mieru 端口段')
+    const uri = share.toExtraUri(node)
+    ok(/^mieru:\/\/user1:p%40ss@1\.2\.3\.4\?transport=UDP/.test(uri) && uri.includes('port-range=20000-30000'), 'mieru 回写: ' + uri)
+    ok(share.PROTO_URI_RE.test('mieru://u:p@host:443'), 'PROTO_URI_RE 识别 mieru')
+  })
+
+  await test('源码接线：原生 worker 流量账本采样 + Studio 锁去重 + 原生 TUN kill switch 同步', () => {
+    const worker = read('src/worker/index.ts')
+    const streams = read('src/main/streams.ts')
+    const eng = read('native/shell/Engine.swift')
+    ok(worker.includes('startNativeFlowSampler') && streams.includes('nativeFlowSamplerActive'), 'worker 采样与 Studio 锁去重')
+    ok(eng.includes('syncTunKillSwitch') && eng.includes('KILLSWITCH 1') && eng.includes('KILLSWITCH 0'), '原生壳同步 pf 级 TUN kill switch')
+    ok(eng.includes('uiKillswitchActive'), '原生 UI 断网保护徽标更新')
   })
 
   console.log(`\nPASS=${pass} FAIL=${fail}${fail ? '\n' + failures.join('\n') : ''}`)

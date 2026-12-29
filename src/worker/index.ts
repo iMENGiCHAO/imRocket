@@ -12,6 +12,7 @@ import { addSubscriptionCore, refreshSubscriptionCore, updateSubscriptionsCore, 
 import { ensureGeoData, ensurePersistentHelperForCurrentSettings, apiRequestRaw, configPath, getControllerPort, getControllerSecret, setControllerPort, setKernel, setMixedPort } from '../main/core'
 import { fetchFreePool, buildFreeSubContent, filterByDelay, resolveFreeSources, normalizeFreeSources, isAllowedFreeSourceUrl, probeDelaysStrict, FREE_NODE_SOURCES, FREE_POOL_SUB_ID, FREE_POOL_SUB_NAME } from '../main/free-nodes'
 import { DEFAULT_MIXED_PORT, DEFAULT_DELAY_TEST_URL } from '../main/defaults'
+import { startNativeFlowSampler } from './native-flow-sampler'
 
 function argVal(args: string[], key: string, def = ''): string {
   const i = args.indexOf(key)
@@ -394,6 +395,8 @@ async function runCommand(args: string[]): Promise<any> {
 /** 常驻快速 worker（原生壳内置）：按行接收 {"id":n,"args":[...]}，顺序执行并回写 __WORKER_RESULT__。
  *  只承接毫秒级配置/读取类命令，避免每次点击都冷启动 Electron Studio；长任务仍走一次性 worker 隔离。 */
 async function serve(): Promise<void> {
+  // 原生壳常驻 worker 兼做流量账本采样：不依赖 Studio 打开也能持续落账与补进程归因
+  try { startNativeFlowSampler(process.env.IMROCKET_USER_DATA || appUserData()) } catch (e) { console.error('[native-flow] 启动失败:', e) }
   const readline = require('node:readline') as typeof import('node:readline')
   const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
   let chain: Promise<void> = Promise.resolve()

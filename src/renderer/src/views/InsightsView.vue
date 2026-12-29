@@ -62,6 +62,11 @@ const flowAttrSummary = computed<any>(() => audit.value?.flowSummary || audit.va
 const orderSuggestions = computed(() => flowSuggestions.value.filter((s: any) => s.action === 'order'))
 const mergeSuggestions = computed(() => flowSuggestions.value.filter((s: any) => s.action === 'merge'))
 const deleteSuggestions = computed(() => flowSuggestions.value.filter((s: any) => s.action === 'delete'))
+const flowRecommendations = computed<any[]>(() => {
+  if (!audit.value) return []
+  if (Array.isArray(audit.value.recommendations)) return audit.value.recommendations
+  return Array.isArray(audit.value.attribution?.recommendations) ? audit.value.attribution.recommendations : []
+})
 const applyTarget = ref<any>(null)
 const applyBusy = ref(false)
 const lastApply = ref<any>(null)
@@ -365,6 +370,24 @@ onMounted(() => { loaded.audit = true; void loadAudit(); void loadAuditTrail() }
             </button>
           </div>
           <div v-if="lastApply" class="fa-note">已清理 {{ lastApply.removedCount }} 条自定义规则（快照 {{ String(lastApply.snapshotId || '').slice(0, 12) }}）；仅删除「自定义规则」里的匹配项，内置/场景/规则集不受影响</div>
+        </div>
+      </div>
+
+      <div v-if="flowRecommendations.length" class="section">
+        <div class="section-header">规则推荐（流量账本驱动 · {{ flowRecommendations.length }}）</div>
+        <div class="group">
+          <div v-for="r in flowRecommendations" :key="'rec-' + r.id" class="audit-row">
+            <div class="audit-row-head">
+              <span class="audit-action order" data-no-i18n>建议新增</span>
+              <span class="audit-type" data-no-i18n>{{ r.type }}</span>
+              <span class="audit-payload" data-no-i18n>{{ r.payload }}</span>
+              <span class="audit-proxy" data-no-i18n>{{ r.proxy }}</span>
+            </div>
+            <div class="audit-meta">
+              <span class="audit-label">依据</span>
+              <span data-no-i18n>{{ r.reason }}</span>
+            </div>
+          </div>
         </div>
       </div>
 

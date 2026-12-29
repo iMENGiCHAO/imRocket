@@ -1,6 +1,8 @@
 import WebSocket from 'ws'
 import { getActivityStore, extractHost, connBytes } from './activity'
-import { BrowserWindow } from 'electron'
+import { BrowserWindow, app } from 'electron'
+import fs from 'node:fs'
+import path from 'node:path'
 import { dnsLogHost, setDnsLogCore } from './dnslog'
 import { getControllerPort, getControllerSecret } from './core'
 import { controllerAuthHeaders } from './controller-auth'
@@ -60,6 +62,20 @@ function settleFlowConnections(closed: ReturnType<FlowTracker['flush']>): void {
     }
   } catch (e) { console.error('[flow-ledger] 写入失败:', e) }
 }
+/** 原生壳常驻 worker 的账本采样器是否正在工作（避免 Studio 主进程与 worker 重复记账） */
+let lastLockWarnAt = 0
+function nativeFlowSamplerActive(): boolean {
+  try {
+    const f = path.join(app.getPath('userData'), 'flow-ledger', '.sampler.lock')
+    return Date.now() - fs.statSync(f).mtimeMs < 15000
+  } catch (e) {
+    // 没有锁文件是常态，最多每 60 秒落一次日志，避免刷屏
+    const now = Date.now()
+    if (now - lastLockWarnAt > 60000) { lastLockWarnAt = now; console.error('[flow-ledger] 检查原生采样锁失败:', e) }
+    return false
+  }
+}
+
 let stopFlag = true
 const sockets = new Map<string, WebSocket>()
 const retryTimers = new Map<string, NodeJS.Timeout>()
@@ -197,7 +213,7 @@ export function startStreams(): void {
     } catch (e) { console.error('[activity] 采集失败:', e) }
     // 流量账本：每秒快照对账，连接消失即结算成账本记录
     try {
-      if (flowRuntime.config.enabled) settleFlowConnections(flowTracker.ingest(list, Date.now()))
+      if (flowRuntime.config.enabled && !nativeFlowSamplerActive()) settleFlowConnections(flowTracker.ingest(list, Date.now()))
     } catch (e) { console.error('[flow-ledger] 采集失败:', e) }
   }, myGen)
 
@@ -231,7 +247,7 @@ export function stopStreams(): void {
   sockets.clear()
   // 流量账本：流停止（内核重启 / 应用退出 / 切换）前把在表连接结算入账，避免丢账
   try {
-    if (flowRuntime.config.enabled) settleFlowConnections(flowTracker.flush(Date.now()))
+    if (flowRuntime.config.enabled && !nativeFlowSamplerActive()) settleFlowConnections(flowTracker.flush(Date.now()))
   } catch (e) { console.error('[flow-ledger] 停止结算失败:', e) }
   flowTracker = new FlowTracker()
   activeConnIds = new Set<string>()

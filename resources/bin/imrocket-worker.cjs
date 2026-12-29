@@ -201,23 +201,23 @@ async function downloadViaProxy(url, destPath, opts) {
           cb();
         }
       });
-      await (0, import_promises.pipeline)(res, counter, import_node_fs9.default.createWriteStream(destPath));
-      const bytes = import_node_fs9.default.statSync(destPath).size;
+      await (0, import_promises.pipeline)(res, counter, import_node_fs11.default.createWriteStream(destPath));
+      const bytes = import_node_fs11.default.statSync(destPath).size;
       if (maxBytes > 0 && bytes > maxBytes) throw new Error("\u66F4\u65B0\u5305\u8FC7\u5927");
       return { status, headers: normalizeHeaders(res.headers), bytes, finalUrl };
     });
   } catch (e) {
     try {
-      if (import_node_fs9.default.existsSync(destPath)) import_node_fs9.default.unlinkSync(destPath);
+      if (import_node_fs11.default.existsSync(destPath)) import_node_fs11.default.unlinkSync(destPath);
     } catch {
     }
     throw e;
   }
 }
-var import_node_fs9, import_node_http4, import_node_tls2, import_promises, import_node_stream;
+var import_node_fs11, import_node_http4, import_node_tls2, import_promises, import_node_stream;
 var init_proxy_http = __esm({
   "src/main/proxy-http.ts"() {
-    import_node_fs9 = __toESM(require("node:fs"));
+    import_node_fs11 = __toESM(require("node:fs"));
     import_node_http4 = __toESM(require("node:http"));
     import_node_tls2 = __toESM(require("node:tls"));
     import_promises = require("node:stream/promises");
@@ -321,29 +321,29 @@ function findFileRecursive(root, match, depth = 0) {
   if (depth > 4) return "";
   let entries = [];
   try {
-    entries = import_node_fs10.default.readdirSync(root, { withFileTypes: true });
+    entries = import_node_fs12.default.readdirSync(root, { withFileTypes: true });
   } catch {
     return "";
   }
   for (const ent of entries) {
-    const full = import_node_path10.default.join(root, ent.name);
+    const full = import_node_path12.default.join(root, ent.name);
     if (ent.isFile() && match(ent.name, full)) return full;
   }
   for (const ent of entries) {
     if (!ent.isDirectory()) continue;
-    const hit = findFileRecursive(import_node_path10.default.join(root, ent.name), match, depth + 1);
+    const hit = findFileRecursive(import_node_path12.default.join(root, ent.name), match, depth + 1);
     if (hit) return hit;
   }
   return "";
 }
 async function downloadCoreAsset(info, destDir, timeoutMs = 6e5, opts = {}, kernel = info.assetName.endsWith(".tar.gz") ? "singbox" : "mihomo", onProgress) {
-  import_node_fs10.default.mkdirSync(destDir, { recursive: true });
+  import_node_fs12.default.mkdirSync(destDir, { recursive: true });
   const isSingbox = kernel === "singbox" || info.assetName.endsWith(".tar.gz");
-  const outPath = import_node_path10.default.join(destDir, isSingbox ? "sing-box-new" : "mihomo-new");
-  const gzPath = import_node_path10.default.join(destDir, isSingbox ? "sing-box-new.tar.gz" : "mihomo-new.gz");
+  const outPath = import_node_path12.default.join(destDir, isSingbox ? "sing-box-new" : "mihomo-new");
+  const gzPath = import_node_path12.default.join(destDir, isSingbox ? "sing-box-new.tar.gz" : "mihomo-new.gz");
   const attempt = async (via) => {
     try {
-      if (import_node_fs10.default.existsSync(gzPath)) import_node_fs10.default.unlinkSync(gzPath);
+      if (import_node_fs12.default.existsSync(gzPath)) import_node_fs12.default.unlinkSync(gzPath);
     } catch {
     }
     const ac = new AbortController();
@@ -377,36 +377,36 @@ async function downloadCoreAsset(info, destDir, timeoutMs = 6e5, opts = {}, kern
           }
           if (onProgress) onProgress({ received, total });
           if (!received) throw new Error("\u4E0B\u8F7D\u5185\u5BB9\u4E3A\u7A7A");
-          import_node_fs10.default.writeFileSync(gzPath, Buffer.concat(chunks));
+          import_node_fs12.default.writeFileSync(gzPath, Buffer.concat(chunks));
         } else {
           const buf2 = Buffer.from(await res.arrayBuffer());
           if (!buf2.length) throw new Error("\u4E0B\u8F7D\u5185\u5BB9\u4E3A\u7A7A");
-          import_node_fs10.default.writeFileSync(gzPath, buf2);
+          import_node_fs12.default.writeFileSync(gzPath, buf2);
           if (onProgress) onProgress({ received: buf2.length, total: buf2.length });
         }
       }
-      const buf = import_node_fs10.default.readFileSync(gzPath);
+      const buf = import_node_fs12.default.readFileSync(gzPath);
       if (!buf.length) throw new Error("\u4E0B\u8F7D\u5185\u5BB9\u4E3A\u7A7A");
       if (isSingbox) {
         const archiveSha2 = import_node_crypto4.default.createHash("sha256").update(buf).digest("hex");
         if (info.sha256 && archiveSha2 !== info.sha256.toLowerCase()) {
           return { ok: false, sha256: archiveSha2, reason: "SHA-256 \u4E0D\u5339\u914D\uFF08\u671F\u671B " + info.sha256.slice(0, 12) + "\u2026\uFF0C\u5B9E\u9645 " + archiveSha2.slice(0, 12) + "\u2026\uFF09", via };
         }
-        const extractDir = import_node_path10.default.join(destDir, "sing-box-extract");
+        const extractDir = import_node_path12.default.join(destDir, "sing-box-extract");
         try {
-          import_node_fs10.default.rmSync(extractDir, { recursive: true, force: true });
+          import_node_fs12.default.rmSync(extractDir, { recursive: true, force: true });
         } catch {
         }
-        import_node_fs10.default.mkdirSync(extractDir, { recursive: true });
-        (0, import_node_child_process4.execFileSync)("/usr/bin/tar", ["-xzf", gzPath, "-C", extractDir], { stdio: "ignore", timeout: 6e4 });
-        const inner = findFileRecursive(extractDir, (name, full) => name === "sing-box" && import_node_fs10.default.statSync(full).isFile());
+        import_node_fs12.default.mkdirSync(extractDir, { recursive: true });
+        (0, import_node_child_process5.execFileSync)("/usr/bin/tar", ["-xzf", gzPath, "-C", extractDir], { stdio: "ignore", timeout: 6e4 });
+        const inner = findFileRecursive(extractDir, (name, full) => name === "sing-box" && import_node_fs12.default.statSync(full).isFile());
         if (!inner) return { ok: false, reason: "sing-box \u538B\u7F29\u5305\u5185\u672A\u627E\u5230 sing-box \u53EF\u6267\u884C\u6587\u4EF6", via };
-        const raw2 = import_node_fs10.default.readFileSync(inner);
+        const raw2 = import_node_fs12.default.readFileSync(inner);
         const sha2 = import_node_crypto4.default.createHash("sha256").update(raw2).digest("hex");
-        import_node_fs10.default.writeFileSync(outPath, raw2);
-        import_node_fs10.default.chmodSync(outPath, 493);
+        import_node_fs12.default.writeFileSync(outPath, raw2);
+        import_node_fs12.default.chmodSync(outPath, 493);
         try {
-          import_node_fs10.default.rmSync(extractDir, { recursive: true, force: true });
+          import_node_fs12.default.rmSync(extractDir, { recursive: true, force: true });
         } catch {
         }
         return { ok: true, file: outPath, sha256: sha2, bytes: raw2.length, via };
@@ -417,15 +417,15 @@ async function downloadCoreAsset(info, destDir, timeoutMs = 6e5, opts = {}, kern
       }
       const raw = info.assetName.endsWith(".gz") ? import_node_zlib.default.gunzipSync(buf) : buf;
       const sha = import_node_crypto4.default.createHash("sha256").update(raw).digest("hex");
-      import_node_fs10.default.writeFileSync(outPath, raw);
-      import_node_fs10.default.chmodSync(outPath, 493);
+      import_node_fs12.default.writeFileSync(outPath, raw);
+      import_node_fs12.default.chmodSync(outPath, 493);
       return { ok: true, file: outPath, sha256: sha, bytes: raw.length, via };
     } catch (e) {
       return { ok: false, reason: String(e?.message || e), via };
     } finally {
       clearTimeout(timer);
       try {
-        if (import_node_fs10.default.existsSync(gzPath)) import_node_fs10.default.unlinkSync(gzPath);
+        if (import_node_fs12.default.existsSync(gzPath)) import_node_fs12.default.unlinkSync(gzPath);
       } catch {
       }
     }
@@ -441,31 +441,31 @@ async function downloadCoreAsset(info, destDir, timeoutMs = 6e5, opts = {}, kern
 function adhocSign(file2) {
   if (process.platform !== "darwin") return;
   try {
-    (0, import_node_child_process4.execFileSync)("/usr/bin/codesign", ["--force", "--sign", "-", file2], { stdio: "ignore", timeout: 2e4 });
+    (0, import_node_child_process5.execFileSync)("/usr/bin/codesign", ["--force", "--sign", "-", file2], { stdio: "ignore", timeout: 2e4 });
   } catch {
   }
 }
 function installCoreBinary(targetPath, newBinaryPath) {
-  if (!import_node_fs10.default.existsSync(newBinaryPath)) return { ok: false, reason: "\u65B0\u5185\u6838\u6587\u4EF6\u4E0D\u5B58\u5728" };
+  if (!import_node_fs12.default.existsSync(newBinaryPath)) return { ok: false, reason: "\u65B0\u5185\u6838\u6587\u4EF6\u4E0D\u5B58\u5728" };
   const backupPath = targetPath + ".bak-" + Date.now();
   let moved = false;
   try {
-    if (import_node_fs10.default.existsSync(targetPath)) {
-      import_node_fs10.default.renameSync(targetPath, backupPath);
+    if (import_node_fs12.default.existsSync(targetPath)) {
+      import_node_fs12.default.renameSync(targetPath, backupPath);
       moved = true;
     }
-    import_node_fs10.default.copyFileSync(newBinaryPath, targetPath);
-    import_node_fs10.default.chmodSync(targetPath, 493);
+    import_node_fs12.default.copyFileSync(newBinaryPath, targetPath);
+    import_node_fs12.default.chmodSync(targetPath, 493);
     adhocSign(targetPath);
     return { ok: true, backupPath };
   } catch (e) {
     try {
-      if (import_node_fs10.default.existsSync(targetPath)) import_node_fs10.default.unlinkSync(targetPath);
+      if (import_node_fs12.default.existsSync(targetPath)) import_node_fs12.default.unlinkSync(targetPath);
     } catch {
     }
     if (moved) {
       try {
-        import_node_fs10.default.renameSync(backupPath, targetPath);
+        import_node_fs12.default.renameSync(backupPath, targetPath);
       } catch {
       }
     }
@@ -474,23 +474,23 @@ function installCoreBinary(targetPath, newBinaryPath) {
 }
 function rollbackCoreBinary(targetPath, backupPath) {
   try {
-    if (!import_node_fs10.default.existsSync(backupPath)) return false;
-    if (import_node_fs10.default.existsSync(targetPath)) import_node_fs10.default.unlinkSync(targetPath);
-    import_node_fs10.default.renameSync(backupPath, targetPath);
-    import_node_fs10.default.chmodSync(targetPath, 493);
+    if (!import_node_fs12.default.existsSync(backupPath)) return false;
+    if (import_node_fs12.default.existsSync(targetPath)) import_node_fs12.default.unlinkSync(targetPath);
+    import_node_fs12.default.renameSync(backupPath, targetPath);
+    import_node_fs12.default.chmodSync(targetPath, 493);
     return true;
   } catch {
     return false;
   }
 }
-var import_node_fs10, import_node_path10, import_node_zlib, import_node_crypto4, import_node_child_process4, CORE_REPO, SINGBOX_REPO;
+var import_node_fs12, import_node_path12, import_node_zlib, import_node_crypto4, import_node_child_process5, CORE_REPO, SINGBOX_REPO;
 var init_core_updater = __esm({
   "src/main/core-updater.ts"() {
-    import_node_fs10 = __toESM(require("node:fs"));
-    import_node_path10 = __toESM(require("node:path"));
+    import_node_fs12 = __toESM(require("node:fs"));
+    import_node_path12 = __toESM(require("node:path"));
     import_node_zlib = __toESM(require("node:zlib"));
     import_node_crypto4 = __toESM(require("node:crypto"));
-    import_node_child_process4 = require("node:child_process");
+    import_node_child_process5 = require("node:child_process");
     init_proxy_http();
     CORE_REPO = "MetaCubeX/mihomo";
     SINGBOX_REPO = "SagerNet/sing-box";
@@ -498,12 +498,12 @@ var init_core_updater = __esm({
 });
 
 // src/worker/index.ts
-var import_node_fs11 = __toESM(require("node:fs"));
-var import_node_path11 = __toESM(require("node:path"));
+var import_node_fs13 = __toESM(require("node:fs"));
+var import_node_path13 = __toESM(require("node:path"));
 
 // src/main/store.ts
 var import_electron = require("electron");
-var import_node_fs2 = __toESM(require("node:fs"));
+var import_node_fs3 = __toESM(require("node:fs"));
 
 // src/main/atomic-file.ts
 var import_node_fs = __toESM(require("node:fs"));
@@ -987,6 +987,8 @@ function normalizeTraySpeed(input) {
 }
 
 // src/main/flow-ledger.ts
+var import_node_fs2 = __toESM(require("node:fs"));
+var import_node_path2 = __toESM(require("node:path"));
 var DEFAULT_FLOW_CONFIG = { enabled: true, retentionDays: 30 };
 function normalizeFlowConfig(input) {
   const src = input && typeof input === "object" ? input : {};
@@ -996,6 +998,367 @@ function normalizeFlowConfig(input) {
   days = Math.max(1, Math.min(365, Math.round(days)));
   return { enabled, retentionDays: days };
 }
+function localDayKey(ts) {
+  const d = new Date(ts);
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+function parseTime(v) {
+  if (typeof v === "number" && Number.isFinite(v) && v > 0) return v;
+  if (typeof v === "string" && v.trim()) {
+    const t = Date.parse(v);
+    if (Number.isFinite(t) && t > 0) return t;
+  }
+  return null;
+}
+function cleanIp(raw) {
+  let ip = String(raw || "").trim();
+  const m = /^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/.exec(ip);
+  if (m) ip = m[1];
+  return ip;
+}
+function nonNeg(v) {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+function buildFlowRecord(conn, opts) {
+  const md = conn && conn.metadata || {};
+  const chains = Array.isArray(conn?.chains) ? conn.chains.map((x) => String(x || "").trim()).filter(Boolean) : [];
+  const nodeName = chains.length ? chains[0] : "";
+  const outbound = chains.length ? chains[chains.length - 1] : "";
+  const ip = cleanIp(md.destinationIP || md.remoteDestination || "");
+  const host = String(md.host || md.sniffHost || ip || "").trim();
+  const port = Math.max(0, Math.round(nonNeg(md.destinationPort)));
+  const endAt = opts.endAt;
+  let startAt = parseTime(conn?.start);
+  if (startAt === null) startAt = parseTime(opts.firstSeenAt) ?? endAt;
+  if (startAt > endAt) startAt = endAt;
+  const sub = nodeName && opts.subLookup ? opts.subLookup(nodeName) : null;
+  return {
+    id: String(conn?.id || ""),
+    host,
+    ip,
+    port,
+    network: String(md.network || ""),
+    startAt,
+    endAt,
+    durationMs: Math.max(0, endAt - startAt),
+    up: nonNeg(conn?.upload),
+    down: nonNeg(conn?.download),
+    rule: String(conn?.rule || ""),
+    rulePayload: String(conn?.rulePayload || ""),
+    chains,
+    subId: sub?.id || "",
+    subName: sub?.name || "",
+    nodeName,
+    process: String(md.process || md.processPath || ""),
+    outbound
+  };
+}
+var FlowTracker = class {
+  pending = /* @__PURE__ */ new Map();
+  seq = 0;
+  keyOf(conn) {
+    const id = conn && typeof conn.id === "string" ? conn.id : "";
+    if (id) return id;
+    const md = conn && conn.metadata || {};
+    const k = [md.host || md.sniffHost || md.destinationIP || "", md.destinationPort || "", conn?.start || ""].join("|");
+    if (k !== "||") return "anon:" + k;
+    return "anon:#" + ++this.seq;
+  }
+  ingest(list, now) {
+    const arr = Array.isArray(list) ? list : [];
+    const nextIds = /* @__PURE__ */ new Set();
+    const closed = [];
+    for (const raw of arr) {
+      if (!raw || typeof raw !== "object") continue;
+      const conn = raw.id ? raw : { ...raw, id: this.keyOf(raw) };
+      const id = String(conn.id);
+      nextIds.add(id);
+      const cur = this.pending.get(id);
+      if (cur) cur.conn = conn;
+      else this.pending.set(id, { conn, firstSeenAt: now });
+    }
+    for (const [id, cur] of Array.from(this.pending.entries())) {
+      if (nextIds.has(id)) continue;
+      this.pending.delete(id);
+      closed.push({ conn: cur.conn, firstSeenAt: cur.firstSeenAt, endAt: now });
+    }
+    return closed;
+  }
+  /** 给在表连接补进程归因（例如内核 process 为空、由 lsof 源端口映射稍后补齐） */
+  enrichPendingProcess(resolve) {
+    for (const cur of this.pending.values()) {
+      const md = cur.conn && cur.conn.metadata;
+      if (!md || md.process || md.processPath) continue;
+      const name = resolve(cur.conn);
+      if (name) md.process = name;
+    }
+  }
+  /** 盲结算全部在表连接（流停止 / 应用退出 / 内核重启时调用） */
+  flush(now) {
+    const out = [];
+    for (const cur of this.pending.values()) out.push({ conn: cur.conn, firstSeenAt: cur.firstSeenAt, endAt: now });
+    this.pending.clear();
+    return out;
+  }
+  size() {
+    return this.pending.size;
+  }
+  activeIds() {
+    return Array.from(this.pending.keys());
+  }
+};
+function parseFlowLine(line) {
+  const s = String(line || "").trim();
+  if (!s) return null;
+  try {
+    const o = JSON.parse(s);
+    if (!o || typeof o !== "object" || !o.id) return null;
+    return {
+      id: String(o.id),
+      host: String(o.host || ""),
+      ip: String(o.ip || ""),
+      port: nonNeg(o.port),
+      network: String(o.network || ""),
+      startAt: parseTime(o.startAt) ?? 0,
+      endAt: parseTime(o.endAt) ?? 0,
+      durationMs: nonNeg(o.durationMs),
+      up: nonNeg(o.up),
+      down: nonNeg(o.down),
+      rule: String(o.rule || ""),
+      rulePayload: String(o.rulePayload || ""),
+      chains: Array.isArray(o.chains) ? o.chains.map(String) : [],
+      subId: String(o.subId || ""),
+      subName: String(o.subName || ""),
+      nodeName: String(o.nodeName || ""),
+      process: String(o.process || ""),
+      outbound: String(o.outbound || "")
+    };
+  } catch {
+    return null;
+  }
+}
+function summaryOf(records) {
+  const s = { connections: records.length, up: 0, down: 0, bytes: 0, firstAt: 0, lastAt: 0 };
+  for (const r of records) {
+    s.up += r.up;
+    s.down += r.down;
+    s.bytes += r.up + r.down;
+    if (!s.firstAt || r.startAt < s.firstAt) s.firstAt = r.startAt;
+    if (r.endAt > s.lastAt) s.lastAt = r.endAt;
+  }
+  return s;
+}
+function hasText(hay, needle) {
+  if (!needle) return true;
+  return hay.toLowerCase().includes(String(needle).toLowerCase());
+}
+function filterRecords(records, q = {}) {
+  const out = [];
+  for (const r of records) {
+    if (q.since !== void 0 && r.endAt < q.since) continue;
+    if (q.until !== void 0 && r.endAt > q.until) continue;
+    if (!hasText(r.host, q.host) && !hasText(r.ip, q.host)) continue;
+    if (!hasText(r.rule, q.rule) && !hasText(r.rule + " " + r.rulePayload, q.rule)) continue;
+    if (q.ruleType && !hasText(r.rule, q.ruleType)) continue;
+    if (q.sub && !hasText(r.subName, q.sub) && !hasText(r.subId, q.sub)) continue;
+    if (!hasText(r.nodeName, q.node)) continue;
+    if (!hasText(r.process, q.process)) continue;
+    out.push(r);
+  }
+  return out.sort((a, b) => b.endAt - a.endAt || b.startAt - a.startAt);
+}
+function queryRecords(all, q = {}) {
+  const filtered = filterRecords(all, q);
+  const limitRaw = Number(q.limit);
+  const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(5e3, Math.floor(limitRaw)) : 200;
+  const offset = Number.isFinite(Number(q.offset)) && Number(q.offset) > 0 ? Math.floor(Number(q.offset)) : 0;
+  return {
+    total: all.length,
+    matched: filtered.length,
+    records: filtered.slice(offset, offset + limit),
+    summary: summaryOf(filtered)
+  };
+}
+function flowGroupKey(r, by) {
+  switch (by) {
+    case "domain":
+      return (r.host || "(\u672A\u77E5\u57DF\u540D)").toLowerCase();
+    case "rule":
+      return (r.rule || "(\u672A\u77E5\u89C4\u5219)") + (r.rulePayload ? " " + r.rulePayload : "");
+    case "sub":
+      return r.subName || r.subId || "(\u672A\u5F52\u5C5E\u8BA2\u9605)";
+    case "node":
+      return r.nodeName || "(\u672A\u77E5\u8282\u70B9)";
+    case "process":
+      return r.process || "(\u672A\u77E5\u8FDB\u7A0B)";
+    default:
+      return "(\u672A\u77E5)";
+  }
+}
+function aggregateRecords(records, by) {
+  const map2 = /* @__PURE__ */ new Map();
+  let grand = 0;
+  for (const r of records) {
+    const key = flowGroupKey(r, by);
+    const total = r.up + r.down;
+    grand += total;
+    let row = map2.get(key);
+    if (!row) {
+      row = { key, connections: 0, up: 0, down: 0, total: 0, share: 0, lastAt: 0 };
+      map2.set(key, row);
+    }
+    row.connections += 1;
+    row.up += r.up;
+    row.down += r.down;
+    row.total += total;
+    if (r.endAt > row.lastAt) row.lastAt = r.endAt;
+  }
+  const rows = Array.from(map2.values());
+  for (const row of rows) row.share = grand > 0 ? Math.round(row.total / grand * 1e3) / 10 : 0;
+  rows.sort((a, b) => b.total - a.total || b.connections - a.connections || a.key.localeCompare(b.key));
+  return rows;
+}
+var FlowLedger = class {
+  dir;
+  retentionDays;
+  cache = /* @__PURE__ */ new Map();
+  ids = /* @__PURE__ */ new Set();
+  loaded = false;
+  lastPruneDay = "";
+  constructor(dir, opts = {}) {
+    this.dir = dir;
+    this.retentionDays = normalizeFlowConfig({ retentionDays: opts.retentionDays }).retentionDays;
+  }
+  setRetentionDays(days) {
+    this.retentionDays = normalizeFlowConfig({ retentionDays: days }).retentionDays;
+  }
+  getRetentionDays() {
+    return this.retentionDays;
+  }
+  cutoffDay(now) {
+    return localDayKey(now - (this.retentionDays - 1) * 864e5);
+  }
+  shardNames() {
+    try {
+      return import_node_fs2.default.readdirSync(this.dir).filter((n) => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(n)).sort();
+    } catch {
+      return [];
+    }
+  }
+  loadShard(name) {
+    const out = [];
+    try {
+      const text = import_node_fs2.default.readFileSync(import_node_path2.default.join(this.dir, name), "utf-8");
+      for (const line of text.split("\n")) {
+        const rec = parseFlowLine(line);
+        if (rec) out.push(rec);
+      }
+    } catch {
+    }
+    return out;
+  }
+  ensureLoaded() {
+    if (this.loaded) return;
+    this.loaded = true;
+    const cutoff = this.cutoffDay(Date.now());
+    for (const name of this.shardNames()) {
+      const day = name.slice(0, 10);
+      if (day < cutoff) continue;
+      const recs = this.loadShard(name);
+      this.cache.set(day, recs);
+      for (const r of recs) this.ids.add(r.id);
+    }
+  }
+  /** 记一条已结束连接；返回是否真正写入（重复 id 返回 false） */
+  record(rec) {
+    if (!rec || !rec.id) return false;
+    this.ensureLoaded();
+    if (this.ids.has(rec.id)) return false;
+    const day = localDayKey(rec.endAt);
+    try {
+      import_node_fs2.default.mkdirSync(this.dir, { recursive: true });
+      import_node_fs2.default.appendFileSync(import_node_path2.default.join(this.dir, day + ".jsonl"), JSON.stringify(rec) + "\n", "utf-8");
+    } catch {
+      return false;
+    }
+    this.ids.add(rec.id);
+    const list = this.cache.get(day);
+    if (list) list.push(rec);
+    else this.cache.set(day, [rec]);
+    const today = localDayKey(Date.now());
+    if (this.lastPruneDay !== today) {
+      this.lastPruneDay = today;
+      try {
+        this.prune(Date.now());
+      } catch {
+      }
+    }
+    return true;
+  }
+  allRecords() {
+    this.ensureLoaded();
+    const out = [];
+    for (const list of this.cache.values()) for (const r of list) out.push(r);
+    return out;
+  }
+  query(q = {}) {
+    return queryRecords(this.allRecords(), q);
+  }
+  aggregate(by, q = {}) {
+    return aggregateRecords(filterRecords(this.allRecords(), q), by);
+  }
+  exportRecords(q = {}) {
+    return filterRecords(this.allRecords(), q);
+  }
+  /** 删除保留窗口之外的分片文件；返回删除的文件数 */
+  prune(now = Date.now()) {
+    const cutoff = this.cutoffDay(now);
+    let removed = 0;
+    for (const name of this.shardNames()) {
+      const day = name.slice(0, 10);
+      if (day < cutoff) {
+        try {
+          import_node_fs2.default.unlinkSync(import_node_path2.default.join(this.dir, name));
+          removed++;
+          this.cache.delete(day);
+        } catch {
+        }
+      }
+    }
+    if (removed && this.loaded) this.rebuildIds();
+    return removed;
+  }
+  rebuildIds() {
+    this.ids = /* @__PURE__ */ new Set();
+    for (const list of this.cache.values()) for (const r of list) this.ids.add(r.id);
+  }
+  stats(now = Date.now()) {
+    this.ensureLoaded();
+    const all = this.allRecords();
+    const st = { records: all.length, days: this.cache.size, up: 0, down: 0, bytes: 0, oldest: 0, newest: 0 };
+    for (const r of all) {
+      st.up += r.up;
+      st.down += r.down;
+      st.bytes += r.up + r.down;
+      if (!st.oldest || r.endAt < st.oldest) st.oldest = r.endAt;
+      if (r.endAt > st.newest) st.newest = r.endAt;
+    }
+    return st;
+  }
+  clear() {
+    for (const name of this.shardNames()) {
+      try {
+        import_node_fs2.default.unlinkSync(import_node_path2.default.join(this.dir, name));
+      } catch {
+      }
+    }
+    this.cache.clear();
+    this.ids.clear();
+    this.loaded = true;
+  }
+};
 var flowRuntime = {
   config: { ...DEFAULT_FLOW_CONFIG },
   subLookup: null
@@ -1020,7 +1383,7 @@ function kernelCheckArgs(kernel, home, config) {
 }
 
 // src/main/store.ts
-var import_node_path2 = __toESM(require("node:path"));
+var import_node_path3 = __toESM(require("node:path"));
 
 // src/main/defaults.ts
 var DEFAULT_DELAY_TEST_URL = "https://www.gstatic.com/generate_204";
@@ -1140,10 +1503,10 @@ var DEFAULTS = {
   shortcuts: { ...DEFAULT_SHORTCUTS },
   traySpeed: true
 };
-var file = () => import_node_path2.default.join(import_electron.app.getPath("userData"), "settings.json");
+var file = () => import_node_path3.default.join(import_electron.app.getPath("userData"), "settings.json");
 function loadSettings() {
   try {
-    const raw = JSON.parse(import_node_fs2.default.readFileSync(file(), "utf-8"));
+    const raw = JSON.parse(import_node_fs3.default.readFileSync(file(), "utf-8"));
     const mig = migrateSettings(raw);
     if (mig.changed) {
       try {
@@ -1200,7 +1563,7 @@ function loadSettings() {
   }
 }
 function saveSettings(s) {
-  import_node_fs2.default.mkdirSync(import_node_path2.default.dirname(file()), { recursive: true });
+  import_node_fs3.default.mkdirSync(import_node_path3.default.dirname(file()), { recursive: true });
   writeWithBackup(file(), JSON.stringify(s, null, 2) + "\n");
 }
 
@@ -4830,8 +5193,8 @@ function normalizeFallbackIpcidr(input) {
 
 // src/main/subscription.ts
 var import_electron2 = require("electron");
-var import_node_fs3 = __toESM(require("node:fs"));
-var import_node_path4 = __toESM(require("node:path"));
+var import_node_fs4 = __toESM(require("node:fs"));
+var import_node_path5 = __toESM(require("node:path"));
 var import_node_vm = __toESM(require("node:vm"));
 var import_node_http = __toESM(require("node:http"));
 var import_node_https = __toESM(require("node:https"));
@@ -4839,14 +5202,14 @@ var import_node_tls = __toESM(require("node:tls"));
 var import_node_net = __toESM(require("node:net"));
 
 // src/main/rule-provider.ts
-var import_node_path3 = __toESM(require("node:path"));
+var import_node_path4 = __toESM(require("node:path"));
 var RULESET_MAX_BYTES = 4 * 1024 * 1024;
 var RULESET_MAX_ENTRIES = 2e5;
 function ruleSetDir(userData) {
-  return import_node_path3.default.join(userData, "ruleset");
+  return import_node_path4.default.join(userData, "ruleset");
 }
 function ruleSetPath(userData, name) {
-  return import_node_path3.default.join(ruleSetDir(userData), name + ".yaml");
+  return import_node_path4.default.join(ruleSetDir(userData), name + ".yaml");
 }
 function extractRuleProviderEntries(text) {
   const src = String(text || "").replace(/^\uFEFF/, "");
@@ -4876,7 +5239,7 @@ function extractRuleProviderEntries(text) {
 }
 
 // src/main/share-protocols.ts
-var PROTO_URI_RE = /^(vmess|vless|ss|ssr|trojan|hysteria2?|hy2?|tuic|anytls|snell|socks5h?|socks|https?|wireguard|awg|amneziawg|ssh):\/\//im;
+var PROTO_URI_RE = /^(vmess|vless|ss|ssr|trojan|hysteria2?|hy2?|tuic|anytls|snell|socks5h?|socks|https?|wireguard|awg|amneziawg|ssh|mieru):\/\//im;
 function b64DecodeLoose(s) {
   let x = String(s || "").replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
   while (x.length % 4) x += "=";
@@ -5229,6 +5592,24 @@ function parseExtraUri(uri) {
       }
       return proxy;
     }
+    if (/^mieru:\/\//i.test(u0)) {
+      const u = new URL(u0);
+      const q = u.searchParams;
+      const transport = String(q.get("transport") || q.get("protocol") || "TCP").toUpperCase();
+      const range = String(q.get("port-range") || q.get("portRange") || q.get("range") || "").replace(":", "-");
+      const proxy = {
+        name: decodeURIComponent(u.hash.slice(1)) || "mieru-node",
+        type: "mieru",
+        server: u.hostname,
+        transport: transport === "UDP" ? "UDP" : "TCP",
+        username: decodeURIComponent(u.username || ""),
+        password: decodeURIComponent(u.password || "")
+      };
+      const port = Number(u.port) || 0;
+      if (range) proxy["port-range"] = range;
+      else proxy.port = port > 0 ? port : 443;
+      return proxy;
+    }
     if (/^ssh:\/\//i.test(u0)) {
       const u = new URL(u0);
       const proxy = {
@@ -5391,10 +5772,10 @@ function userInfoHeader(headers) {
   }
   return "";
 }
-var subFile = () => import_node_path4.default.join(import_electron2.app.getPath("userData"), "subscriptions.json");
+var subFile = () => import_node_path5.default.join(import_electron2.app.getPath("userData"), "subscriptions.json");
 function loadSubs() {
   try {
-    return JSON.parse(import_node_fs3.default.readFileSync(subFile(), "utf-8"));
+    return JSON.parse(import_node_fs4.default.readFileSync(subFile(), "utf-8"));
   } catch {
     return [];
   }
@@ -6841,7 +7222,7 @@ function _subIniProxies(text) {
 }
 function _subUriLines(text) {
   const out = [];
-  const findRe = /(?:^|\s)((?:vmess|vless|ss|ssr|trojan|hysteria2?|hy2?|tuic|anytls|snell|socks5h?|socks|https?|wireguard|awg|amneziawg|ssh):\/\/[^\s]+)/i;
+  const findRe = /(?:^|\s)((?:vmess|vless|ss|ssr|trojan|hysteria2?|hy2?|tuic|anytls|snell|socks5h?|socks|https?|wireguard|awg|amneziawg|ssh|mieru):\/\/[^\s]+)/i;
   for (const raw of text.split(/\r?\n/)) {
     let line = raw.trim().replace(/^\uFEFF/, "");
     if (!line || line.startsWith("#") || line.startsWith(";") || line.startsWith("//")) continue;
@@ -7686,7 +8067,7 @@ function buildConfig(allProxies, subRules, settings, importedGroups = []) {
       let cacheReady = false;
       if (userData && r.sha256) {
         try {
-          const st = import_node_fs3.default.statSync(import_node_path4.default.join(userData, "ruleset", r.name + ".yaml"));
+          const st = import_node_fs4.default.statSync(import_node_path5.default.join(userData, "ruleset", r.name + ".yaml"));
           cacheReady = st.isFile() && st.size > 0 && (!(Number(r.bytes) > 0) || st.size === Number(r.bytes));
         } catch {
           cacheReady = false;
@@ -7836,15 +8217,15 @@ function sbGeoDirs(opts = {}) {
   const dirs = [];
   if (Array.isArray(opts.geoDirs)) dirs.push(...opts.geoDirs.map(String));
   try {
-    if (import_electron2.app.isPackaged && process.resourcesPath) dirs.push(import_node_path4.default.join(process.resourcesPath, "geo", "singbox"));
+    if (import_electron2.app.isPackaged && process.resourcesPath) dirs.push(import_node_path5.default.join(process.resourcesPath, "geo", "singbox"));
   } catch {
   }
   try {
     const ap = typeof import_electron2.app.getAppPath === "function" ? import_electron2.app.getAppPath() : "";
-    if (ap) dirs.push(import_node_path4.default.join(ap, "resources", "geo", "singbox"));
+    if (ap) dirs.push(import_node_path5.default.join(ap, "resources", "geo", "singbox"));
   } catch {
   }
-  dirs.push(import_node_path4.default.join(process.cwd(), "resources", "geo", "singbox"));
+  dirs.push(import_node_path5.default.join(process.cwd(), "resources", "geo", "singbox"));
   return Array.from(new Set(dirs.filter(Boolean)));
 }
 function sbUserData(opts = {}) {
@@ -7874,9 +8255,9 @@ function createSbRuleCtx(settings, opts) {
 }
 function sbFindGeoFile(ctx, tag) {
   for (const dir of ctx.geoDirs) {
-    const p = import_node_path4.default.join(dir, tag + ".srs");
+    const p = import_node_path5.default.join(dir, tag + ".srs");
     try {
-      if (import_node_fs3.default.existsSync(p) && import_node_fs3.default.statSync(p).size > 0) return p;
+      if (import_node_fs4.default.existsSync(p) && import_node_fs4.default.statSync(p).size > 0) return p;
     } catch {
     }
   }
@@ -7884,10 +8265,10 @@ function sbFindGeoFile(ctx, tag) {
 }
 function sbFindUserGeoFile(ctx, tag) {
   if (!ctx.userData) return "";
-  for (const dir of [import_node_path4.default.join(ctx.userData, "singbox-geo"), import_node_path4.default.join(ctx.userData, "ruleset-singbox")]) {
-    const p = import_node_path4.default.join(dir, tag + ".srs");
+  for (const dir of [import_node_path5.default.join(ctx.userData, "singbox-geo"), import_node_path5.default.join(ctx.userData, "ruleset-singbox")]) {
+    const p = import_node_path5.default.join(dir, tag + ".srs");
     try {
-      if (import_node_fs3.default.existsSync(p) && import_node_fs3.default.statSync(p).size > 0) return p;
+      if (import_node_fs4.default.existsSync(p) && import_node_fs4.default.statSync(p).size > 0) return p;
     } catch {
     }
   }
@@ -8281,7 +8662,7 @@ function sbRegisterProvider(ctx, rawName) {
   const file2 = ctx.userData ? ruleSetPath(ctx.userData, name) : "";
   let text = "";
   try {
-    if (file2 && import_node_fs3.default.existsSync(file2)) text = import_node_fs3.default.readFileSync(file2, "utf-8");
+    if (file2 && import_node_fs4.default.existsSync(file2)) text = import_node_fs4.default.readFileSync(file2, "utf-8");
   } catch {
     text = "";
   }
@@ -8369,15 +8750,15 @@ function sbTransportFromMihomo(p) {
   if (!net3 || net3 === "tcp" || net3 === "none") return {};
   if (net3 === "ws") {
     const wo = p["ws-opts"] || p["ws-opts-legacy"] || {};
-    const path12 = String(wo.path || p["ws-path"] || "/");
+    const path14 = String(wo.path || p["ws-path"] || "/");
     const ho = wo.headers && typeof wo.headers === "object" ? wo.headers : p["ws-headers"] || {};
     const headers = {};
     for (const [k, v] of Object.entries(ho)) headers[String(k)] = String(Array.isArray(v) ? v[0] : v);
     if (wo["v2ray-http-upgrade"] === true) {
       const host = headers.Host || headers.host || "";
-      return { transport: { type: "httpupgrade", path: path12, ...host ? { host } : {} } };
+      return { transport: { type: "httpupgrade", path: path14, ...host ? { host } : {} } };
     }
-    const t = { type: "ws", path: path12 };
+    const t = { type: "ws", path: path14 };
     if (Object.keys(headers).length) t.headers = headers;
     if (Number(wo["max-early-data"]) > 0) {
       t.max_early_data = Number(wo["max-early-data"]);
@@ -8392,8 +8773,8 @@ function sbTransportFromMihomo(p) {
   if (net3 === "h2" || net3 === "http") {
     const o = net3 === "h2" ? p["h2-opts"] || {} : p["http-opts"] || {};
     const hosts = Array.isArray(o.host) ? o.host.map(String) : o.host ? [String(o.host)] : [];
-    const path12 = Array.isArray(o.path) ? String(o.path[0] || "/") : String(o.path || "/");
-    const t = { type: "http", path: path12 };
+    const path14 = Array.isArray(o.path) ? String(o.path[0] || "/") : String(o.path || "/");
+    const t = { type: "http", path: path14 };
     if (hosts.length) t.host = hosts;
     if (net3 === "http" && o.headers && typeof o.headers === "object") {
       const headers = {};
@@ -8920,7 +9301,7 @@ function buildSingboxConfig(allProxies, subRules, settings, importedGroups = [],
     route,
     experimental: {
       clash_api: clashApi,
-      cache_file: { enabled: true, store_fakeip: true, path: import_node_path4.default.join(sbUserData(opts) || "/tmp", "singbox-cache.db") }
+      cache_file: { enabled: true, store_fakeip: true, path: import_node_path5.default.join(sbUserData(opts) || "/tmp", "singbox-cache.db") }
     }
   };
   return { config: JSON.stringify(cfg, null, 2) + "\n", proxyCount: nodeNames.length, report };
@@ -9246,14 +9627,14 @@ function applyNodePatch(subs, settings, oldName, patch) {
 }
 
 // src/main/config-build.ts
-var import_node_fs8 = __toESM(require("node:fs"));
-var import_node_path9 = __toESM(require("node:path"));
+var import_node_fs9 = __toESM(require("node:fs"));
+var import_node_path10 = __toESM(require("node:path"));
 
 // src/main/core.ts
 var import_electron4 = require("electron");
-var import_node_path8 = __toESM(require("node:path"));
+var import_node_path9 = __toESM(require("node:path"));
 var import_node_http2 = __toESM(require("node:http"));
-var import_node_fs7 = __toESM(require("node:fs"));
+var import_node_fs8 = __toESM(require("node:fs"));
 var import_node_child_process2 = require("node:child_process");
 
 // src/main/notify.ts
@@ -9261,8 +9642,8 @@ var import_electron3 = require("electron");
 
 // src/main/admin-auth.ts
 var import_node_child_process = require("node:child_process");
-var import_node_fs4 = __toESM(require("node:fs"));
-var import_node_path5 = __toESM(require("node:path"));
+var import_node_fs5 = __toESM(require("node:fs"));
+var import_node_path6 = __toESM(require("node:path"));
 var ADMIN_HELPER_NAME = "iMrocket\u6388\u6743";
 var ADMIN_PROMPTS = {
   /** 开启 TUN（虚拟网卡全局接管）——一句话说明，避免系统授权框被长文案撑大 */
@@ -9279,15 +9660,15 @@ var ADMIN_PROMPTS = {
 function resolveAdminHelper(explicitPath) {
   const candidates = [];
   if (explicitPath) candidates.push(explicitPath);
-  if (process.resourcesPath) candidates.push(import_node_path5.default.join(process.resourcesPath, "bin", ADMIN_HELPER_NAME));
-  candidates.push(import_node_path5.default.join(process.cwd(), "resources", "bin", ADMIN_HELPER_NAME));
+  if (process.resourcesPath) candidates.push(import_node_path6.default.join(process.resourcesPath, "bin", ADMIN_HELPER_NAME));
+  candidates.push(import_node_path6.default.join(process.cwd(), "resources", "bin", ADMIN_HELPER_NAME));
   try {
-    candidates.push(import_node_path5.default.resolve(__dirname, "../../resources/bin", ADMIN_HELPER_NAME));
+    candidates.push(import_node_path6.default.resolve(__dirname, "../../resources/bin", ADMIN_HELPER_NAME));
   } catch {
   }
   for (const p of candidates) {
     try {
-      if (import_node_fs4.default.existsSync(p)) return p;
+      if (import_node_fs5.default.existsSync(p)) return p;
     } catch {
     }
   }
@@ -9350,9 +9731,9 @@ function runAdminCommand(command, prompt, opts) {
 }
 
 // src/main/persistent-helper.ts
-var import_node_fs5 = __toESM(require("node:fs"));
+var import_node_fs6 = __toESM(require("node:fs"));
 var import_node_net2 = __toESM(require("node:net"));
-var import_node_path6 = __toESM(require("node:path"));
+var import_node_path7 = __toESM(require("node:path"));
 var HELPER_LABEL = "com.imengichao.imrocket.helper";
 var HELPER_DAEMON_NAME = "imrocket-helperd";
 var HELPER_INSTALL_PATH = "/Library/PrivilegedHelperTools/com.imengichao.imrocket.helper";
@@ -9384,10 +9765,10 @@ function helperSpecWithDefaults(spec) {
     uid,
     home,
     bin,
-    config: cleanField(spec.config || import_node_path6.default.posix.join(home, "config.yaml"), "config"),
-    log: cleanField(spec.log || import_node_path6.default.posix.join(home, "core-elevated.log"), "log"),
-    pidfile: cleanField(spec.pidfile || import_node_path6.default.posix.join(home, "core-elevated.pid"), "pidfile"),
-    stopfile: cleanField(spec.stopfile || import_node_path6.default.posix.join(home, "core.stop"), "stopfile"),
+    config: cleanField(spec.config || import_node_path7.default.posix.join(home, "config.yaml"), "config"),
+    log: cleanField(spec.log || import_node_path7.default.posix.join(home, "core-elevated.log"), "log"),
+    pidfile: cleanField(spec.pidfile || import_node_path7.default.posix.join(home, "core-elevated.pid"), "pidfile"),
+    stopfile: cleanField(spec.stopfile || import_node_path7.default.posix.join(home, "core.stop"), "stopfile"),
     socket: cleanField(spec.socket || HELPER_SOCKET_PATH, "socket"),
     statefile: cleanField(spec.statefile || HELPER_STATE_PATH, "statefile")
   };
@@ -9450,7 +9831,7 @@ function buildHelperInstallCommand(spec, daemonSource) {
   return [
     "umask 022",
     'if [ "$(id -u)" != "0" ]; then echo "helper install: not root" >&2; exit 97; fi',
-    "/bin/mkdir -p " + shQuote(import_node_path6.default.posix.dirname(HELPER_INSTALL_PATH)) + " " + shQuote(HELPER_CONFIG_DIR),
+    "/bin/mkdir -p " + shQuote(import_node_path7.default.posix.dirname(HELPER_INSTALL_PATH)) + " " + shQuote(HELPER_CONFIG_DIR),
     "/bin/cp " + shQuote(src) + " " + shQuote(HELPER_INSTALL_PATH),
     "/usr/sbin/chown root:wheel " + shQuote(HELPER_INSTALL_PATH),
     "/bin/chmod 755 " + shQuote(HELPER_INSTALL_PATH),
@@ -9471,17 +9852,17 @@ function resolveHelperDaemon(explicitPath) {
   const candidates = [];
   if (explicitPath) candidates.push(explicitPath);
   try {
-    if (process.resourcesPath) candidates.push(import_node_path6.default.join(process.resourcesPath, "bin", HELPER_DAEMON_NAME));
+    if (process.resourcesPath) candidates.push(import_node_path7.default.join(process.resourcesPath, "bin", HELPER_DAEMON_NAME));
   } catch {
   }
-  candidates.push(import_node_path6.default.join(process.cwd(), "resources", "bin", HELPER_DAEMON_NAME));
+  candidates.push(import_node_path7.default.join(process.cwd(), "resources", "bin", HELPER_DAEMON_NAME));
   try {
-    candidates.push(import_node_path6.default.resolve(__dirname, "../../resources/bin", HELPER_DAEMON_NAME));
+    candidates.push(import_node_path7.default.resolve(__dirname, "../../resources/bin", HELPER_DAEMON_NAME));
   } catch {
   }
   for (const p of candidates) {
     try {
-      if (import_node_fs5.default.existsSync(p)) return p;
+      if (import_node_fs6.default.existsSync(p)) return p;
     } catch {
     }
   }
@@ -9575,17 +9956,17 @@ async function waitHelperReady(bin, home, timeoutMs = 6e3, opts) {
 }
 
 // src/main/controller-auth.ts
-var import_node_fs6 = __toESM(require("node:fs"));
-var import_node_path7 = __toESM(require("node:path"));
+var import_node_fs7 = __toESM(require("node:fs"));
+var import_node_path8 = __toESM(require("node:path"));
 var import_node_crypto = __toESM(require("node:crypto"));
 var CONTROLLER_SECRET_FILE = "controller.secret";
 function ensureControllerSecret(userDataDir) {
-  const file2 = import_node_path7.default.join(userDataDir, CONTROLLER_SECRET_FILE);
+  const file2 = import_node_path8.default.join(userDataDir, CONTROLLER_SECRET_FILE);
   try {
-    const cur = import_node_fs6.default.readFileSync(file2, "utf-8").trim();
+    const cur = import_node_fs7.default.readFileSync(file2, "utf-8").trim();
     if (/^[a-f0-9]{48,128}$/i.test(cur)) {
       try {
-        import_node_fs6.default.chmodSync(file2, 384);
+        import_node_fs7.default.chmodSync(file2, 384);
       } catch {
       }
       return cur;
@@ -9593,14 +9974,14 @@ function ensureControllerSecret(userDataDir) {
   } catch {
   }
   const secret = import_node_crypto.default.randomBytes(32).toString("hex");
-  import_node_fs6.default.mkdirSync(userDataDir, { recursive: true });
+  import_node_fs7.default.mkdirSync(userDataDir, { recursive: true });
   const tmp = file2 + ".tmp-" + process.pid + "-" + Date.now();
-  import_node_fs6.default.writeFileSync(tmp, secret + "\n", { encoding: "utf-8", mode: 384 });
+  import_node_fs7.default.writeFileSync(tmp, secret + "\n", { encoding: "utf-8", mode: 384 });
   try {
-    import_node_fs6.default.chmodSync(tmp, 384);
+    import_node_fs7.default.chmodSync(tmp, 384);
   } catch {
   }
-  import_node_fs6.default.renameSync(tmp, file2);
+  import_node_fs7.default.renameSync(tmp, file2);
   return secret;
 }
 function controllerAuthHeaders(secret) {
@@ -9646,11 +10027,11 @@ var coreState = {
 };
 function coreBin(kernel = kernelKind) {
   try {
-    const pointer = import_node_path8.default.join(coreHome(), "kernel-bin-" + (kernel === "singbox" ? "singbox" : "mihomo") + ".path");
-    if (import_node_fs7.default.existsSync(pointer)) {
-      const custom = import_node_fs7.default.readFileSync(pointer, "utf-8").trim();
-      if (custom && import_node_fs7.default.existsSync(custom)) {
-        if (process.platform === "win32" || import_node_fs7.default.statSync(custom).mode & 73) return custom;
+    const pointer = import_node_path9.default.join(coreHome(), "kernel-bin-" + (kernel === "singbox" ? "singbox" : "mihomo") + ".path");
+    if (import_node_fs8.default.existsSync(pointer)) {
+      const custom = import_node_fs8.default.readFileSync(pointer, "utf-8").trim();
+      if (custom && import_node_fs8.default.existsSync(custom)) {
+        if (process.platform === "win32" || import_node_fs8.default.statSync(custom).mode & 73) return custom;
       }
     }
   } catch {
@@ -9658,46 +10039,46 @@ function coreBin(kernel = kernelKind) {
   const names = kernelBinaryNames(kernel, process.arch);
   if (import_electron4.app.isPackaged) {
     for (const name of names) {
-      const p = import_node_path8.default.join(process.resourcesPath, "bin", name);
-      if (import_node_fs7.default.existsSync(p)) return p;
+      const p = import_node_path9.default.join(process.resourcesPath, "bin", name);
+      if (import_node_fs8.default.existsSync(p)) return p;
     }
   }
   for (const name of names) {
-    const p = import_node_path8.default.join(import_electron4.app.getAppPath(), "resources", "bin", name);
-    if (import_node_fs7.default.existsSync(p)) return p;
+    const p = import_node_path9.default.join(import_electron4.app.getAppPath(), "resources", "bin", name);
+    if (import_node_fs8.default.existsSync(p)) return p;
   }
-  return import_node_path8.default.join(import_electron4.app.getAppPath(), "resources", "bin", names[0]);
+  return import_node_path9.default.join(import_electron4.app.getAppPath(), "resources", "bin", names[0]);
 }
 function coreHome() {
   return import_electron4.app.getPath("userData");
 }
 function geoBundledDir() {
   if (import_electron4.app.isPackaged) {
-    const p = import_node_path8.default.join(process.resourcesPath, "geo");
-    if (import_node_fs7.default.existsSync(p)) return p;
+    const p = import_node_path9.default.join(process.resourcesPath, "geo");
+    if (import_node_fs8.default.existsSync(p)) return p;
   }
-  return import_node_path8.default.join(import_electron4.app.getAppPath(), "resources", "geo");
+  return import_node_path9.default.join(import_electron4.app.getAppPath(), "resources", "geo");
 }
 async function ensureGeoData() {
   const home = coreHome();
-  await import_node_fs7.default.promises.mkdir(home, { recursive: true }).catch(() => {
+  await import_node_fs8.default.promises.mkdir(home, { recursive: true }).catch(() => {
   });
   await Promise.all(["ASN.mmdb", "country.mmdb", "geosite.dat"].map(async (name) => {
     try {
-      const src = import_node_path8.default.join(geoBundledDir(), name);
-      const dst = import_node_path8.default.join(home, name);
-      if (!import_node_fs7.default.existsSync(src)) return;
-      if (import_node_fs7.default.existsSync(dst) && import_node_fs7.default.statSync(dst).size > 0 && !(name === "ASN.mmdb" && import_node_fs7.default.statSync(dst).size !== import_node_fs7.default.statSync(src).size)) return;
-      await import_node_fs7.default.promises.copyFile(src, dst);
+      const src = import_node_path9.default.join(geoBundledDir(), name);
+      const dst = import_node_path9.default.join(home, name);
+      if (!import_node_fs8.default.existsSync(src)) return;
+      if (import_node_fs8.default.existsSync(dst) && import_node_fs8.default.statSync(dst).size > 0 && !(name === "ASN.mmdb" && import_node_fs8.default.statSync(dst).size !== import_node_fs8.default.statSync(src).size)) return;
+      await import_node_fs8.default.promises.copyFile(src, dst);
     } catch {
     }
   }));
 }
 function configPath(kernel = kernelKind) {
-  return import_node_path8.default.join(coreHome(), kernelConfigFileName(kernel));
+  return import_node_path9.default.join(coreHome(), kernelConfigFileName(kernel));
 }
 function stopFlagPath() {
-  return import_node_path8.default.join(coreHome(), "core.stop");
+  return import_node_path9.default.join(coreHome(), "core.stop");
 }
 function pushLog(line) {
   coreState.logs.push(line);
@@ -9767,7 +10148,7 @@ async function ensurePersistentHelper(bin, home) {
   await adminRun(cmd, ADMIN_PROMPTS.helper);
   const ready = await waitHelperReady(bin, home, 6e3);
   if (!ready) throw new Error("\u6301\u4E45\u5316\u52A9\u624B\u5B89\u88C5\u540E\u672A\u5C31\u7EEA\uFF0C\u8BF7\u5728\u300C\u7CFB\u7EDF\u8BBE\u7F6E \u2192 \u9690\u79C1\u4E0E\u5B89\u5168\u6027\u300D\u68C0\u67E5\u540E\u53F0\u9879\u76EE\u540E\u91CD\u8BD5");
-  pushLog("[helper] \u6301\u4E45\u5316\u7279\u6743\u52A9\u624B\u5C31\u7EEA protocol=" + ready.protocol + " bin=" + import_node_path8.default.basename(bin));
+  pushLog("[helper] \u6301\u4E45\u5316\u7279\u6743\u52A9\u624B\u5C31\u7EEA protocol=" + ready.protocol + " bin=" + import_node_path9.default.basename(bin));
   return true;
 }
 function parseConfigTestOutput(output, exitCode) {
@@ -9792,37 +10173,37 @@ function parseSingboxCheckOutput(output, exitCode) {
 }
 function validateConfigText(text) {
   const kernel = kernelKind;
-  const tmpDir = import_node_fs7.default.mkdtempSync(import_node_path8.default.join(import_electron4.app.getPath("temp"), "xhj-validate-"));
-  const tmp = import_node_path8.default.join(tmpDir, kernel === "singbox" ? "config.json" : "config.yaml");
+  const tmpDir = import_node_fs8.default.mkdtempSync(import_node_path9.default.join(import_electron4.app.getPath("temp"), "xhj-validate-"));
+  const tmp = import_node_path9.default.join(tmpDir, kernel === "singbox" ? "config.json" : "config.yaml");
   try {
     const home = coreHome();
     for (const name of ["country.mmdb", "geosite.dat", "ASN.mmdb", "geoip.metadb"]) {
       try {
-        import_node_fs7.default.symlinkSync(import_node_path8.default.join(home, name), import_node_path8.default.join(tmpDir, name));
+        import_node_fs8.default.symlinkSync(import_node_path9.default.join(home, name), import_node_path9.default.join(tmpDir, name));
       } catch {
       }
     }
-    import_node_fs7.default.writeFileSync(tmp, String(text || ""), "utf-8");
+    import_node_fs8.default.writeFileSync(tmp, String(text || ""), "utf-8");
     return kernel === "singbox" ? runSingboxCheckIn(tmpDir, tmp) : runMihomoTestIn(tmpDir, tmp);
   } catch (e) {
     return "\u914D\u7F6E\u9884\u6821\u9A8C\u5F02\u5E38\uFF1A" + String(e && e.message || e);
   } finally {
     try {
-      import_node_fs7.default.rmSync(tmpDir, { recursive: true, force: true });
+      import_node_fs8.default.rmSync(tmpDir, { recursive: true, force: true });
     } catch {
     }
   }
 }
 function runMihomoTestIn(homeDir, cfgFile) {
   const bin = coreBin("mihomo");
-  if (!import_node_fs7.default.existsSync(bin)) return "\u5185\u6838\u4E8C\u8FDB\u5236\u4E0D\u5B58\u5728";
+  if (!import_node_fs8.default.existsSync(bin)) return "\u5185\u6838\u4E8C\u8FDB\u5236\u4E0D\u5B58\u5728";
   const r = (0, import_node_child_process2.spawnSync)(bin, kernelCheckArgs("mihomo", homeDir, cfgFile), { timeout: 6e4, encoding: "utf-8" });
   if (r.error) return "\u65E0\u6CD5\u6267\u884C mihomo -t\uFF1A" + String(r.error.message || r.error);
   return parseConfigTestOutput(String(r.stdout || "") + "\n" + String(r.stderr || ""), r.status);
 }
 function runSingboxCheckIn(homeDir, cfgFile) {
   const bin = coreBin("singbox");
-  if (!import_node_fs7.default.existsSync(bin)) return "sing-box \u5185\u6838\u4E8C\u8FDB\u5236\u4E0D\u5B58\u5728";
+  if (!import_node_fs8.default.existsSync(bin)) return "sing-box \u5185\u6838\u4E8C\u8FDB\u5236\u4E0D\u5B58\u5728";
   const r = (0, import_node_child_process2.spawnSync)(bin, kernelCheckArgs("singbox", homeDir, cfgFile), { timeout: 6e4, encoding: "utf-8" });
   if (r.error) return "\u65E0\u6CD5\u6267\u884C sing-box check\uFF1A" + String(r.error.message || r.error);
   return parseSingboxCheckOutput(String(r.stdout || "") + "\n" + String(r.stderr || ""), r.status);
@@ -9970,10 +10351,10 @@ function buildConfigText(settings, subs = loadSubs(), netCtx) {
 function writeConfigValidated(settings, subs = loadSubs(), netCtx) {
   const built = buildConfigText(settings, subs, netCtx);
   const target = configPath(built.kernel);
-  import_node_fs8.default.mkdirSync(import_node_path9.default.dirname(target), { recursive: true });
+  import_node_fs9.default.mkdirSync(import_node_path10.default.dirname(target), { recursive: true });
   let verifyKey = null;
   try {
-    const st = import_node_fs8.default.statSync(coreBin(built.kernel));
+    const st = import_node_fs9.default.statSync(coreBin(built.kernel));
     verifyKey = import_node_crypto2.default.createHash("sha256").update(built.kernel + "\0" + st.size + "\0" + Math.trunc(st.mtimeMs) + "\0").update(built.text).digest("hex");
   } catch {
     verifyKey = null;
@@ -9981,7 +10362,7 @@ function writeConfigValidated(settings, subs = loadSubs(), netCtx) {
   let cached = false;
   if (verifyKey) {
     try {
-      const c = JSON.parse(import_node_fs8.default.readFileSync(import_node_path9.default.join(import_node_path9.default.dirname(target), ".config-verified.json"), "utf-8"));
+      const c = JSON.parse(import_node_fs9.default.readFileSync(import_node_path10.default.join(import_node_path10.default.dirname(target), ".config-verified.json"), "utf-8"));
       cached = c && c.kernel === built.kernel && c.key === verifyKey;
     } catch {
       cached = false;
@@ -9992,14 +10373,14 @@ function writeConfigValidated(settings, subs = loadSubs(), netCtx) {
     if (err2) throw new Error("\u65B0\u914D\u7F6E\u672A\u901A\u8FC7\u5185\u6838\u9884\u6821\u9A8C\uFF0C\u5DF2\u4FDD\u7559\u539F\u914D\u7F6E\uFF1A" + err2);
     if (verifyKey) {
       try {
-        import_node_fs8.default.writeFileSync(import_node_path9.default.join(import_node_path9.default.dirname(target), ".config-verified.json"), JSON.stringify({ kernel: built.kernel, key: verifyKey }), { encoding: "utf-8", mode: 384 });
+        import_node_fs9.default.writeFileSync(import_node_path10.default.join(import_node_path10.default.dirname(target), ".config-verified.json"), JSON.stringify({ kernel: built.kernel, key: verifyKey }), { encoding: "utf-8", mode: 384 });
       } catch {
       }
     }
   }
   let old = "";
   try {
-    old = import_node_fs8.default.readFileSync(target, "utf-8");
+    old = import_node_fs9.default.readFileSync(target, "utf-8");
   } catch {
   }
   const changed = old !== built.text;
@@ -10424,8 +10805,8 @@ function proxyDedupeKey(p) {
   const port = Number(p.port) || 0;
   const cred = String(p.uuid || p.password || p.psk || p["private-key"] || p.token || p.username || "");
   const net3 = String(p.network || "");
-  const path12 = String(p["ws-opts"] && p["ws-opts"].path || p["grpc-opts"] && p["grpc-opts"]["grpc-service-name"] || "");
-  return [type2, server, port, cred, net3, path12].join("|");
+  const path14 = String(p["ws-opts"] && p["ws-opts"].path || p["grpc-opts"] && p["grpc-opts"]["grpc-service-name"] || "");
+  return [type2, server, port, cred, net3, path14].join("|");
 }
 function dedupeAndValidate(proxies) {
   const seen = /* @__PURE__ */ new Set();
@@ -10560,6 +10941,206 @@ function defaultControllerGet(url, headers, timeoutMs) {
   });
 }
 
+// src/worker/native-flow-sampler.ts
+var import_node_fs10 = __toESM(require("node:fs"));
+var import_node_path11 = __toESM(require("node:path"));
+
+// src/main/netmon.ts
+var import_node_child_process4 = require("node:child_process");
+function parseLsofProcessPorts(output) {
+  const map2 = /* @__PURE__ */ new Map();
+  for (const line of String(output || "").split(/\r?\n/)) {
+    const parts = line.trim().split(/\s+/);
+    if (parts.length < 9 || parts[0] === "COMMAND") continue;
+    const name = parts.find((x) => x.includes("->")) || "";
+    const m = /:(\d+)->/.exec(name);
+    if (!m) continue;
+    const port = Number(m[1]);
+    if (Number.isFinite(port) && port > 0 && !map2.has(port)) map2.set(port, parts[0]);
+  }
+  return map2;
+}
+function sampleProcessPortMap(timeoutMs = 4e3) {
+  if (process.platform !== "darwin") return Promise.resolve(/* @__PURE__ */ new Map());
+  return new Promise((resolve) => {
+    (0, import_node_child_process4.execFile)("/usr/sbin/lsof", ["-nP", "-iTCP", "-sTCP:ESTABLISHED"], {
+      timeout: timeoutMs,
+      maxBuffer: 4 * 1024 * 1024,
+      encoding: "utf-8"
+    }, (err2, stdout) => {
+      if (err2 && !stdout) {
+        resolve(/* @__PURE__ */ new Map());
+        return;
+      }
+      resolve(parseLsofProcessPorts(stdout || ""));
+    });
+  });
+}
+
+// src/worker/native-flow-sampler.ts
+var NATIVE_FLOW_LOCK = ".sampler.lock";
+function startNativeFlowSampler(userData, intervalMs = 1e3) {
+  const ledgerDir = import_node_path11.default.join(userData, "flow-ledger");
+  const lockFile = import_node_path11.default.join(ledgerDir, NATIVE_FLOW_LOCK);
+  let cfg = normalizeFlowConfig(loadSettings().flowLedger);
+  let ledger = new FlowLedger(ledgerDir, { retentionDays: cfg.retentionDays });
+  let ledgerRetention = cfg.retentionDays;
+  let tracker = new FlowTracker();
+  let timer = null;
+  let busy = false;
+  let lastSettingsAt = 0;
+  let lastLockAt = 0;
+  let lastPortAt = 0;
+  let portBusy = false;
+  let processPortMap = /* @__PURE__ */ new Map();
+  let stopped = false;
+  let subCache = null;
+  let wasEnabled = cfg.enabled;
+  const touchLock = () => {
+    const now = Date.now();
+    if (now - lastLockAt < 5e3) return;
+    lastLockAt = now;
+    try {
+      import_node_fs10.default.mkdirSync(ledgerDir, { recursive: true });
+      import_node_fs10.default.writeFileSync(lockFile, `${process.pid} ${now}
+`, { mode: 384 });
+    } catch (e) {
+      console.error("[native-flow] \u5199\u91C7\u6837\u9501\u5931\u8D25:", e);
+    }
+  };
+  const subLookup = (nodeName) => {
+    const now = Date.now();
+    if (!subCache || now - subCache.at > 3e4) {
+      const map2 = /* @__PURE__ */ new Map();
+      try {
+        const autoRename = loadSettings().autoRename !== false;
+        const seen = /* @__PURE__ */ new Map();
+        for (const sub of loadSubs()) {
+          if (!sub.content) continue;
+          let proxies = [];
+          try {
+            proxies = applySubFilter(parseSubscriptionText(sub.content).proxies, sub.filter);
+          } catch {
+            proxies = [];
+          }
+          for (const p of proxies) {
+            if (!p || !p.name) continue;
+            let name = String(p.name);
+            const n = seen.get(name);
+            if (n !== void 0) {
+              seen.set(name, n + 1);
+              if (autoRename) name = name + "-" + (n + 1);
+            } else seen.set(name, 0);
+            if (!map2.has(name)) map2.set(name, { id: sub.id, name: sub.name });
+          }
+        }
+      } catch {
+      }
+      subCache = { at: now, map: map2 };
+    }
+    return subCache.map.get(nodeName) || null;
+  };
+  const flush = (now) => {
+    try {
+      for (const c of tracker.flush(now)) {
+        try {
+          ledger.record(buildFlowRecord(c.conn, { endAt: c.endAt, firstSeenAt: c.firstSeenAt, subLookup }));
+        } catch (e) {
+          console.error("[native-flow] \u8BB0\u5F55\u5931\u8D25:", e);
+        }
+      }
+    } catch (e) {
+      console.error("[native-flow] \u7ED3\u7B97\u5931\u8D25:", e);
+    }
+    tracker = new FlowTracker();
+  };
+  const tick = async () => {
+    if (busy || stopped) return;
+    busy = true;
+    try {
+      const now = Date.now();
+      touchLock();
+      if (now - lastSettingsAt >= 1e4) {
+        lastSettingsAt = now;
+        try {
+          const st = loadSettings();
+          cfg = normalizeFlowConfig(st.flowLedger);
+          setControllerPort(Number(st.controllerPort) || 9090);
+          setMixedPort(Number(st.mixedPort) || DEFAULT_MIXED_PORT);
+          setKernel(st.kernel);
+          if (cfg.retentionDays !== ledgerRetention) {
+            ledger = new FlowLedger(ledgerDir, { retentionDays: cfg.retentionDays });
+            ledgerRetention = cfg.retentionDays;
+          }
+        } catch (e) {
+          console.error("[native-flow] \u8BFB\u53D6\u8BBE\u7F6E\u5931\u8D25:", e);
+        }
+      }
+      if (wasEnabled && !cfg.enabled) flush(now);
+      wasEnabled = cfg.enabled;
+      if (!cfg.enabled) return;
+      if (!portBusy && now - lastPortAt >= 2500) {
+        portBusy = true;
+        lastPortAt = now;
+        sampleProcessPortMap().then((m) => {
+          if (m.size) processPortMap = m;
+        }).catch((e) => console.error("[native-flow] lsof \u91C7\u6837\u5931\u8D25:", e)).finally(() => {
+          portBusy = false;
+        });
+      }
+      const d = await apiRequestRaw("GET", "/connections", "", "application/json");
+      const list = d && Array.isArray(d.connections) ? d.connections : [];
+      for (const c of list) {
+        const md = c && c.metadata;
+        if (!md || md.process || md.processPath) continue;
+        if (String(md.network || "") !== "tcp") continue;
+        const port = Number(md.sourcePort) || 0;
+        if (port > 0) {
+          const name = processPortMap.get(port);
+          if (name) md.process = name;
+        }
+      }
+      tracker.enrichPendingProcess((c) => {
+        const md = c && c.metadata || {};
+        if (String(md.network || "") !== "tcp") return "";
+        return processPortMap.get(Number(md.sourcePort) || 0) || "";
+      });
+      for (const c of tracker.ingest(list, now)) {
+        try {
+          ledger.record(buildFlowRecord(c.conn, { endAt: c.endAt, firstSeenAt: c.firstSeenAt, subLookup }));
+        } catch (e) {
+          console.error("[native-flow] \u8BB0\u5F55\u5931\u8D25:", e);
+        }
+      }
+    } catch {
+    } finally {
+      busy = false;
+    }
+  };
+  timer = setInterval(() => {
+    void tick();
+  }, intervalMs);
+  if (typeof timer.unref === "function") timer.unref();
+  void tick();
+  const stop = () => {
+    stopped = true;
+    if (timer) clearInterval(timer);
+    timer = null;
+    flush(Date.now());
+    try {
+      import_node_fs10.default.unlinkSync(lockFile);
+    } catch {
+    }
+  };
+  process.once("exit", () => {
+    try {
+      import_node_fs10.default.unlinkSync(lockFile);
+    } catch {
+    }
+  });
+  return { stop, tick };
+}
+
 // src/worker/index.ts
 function argVal(args, key, def = "") {
   const i = args.indexOf(key);
@@ -10573,19 +11154,19 @@ function boolFlag(args, key) {
   return true;
 }
 function subsFilePath() {
-  return import_node_path11.default.join(process.env.IMROCKET_USER_DATA || appUserData(), "subscriptions.json");
+  return import_node_path13.default.join(process.env.IMROCKET_USER_DATA || appUserData(), "subscriptions.json");
 }
 function appUserData() {
-  return import_node_path11.default.join(require("node:os").homedir(), "Library", "Application Support", "iMrocket");
+  return import_node_path13.default.join(require("node:os").homedir(), "Library", "Application Support", "iMrocket");
 }
 function withSubsRollback(fn) {
   const f = subsFilePath();
-  const existed = import_node_fs11.default.existsSync(f);
-  const before = existed ? import_node_fs11.default.readFileSync(f) : null;
+  const existed = import_node_fs13.default.existsSync(f);
+  const before = existed ? import_node_fs13.default.readFileSync(f) : null;
   return fn().catch((err2) => {
     try {
-      if (existed && before) import_node_fs11.default.writeFileSync(f, before);
-      else if (import_node_fs11.default.existsSync(f)) import_node_fs11.default.unlinkSync(f);
+      if (existed && before) import_node_fs13.default.writeFileSync(f, before);
+      else if (import_node_fs13.default.existsSync(f)) import_node_fs13.default.unlinkSync(f);
     } catch {
     }
     throw err2;
@@ -10595,7 +11176,7 @@ async function runCommand(args) {
   const cmd = args[0] || "";
   const coreRunning = boolFlag(args, "--core-running");
   const userData = process.env.IMROCKET_USER_DATA || appUserData();
-  import_node_fs11.default.mkdirSync(userData, { recursive: true });
+  import_node_fs13.default.mkdirSync(userData, { recursive: true });
   if (cmd === "rebuild") {
     await ensureGeoData();
     const r = writeConfigValidated(loadSettings());
@@ -10617,8 +11198,8 @@ async function runCommand(args) {
   if (cmd === "refresh-sub") {
     const id = argVal(args, "--id");
     const subsFile = subsFilePath();
-    const existedBefore = import_node_fs11.default.existsSync(subsFile);
-    const beforeBytes = existedBefore ? import_node_fs11.default.readFileSync(subsFile) : null;
+    const existedBefore = import_node_fs13.default.existsSync(subsFile);
+    const beforeBytes = existedBefore ? import_node_fs13.default.readFileSync(subsFile) : null;
     let one;
     try {
       one = await refreshSubscriptionCore(id, loadSettings(), { coreRunning });
@@ -10631,8 +11212,8 @@ async function runCommand(args) {
       return { ...one, ok: true, proxyCount: built.proxyCount, configChanged: built.changed, configPath: built.path };
     } catch (e) {
       try {
-        if (existedBefore && beforeBytes) import_node_fs11.default.writeFileSync(subsFile, beforeBytes);
-        else if (import_node_fs11.default.existsSync(subsFile)) import_node_fs11.default.unlinkSync(subsFile);
+        if (existedBefore && beforeBytes) import_node_fs13.default.writeFileSync(subsFile, beforeBytes);
+        else if (import_node_fs13.default.existsSync(subsFile)) import_node_fs13.default.unlinkSync(subsFile);
       } catch {
       }
       throw e;
@@ -10927,7 +11508,7 @@ async function runCommand(args) {
     };
     process.stdout.write("__CORE_STAGE__checking\n");
     const info = await fetchLatestCoreRelease2(repo, void 0, 2e4, netOpts("https://api.github.com/repos/" + repo + "/releases/latest"), k);
-    const dlDir = import_node_path11.default.join(userData, "kernels", "downloads");
+    const dlDir = import_node_path13.default.join(userData, "kernels", "downloads");
     process.stdout.write("__CORE_STAGE__downloading:" + info.version + "\n");
     let lastPct = -1;
     const dl = await downloadCoreAsset2(info, dlDir, 6e5, netOpts(info.url), k, (p) => {
@@ -10944,6 +11525,11 @@ async function runCommand(args) {
   throw new Error("\u672A\u77E5 worker \u547D\u4EE4\uFF1A" + cmd + "\uFF08\u652F\u6301 rebuild / import-sub / refresh-sub / update-subs / remove-sub / ensure-geo / install-helper / ping\uFF09");
 }
 async function serve() {
+  try {
+    startNativeFlowSampler(process.env.IMROCKET_USER_DATA || appUserData());
+  } catch (e) {
+    console.error("[native-flow] \u542F\u52A8\u5931\u8D25:", e);
+  }
   const readline = require("node:readline");
   const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
   let chain = Promise.resolve();

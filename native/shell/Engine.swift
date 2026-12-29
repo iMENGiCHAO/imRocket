@@ -772,6 +772,36 @@ final class NativeEngine: NSObject, ObservableObject {
 
     private func loadSettingsAfter() -> [String: Any] { settings() }
 
+
+    /// 读取设置中的断网保护开关（兼容 Bool 与 {enable: Bool} 两种形态）
+    private func killSwitchWantedFromSettings() -> Bool {
+        let ks = settings()["killSwitch"]
+        if let b = ks as? Bool { return b }
+        if let d = ks as? [String: Any] { return (d["enable"] as? Bool) ?? false }
+        return false
+    }
+
+    /// 对齐 pf 级 TUN 断网保护：TUN 开启且断网保护开启 → KILLSWITCH 1；其余情况解除。
+    /// helperd 负责写入/清理 anchor 规则与 pf 引用，原生壳不再绕过它直接改 pf。
+    private func syncTunKillSwitch(tunOn: Bool) {
+        let hs = HelperBridge.status()
+        guard hs.ok else { return }
+        let want = tunOn && killSwitchWantedFromSettings()
+        if want {
+            if !hs.ksEnabled || !hs.ksActive {
+                let r = HelperBridge.command("KILLSWITCH 1", timeout: 6)
+                let ok = (r?.first ?? "") == "OK"
+                AppLog.log("tun-killswitch: enable ok=\(ok)")
+                if !ok { lastError = "TUN 断网保护启用失败" }
+            }
+        } else if hs.ksEnabled || hs.ksActive {
+            let r = HelperBridge.command("KILLSWITCH 0", timeout: 6)
+            AppLog.log("tun-killswitch: disable ok=\((r?.first ?? "") == "OK")")
+        }
+        let active = HelperBridge.status().ksActive
+        notifyUI { [weak self] in self?.assignIfChanged(\.uiKillswitchActive, active) }
+    }
+
     private func applyPostCoreConnectedState(_ s: [String: Any], tunOn: Bool) {
         if let v = ControllerHTTP.jsonObject("GET", "/version", timeout: 4) {
             lock.lock(); coreVersion = ((v["version"] as? String) ?? ""); coreRunning = true; lock.unlock()
@@ -809,6 +839,7 @@ final class NativeEngine: NSObject, ObservableObject {
                 AppLog.log("connected local-only port=\(mixedPort()) sysProxyTouched=false")
             }
         }
+        syncTunKillSwitch(tunOn: tunOn)
         syncNodeAndModeFromCore()
         refreshExitIp(force: true)
         publishFlags(lastErr: lastErrorSnapshot())
@@ -841,6 +872,7 @@ final class NativeEngine: NSObject, ObservableObject {
         if HelperBridge.status().ksEnabled {
             _ = HelperBridge.command("KILLSWITCH 0", timeout: 6)
         }
+        notifyUI { [weak self] in self?.assignIfChanged(\.uiKillswitchActive, false) }
         lock.lock()
         coreRunning = false
         corePid = 0
@@ -2338,6 +2370,7 @@ final class NativeEngine: NSObject, ObservableObject {
                     let ok = self.tunActive
                     if !ok { self.lastError = "TUN 配置已加载但系统路由尚未生效，请稍候查看状态" }
                     self.lock.unlock()
+                    self.syncTunKillSwitch(tunOn: true)
                     self.refreshUIFlags()
                     return ok
                 } else {
@@ -2417,6 +2450,7 @@ final class NativeEngine: NSObject, ObservableObject {
     }
 
     private func restoreSystemProxyAfterTunClose() -> Bool {
+        syncTunKillSwitch(tunOn: false)
         if !wantConnected && !((settings()["nativeConnected"] as? Bool) ?? false) {
             _ = restoreSysProxy()
             _ = updateSettings(["sysProxyOn": false])
@@ -2517,6 +2551,7 @@ final class NativeEngine: NSObject, ObservableObject {
             let ok = setTunSync(tunWant)
             return (ok, ok ? "" : lastErrorSnapshot())
         }
+        syncTunKillSwitch(tunOn: tunActive)
         if !coreRunning {
             if restart || wantConnected || ((s["nativeConnected"] as? Bool) ?? false) {
                 let ok = connectInternal()
