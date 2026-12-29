@@ -180,6 +180,7 @@ final class NativeEngine: NSObject, ObservableObject {
     private var pidFilePath: String { userData + "/native-core.pid" }
 
     private var settingsCacheLock = NSLock()
+    private let settingsWriteLock = NSLock()
     private var settingsCache: (mtime: Date?, value: [String: Any])?
 
     func settings() -> [String: Any] {
@@ -199,6 +200,8 @@ final class NativeEngine: NSObject, ObservableObject {
     }
 
     func updateSettings(_ patch: [String: Any]) -> [String: Any] {
+        settingsWriteLock.lock()
+        defer { settingsWriteLock.unlock() }
         var s = settings()
         for (k, v) in patch { s[k] = v }
         _ = JSONFile.write(settingsPath, s, permissions: 0o600)
@@ -1558,6 +1561,8 @@ final class NativeEngine: NSObject, ObservableObject {
             }
             return
         }
+        // 未开启智能选优且主组是内核自动测速组：由其自身测速切换，守护不再做一次无意义的“切回当前节点”
+        if !smart && !mainGroupIsSelector() { return }
         if now - lastSwitchAt < 90 { return }
         lastSwitchAt = now
         lastSmartPickAt = now
@@ -2441,7 +2446,7 @@ final class NativeEngine: NSObject, ObservableObject {
         if smartPickFlagsEnabled() { _ = updateSettings(["pinnedNode": ""]) }
         probeQueue.async { [weak self] in
             guard let self = self else { return }
-            let built = self.runWorkerRaw(["rebuild"], timeout: 100)
+            let built = self.withWorkerWriteLock { self.runWorkerRaw(["rebuild"], timeout: 100) }
             if built.ok, self.coreRunningSnapshot() {
                 _ = self.hotReloadOrRestart()
                 Thread.sleep(forTimeInterval: 0.4)
@@ -2674,9 +2679,9 @@ final class NativeEngine: NSObject, ObservableObject {
     func pickFastest(completion: ((Bool, String, Int) -> Void)? = nil) {
         ioQueue.async { [weak self] in
             guard let self = self else { return }
-            // 用户主动点击智能选优：解除手动固定，回到自动选优
+            // 用户主动点击智能选优：解除手动固定，回到自动选优；若主组是内核自动组则强制实测并固定最优节点
             if !self.pinnedNodeName().isEmpty { _ = self.updateSettings(["pinnedNode": ""]) }
-            let (ok, name, d) = self.pickFastestSync()
+            let (ok, name, d) = self.pickFastestSync(forceManual: true)
             DispatchQueue.main.async { completion?(ok, name, d) }
         }
     }
@@ -2742,7 +2747,7 @@ final class NativeEngine: NSObject, ObservableObject {
     /// 手动固定节点前如果主组还是 url-test（simpleMode），先重建配置切成 select 才能 PUT 选中该节点
     private func rebuildForPinIfNeeded() {
         if mainGroupIsSelector() { return }
-        let built = runWorkerRaw(["rebuild"], timeout: 100)
+        let built = withWorkerWriteLock { runWorkerRaw(["rebuild"], timeout: 100) }
         if built.ok {
             _ = hotReloadOrRestart()
             Thread.sleep(forTimeInterval: 0.4)
@@ -2827,7 +2832,7 @@ final class NativeEngine: NSObject, ObservableObject {
     }
 
     /// 智能选优：组内（当前分组内最快）/ 跨组（全部策略组叶子合并池）/ 两者同时开启（各组先选最快，主组再从合并池选全局最快）
-    private func pickFastestSync() -> (Bool, String, Int) {
+    private func pickFastestSync(forceManual: Bool = false) -> (Bool, String, Int) {
         guard coreRunningSnapshot(), let p = ControllerHTTP.jsonObject("GET", "/proxies", timeout: 5) else { return (false, "", -1) }
         let dict = p["proxies"] as? [String: Any] ?? [:]
         let gName = selectorGroupName(proxies: dict)
@@ -2840,7 +2845,7 @@ final class NativeEngine: NSObject, ObservableObject {
         let gTypeEarly = (grp["type"] as? String) ?? ""
         // 未开启智能选优且主组是内核自动测速组（url-test/fallback/load-balance）时无需逐个测速：
         // 内核自己会选，直接返回它当前实际选中的叶子即可，避免关闭智能选优或主组热重载后白测几十个节点造成卡顿
-        if !groupMode && !crossMode && gTypeEarly != "Selector" {
+        if !forceManual && !groupMode && !crossMode && gTypeEarly != "Selector" {
             return currentLeaf.isEmpty ? (false, "", -1) : (true, currentLeaf, 0)
         }
         // 各一级分组及其叶子集合
@@ -2908,10 +2913,40 @@ final class NativeEngine: NSObject, ObservableObject {
         let gType = (grp["type"] as? String) ?? ""
         if gType == "Selector" {
             guard selectProxyNode(group: gName, name: best.key) else { return (false, "", -1) }
+            // 自动选优关闭时，手动选最快视为用户固定该节点，避免下次重建被 simpleMode 覆盖
+            if forceManual && !groupMode && !crossMode { _ = updateSettings(["pinnedNode": best.key]) }
             lock.lock()
             let changed = currentLeaf != best.key
             if changed { nodeSwitches += 1 }
             currentNode = best.key
+            if changed { lastAction = "switch-node" }
+            lastError = ""
+            lock.unlock()
+            notifyUI { self.uiCurrentNode = best.key }
+            return (true, best.key, best.value)
+        }
+        // 默认 simpleMode 下主组是 url-test，无法直接 PUT 选中叶子节点：
+        // 手动“自动选最快”必须真正固定最优节点并切到 Selector 配置后再选中，否则按钮只会返回内核当前节点。
+        if forceManual {
+            _ = updateSettings(["pinnedNode": best.key])
+            rebuildForPinIfNeeded()
+            guard let p2 = ControllerHTTP.jsonObject("GET", "/proxies", timeout: 5),
+                  let dict2 = p2["proxies"] as? [String: Any] else {
+                _ = updateSettings(["pinnedNode": ""])
+                return (false, "", -1)
+            }
+            let gName2 = selectorGroupName(proxies: dict2)
+            guard let grp2 = dict2[gName2] as? [String: Any], (grp2["type"] as? String) == "Selector",
+                  selectProxyNode(group: gName2, name: best.key) else {
+                _ = updateSettings(["pinnedNode": ""])
+                return (false, "", -1)
+            }
+            ControllerHTTP.invalidateCaches()
+            lock.lock()
+            let changed = currentLeaf != best.key
+            if changed { nodeSwitches += 1 }
+            currentNode = best.key
+            groupNow = gName2
             if changed { lastAction = "switch-node" }
             lastError = ""
             lock.unlock()
@@ -3023,8 +3058,8 @@ final class NativeEngine: NSObject, ObservableObject {
         }
 
         if needFastest {
-            let (ok, name, d) = pickFastestSync()
-            if ok {
+            let (ok, name, d) = pickFastestSync(forceManual: true)
+            if ok && !name.isEmpty && d > 0 {
                 steps.append(step("pick_fastest", true, "已切换到最低延迟节点：\(name)（\(d)ms）"))
             } else {
                 steps.append(step("pick_fastest", false, "没有可用节点"))
@@ -3315,7 +3350,7 @@ final class NativeEngine: NSObject, ObservableObject {
             return (200, d > 0 ? ["ok": true, "name": name, "delay": d] : ["ok": false, "name": name, "delay": 0])
         case "best" where writeAction:
             if !pinnedNodeName().isEmpty { _ = updateSettings(["pinnedNode": ""]) }
-            let (ok, name, d) = pickFastestSync()
+            let (ok, name, d) = pickFastestSync(forceManual: true)
             return (200, ok ? ["ok": true, "name": name, "delay": d] : ["ok": false, "error": "未找到可用节点"])
         case "health" where writeAction:
             let lim = Int(params["limit"] ?? "10") ?? 10

@@ -671,10 +671,6 @@ private struct WideSidebarHost: View {
                     sidebarRow(.nodes)
                     sidebarRow(.conns)
                     sidebarRow(.subs)
-                    Button { tabs.tab = .settings; engine.presentStudio() } label: {
-                        rowLabel(icon: "slider.horizontal.3", title: "高级工具箱", selected: false)
-                    }
-                    .buttonStyle(.plain)
                     groupLabel("系统")
                     sidebarRow(.settings)
                 }
@@ -1632,7 +1628,8 @@ struct HomeTabView: View {
                         Spacer(minLength: 0)
                         Button("自动选最快") {
                             engine.pickFastest { ok, name, d in
-                                toastMsg = ok ? "已选最快节点 \(name)（\(d)ms）" : "暂未测到可用节点"
+                                let autoSmart = ((engine.settings()["smartPickGroup"] as? Bool) ?? false) || ((engine.settings()["smartPickCross"] as? Bool) ?? false)
+                                toastMsg = ok ? (autoSmart ? "已选最快节点 \(name)（\(d)ms）" : "已选最快并固定节点 \(name)（\(d)ms）") : "暂未测到可用节点"
                                 reloadPreview()
                             }
                         }
@@ -3928,9 +3925,11 @@ struct SettingsTabView: View {
                     }
                     divider
                     HStack(spacing: 0) {
+                        Spacer(minLength: 0)
                         Text(smartPickGroup && smartPickCross ? "组内 + 跨组同开，取全局最快" : (smartPickGroup ? "仅组内自动选优" : (smartPickCross ? "跨组合并自动选优" : "未开启，可手动选优")))
                             .font(.system(size: 10.5)).foregroundStyle(.secondary)
-                            .lineLimit(1).truncationMode(.tail)
+                            .lineLimit(1).minimumScaleFactor(0.9)
+                            .multilineTextAlignment(.center)
                         Spacer(minLength: 0)
                     }
                     .padding(.vertical, 10)
@@ -4079,13 +4078,6 @@ struct SettingsTabView: View {
                         }
                     }
                     .buttonStyle(.plain)
-                    divider
-                    row(icon: "info.circle.fill", color: .gray) {
-                        Text("版本")
-                        Spacer()
-                        Text("iMrocket \(appVersion)")
-                            .foregroundStyle(.secondary).font(.callout)
-                    }
                 }
 
                 VStack(alignment: .leading, spacing: 10) {
