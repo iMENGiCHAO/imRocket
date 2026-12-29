@@ -1446,6 +1446,7 @@ export const EN_DICT: Record<string, string> = {
   "出口路由：": "Exit route:",
   "节点列表": "Node list",
   "活跃连接": "Active connections",
+  "查看": "View",
   "查看全部连接": "View all connections",
   "查看全部": "View all",
   "暂无活动连接，打开网页后会实时出现。": "No active connections. They will appear here in real time as you browse.",
