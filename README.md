@@ -51,9 +51,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/v2-compact-home.png" width="300" alt="紧凑首页：已连接状态、实时流量、出口 IP 与节点列表">
-  &nbsp;&nbsp;&nbsp;
-  <img src="docs/images/v2-connections-compact.png" width="300" alt="紧凑连接页">
+  <img src="docs/images/v2-connections-compact.png" width="330" alt="紧凑连接页">
   <br><sub><b>紧凑窗口</b> — 400×760 手机比例布局，悬浮胶囊底栏，上滑收缩、下滑展开</sub>
 </p>
 

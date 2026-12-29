@@ -155,8 +155,11 @@ function extractCoreArchive(archivePath: string, extractDir: string, ext: 'gz' |
   try { fs.rmSync(extractDir, { recursive: true, force: true }) } catch { /* ignore */ }
   fs.mkdirSync(extractDir, { recursive: true })
   if (ext === 'zip') {
-    // Windows 10+ 自带 bsdtar 可解 zip；不依赖 PowerShell 执行策略
-    execFileSync('tar', ['-xf', archivePath, '-C', extractDir], { stdio: 'ignore', timeout: 60000 })
+    // Windows 10+ 自带 bsdtar 可解 zip；显式用 System32\tar.exe，避免 PATH 中 Git GNU tar 误解析盘符
+    const sysTar = process.platform === 'win32'
+      ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe')
+      : 'tar'
+    execFileSync(fs.existsSync(sysTar) ? sysTar : 'tar.exe', ['-xf', archivePath, '-C', extractDir], { stdio: 'ignore', timeout: 60000 })
     return
   }
   const tarBin = process.platform === 'darwin' ? '/usr/bin/tar' : 'tar'

@@ -69,9 +69,11 @@ function walk(dir) {
 function extractArchive(archive, kind, workDir) {
   fs.mkdirSync(workDir, { recursive: true })
   if (kind === 'zip') {
-    // Windows runner 自带 bsdtar 可解 zip；Linux / macOS 则用 unzip
-    if (process.platform === 'win32') execFileSync('tar', ['-xf', archive, '-C', workDir], { stdio: 'inherit' })
-    else execFileSync('unzip', ['-q', '-o', archive, '-d', workDir], { stdio: 'inherit' })
+    // Windows 用系统自带 bsdtar（显式绝对路径，避免 Git Bash 的 GNU tar 把 D:\ 当成远程主机）
+    if (process.platform === 'win32') {
+      const sysTar = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe')
+      execFileSync(fs.existsSync(sysTar) ? sysTar : 'tar.exe', ['-xf', archive, '-C', workDir], { stdio: 'inherit' })
+    } else execFileSync('unzip', ['-q', '-o', archive, '-d', workDir], { stdio: 'inherit' })
   } else if (kind === 'tar.gz') {
     execFileSync('tar', ['-xzf', archive, '-C', workDir], { stdio: 'inherit' })
   }
