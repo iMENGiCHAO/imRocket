@@ -1,6 +1,6 @@
 # iMrocket 功能矩阵
 
-> 对应版本：v2.0.3（2026-12-29）。只记录仓库里已有实现与可复跑验证的能力；“规划中”表示尚未实现，不当作已有功能宣传。
+> 对应版本：v2.0.4（2026-12-30）。只记录仓库里已有实现与可复跑验证的能力；“规划中”表示尚未实现，不当作已有功能宣传。
 
 ## 一、内核与网络
 
@@ -10,7 +10,7 @@
 | sing-box 第二内核 | ✅ | `src/main/kernel.ts`、`src/main/core-updater.ts` | JSON 配置，`check` 预校验；设置里一键切换，失败回滚 |
 | 内核独立升级 | ✅ | `src/main/core-updater.ts` | 从上游 GitHub Releases 按架构挑包，SHA-256 校验，失败回滚 |
 | TUN 模式 | ✅ | `native/helperd.c`、`src/main/persistent-helper.ts`、`native/shell/Engine.swift` | 持久化 root 特权助手（一次授权后免密启停），pf 断网保护：TUN 开启且设置启用断网保护时，原生壳同步调用助手 KILLSWITCH 1 写入 pf anchor 规则，关闭 TUN/断开连接/退出时解除；mihomo 支持 mixed / mips / gVisor / system 四种 TUN 网络栈，原生设置页与工具箱设置页均可切换，TUN 开启时热载生效 |
-| 系统代理防漂移 | ✅ | `native/shell/Support.swift`、`Engine.swift` | 快照/还原/外部覆盖保护，异常退出自动还原网络 |
+| 系统代理防漂移 | ✅ | `native/shell/Support.swift`、`Engine.swift`、`src/main/sysproxy.ts` | 启动前快照原代理、退出还原、外部覆盖保护，异常退出自动还原网络；Windows 走注册表 / WinINET，Linux 走 GNOME gsettings |
 | 订阅更新与筛选 | ✅ | `src/main/subscription.ts`、`src/main/streams.ts`、`src/worker/index.ts`（list-nodes） | 代理优先抓取、失败回退直连、退避重试、正则筛选、节点排序；原生壳未连接时也能浏览已导入节点，导入后首页 / 节点页立即刷新，点击自动连接并切换 |
 | 单节点详情与编辑 | ✅ | `native/shell/AppUI.swift`、`native/shell/Engine.swift`、`src/worker/index.ts`（node-detail / node-update）、`src/main/node-edit.ts` | 原生详情卡片随侧边栏展开/收起自适应居中或底部形态；可编辑名称、服务器、端口、UUID/密码/用户名/加密/flow/传输、SNI、TLS、跳过证书校验、UDP；写回订阅并热重载，改名同步引用；仅保留底部关闭入口；TLS 走 IP 且无 SNI 时告警并支持从节点名一键补全 SNI |
 | 免费节点池 | ✅ | `src/main/free-nodes.ts`、`src/worker/index.ts`（free-sources / free-save-sources / free-reset-sources / free-test-source）、`native/shell/AppUI.swift` | 公开源聚合去重 → 真内核测活过滤（默认“仅测活”也会剔除超时节点，可选延迟上限）→ 写入内置订阅；原生与工具箱均可手动添加/编辑/启停/单源测试/删除/恢复默认采集源，保存前真实抓取验证，拒绝私网与非 http(s) 链接 |
@@ -46,7 +46,9 @@
 
 | 能力 | 状态 | 说明 |
 | --- | --- | --- |
-| 原生 SwiftUI / AppKit 常驻壳 | ✅ | 主窗口、菜单栏、内核生命周期、TUN 与代理守护均在原生层；后台常驻 RSS 约 35MB 量级 |
+| 原生 SwiftUI / AppKit 常驻壳（macOS） | ✅ | 主窗口、菜单栏、内核生命周期、TUN 与代理守护均在原生层；后台常驻 RSS 约 35MB 量级 |
+| Windows / Linux 桌面端 | ✅ | Electron 主窗口与高级工具箱；系统代理自动接管与还原；NSIS / zip 与 AppImage / tar.gz / deb 分平台打包 |
+| 跨平台应用内更新 | ✅ | latest.json 分平台资产；Windows zip 辅助脚本覆盖并重启，Linux AppImage 原位替换并重启；内核更新安装到用户目录并写指针 |
 | 原生「连接」页 | ✅ | 直读内核 `/connections`：规则命中、节点链、进程、上下行；搜索、单条断开；规则编辑弹窗可选匹配方式（域名后缀/精确域名/域名关键字/IPv4/IPv6/进程名）与去向（代理/直连/拦截），支持命中自定义规则时直接改去向，保存后置顶热载，重建失败完整回滚；原生订阅与免费源弹窗统一随侧边栏自适应 |
 | ⌘K 命令面板 | ✅ | 模糊搜索页面 / 节点 / 开关 / 模式并一步执行 |
 | 首页服务器列表 | ✅ | 实时速率曲线、节点列表、国旗头像、延迟胶囊、下拉刷新、左滑操作 |
@@ -76,6 +78,7 @@
 | 系统级 VPN（Network Extension） | ⚠️ 未做 | TUN 通过管理员授权助手 + pf 实现，不是 NEPacketTunnelProvider |
 | 多内核并行 | 🚧 评估完成，未实施 | 见 `docs/MULTI-KERNEL-FEASIBILITY.md`（结论：短期不做，先做协议能力检测与一键切换） |
 | 72 小时真实长稳样本 | 🚧 进行中 | 采样器已接入原生常驻壳，真实 72h 样本随日常运行自动积累；目前尚无连续 72h 实测结论，见 `docs/SOAK-72H-STATUS.md` |
+| Windows / Linux TUN 模式 | ⚠️ 暂未开放 | 当前使用系统代理模式，界面明确提示；TUN 与 pf 断网保护仅 macOS 提供 |
 | 自定义外观配色 | ✅ 已收口 | 产品固定跟随系统浅/深色，不提供自定义配色；旧配色入口返回明确不支持提示，文档不再宣传 |
 | WebDAV 加密备份 | ✅ | `src/main/webdav.ts` + 设置页「WebDAV 加密备份」：用户自带 WebDAV 地址/账号/应用密码，强制至少 6 位备份口令，本机加密后 PUT 上传、GET 下载并复用备份恢复确认流程；`tests/webdav.test.cjs` 实测 Basic Auth / MKCOL / PUT / GET / 超限 / 加解密 |
 | 端到端加密云同步（iCloud / CloudKit） | 🚧 需 Apple 账号 | 当前不做自有云同步宣传；可用 WebDAV 加密备份自行同步 |

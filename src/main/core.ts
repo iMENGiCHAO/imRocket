@@ -386,13 +386,43 @@ export function isMihomoCoreCommand(cmd: string): boolean {
   return isMihomoCoreCommandImpl(cmd)
 }
 
+/** Windows 下本应用可能遗留/在跑的内核进程（PowerShell CIM 读取 PID 与命令行，仅匹配 mihomo / sing-box 可执行名） */
+function windowsCoreProcesses(): Array<{ pid: number; cmd: string }> {
+  if (process.platform !== 'win32') return []
+  try {
+    const script = 'Get-CimInstance Win32_Process | Where-Object { $_.Name -like "mihomo*" -or $_.Name -like "sing-box*" } | ForEach-Object { "$($_.ProcessId)|$($_.CommandLine)" }'
+    const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf-8', timeout: 8000, windowsHide: true })
+    const list: Array<{ pid: number; cmd: string }> = []
+    for (const raw of String(out || '').split(/\r?\n/)) {
+      const m = raw.trim().match(/^(\d+)\|(.+)$/)
+      if (m) list.push({ pid: Number(m[1]), cmd: m[2] })
+    }
+    return list
+  } catch { return [] }
+}
+
+/** 把命令行里的 Windows 引号去掉，方便与数据目录路径比较 */
+function normalizeWinCmd(cmd: string): string {
+  return String(cmd || '').replace(/"/g, '')
+}
+
 /** 找到本应用遗留的 mihomo 进程（只认 mihomo 且 -d 指向本项目用户数据目录，避免误伤其他代理软件） */
 function findStaleCoreProcesses(): Promise<StaleCoreProc[]> {
   return new Promise((resolve) => {
+    const homes = ownedCoreHomeDirs()
+    const mePid = process.pid
+    if (process.platform === 'win32') {
+      const list: StaleCoreProc[] = []
+      for (const p of windowsCoreProcesses()) {
+        if (!p.pid || p.pid === mePid || p.pid === coreState.pid || (child && p.pid === child.pid)) continue
+        if (!isOwnedCoreCommand(p.cmd, homes.map((h) => h.replace(/\\/g, '\\\\')).concat(homes))) continue
+        list.push({ pid: p.pid, uid: -1, cmd: p.cmd })
+      }
+      resolve(list)
+      return
+    }
     execFile('/bin/ps', ['-axo', 'pid=,uid=,command='], { encoding: 'utf-8', maxBuffer: 4 * 1024 * 1024 }, (err, out) => {
       if (err) { resolve([]); return }
-      const homes = ownedCoreHomeDirs()
-      const mePid = process.pid
       const list: StaleCoreProc[] = []
       for (const raw of String(out || '').split('\n')) {
         const m = raw.trim().match(/^(\d+)\s+(\d+)\s+(.+)$/)
@@ -836,6 +866,7 @@ export async function startCoreElevated(opts?: { skipGuard?: boolean }): Promise
 }
 
 async function doStartCoreElevated(opts?: { skipGuard?: boolean }): Promise<void> {
+  if (process.platform !== 'darwin') throw new Error('TUN 模式当前仅支持 macOS；Windows / Linux 请使用系统代理模式。')
   if (child) return
   if (coreState.running && !child) return
   const bin = coreBin()
@@ -1015,6 +1046,7 @@ function readElevatedPid(): number {
 
 /** 从进程表里找内核 PID（不需要提权）；必须匹配真正的 mihomo 进程，排除 -t 校验与包装器 shell */
 function findCorePid(bin: string, home?: string, rootOnly = false): number {
+  if (process.platform === 'win32') return findCorePidWindows(bin, home, rootOnly)
   try {
     const out = execFileSync('/bin/ps', ['-Ao', 'pid=,user=,command='], { encoding: 'utf-8' })
     for (const raw of out.split('\n')) {
@@ -1043,6 +1075,21 @@ function findCorePid(bin: string, home?: string, rootOnly = false): number {
   } catch { return 0 }
 }
 
+/** Windows：用 PowerShell CIM 查进程命令行并匹配内核路径与数据目录 */
+function findCorePidWindows(bin: string, home?: string, rootOnly = false): number {
+  if (rootOnly) return 0
+  const wantBin = normalizeWinCmd(bin).toLowerCase()
+  for (const p of windowsCoreProcesses()) {
+    const cmd = normalizeWinCmd(p.cmd)
+    if (!cmd.toLowerCase().startsWith(wantBin + ' ')) continue
+    const m = cmd.match(/\s-d\s+(?:"([^"]+)"|(\S+))/i)
+    const found = m ? (m[1] || m[2] || '') : ''
+    if (found && home && found.trim().replace(/[\\/]+$/, '').toLowerCase() !== home.replace(/[\\/]+$/, '').toLowerCase()) continue
+    if (p.pid > 0) return p.pid
+  }
+  return 0
+}
+
 /** 热改 TUN 开关（mihomo PATCH /configs）。已经在以 root 运行的核心里切换时用它 —— 不用重启、不用重新授权、不断网。 */
 export async function setTunLive(enable: boolean, stack?: string): Promise<boolean> {
   // sing-box 1.14 的 clash_api 不支持 PATCH /configs 热改 TUN；返回 false 由调用方走重建配置 + 重启内核路径
@@ -1067,6 +1114,7 @@ export async function setTunLive(enable: boolean, stack?: string): Promise<boole
 /** 停止提权内核：优先写 core.stop 信号让 root 包装器免授权收尾；只有包装器失联且允许时才回退到管理员 kill。
  * 退出流程（before-quit）应传 allowPrompt:false —— 主程序退出后包装器也会凭 APP PID 消失自动清理。 */
 export async function stopCoreElevated(opts?: { allowPrompt?: boolean; waitMs?: number }): Promise<void> {
+  if (process.platform !== 'darwin') return
   // 普通内核模式（未提权）且没有提权启动记录时直接返回：不能清 child/状态，否则随后 stopCore() 会丢掉子进程句柄造成残留
   if (!isElevatedRunning() && !elevatedStarted && !elevatedJobSubmitted && !helperBackend) return
   // 持久化助手优先：通过 socket 收尾内核并解除 pf 断网保护，0 弹窗

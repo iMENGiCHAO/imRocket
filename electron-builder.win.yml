@@ -1,0 +1,69 @@
+appId: com.imengichao.imrocket
+productName: iMrocket
+copyright: Copyright © 2026 iMENGiCHAO
+directories:
+  output: dist
+  buildResources: build
+electronLanguages:
+  - zh_CN
+  - en
+files:
+  - out/**
+  - package.json
+  - '!node_modules/**/*.map'
+  - '!node_modules/**/*.d.ts'
+  - '!node_modules/@types/**'
+  - '!node_modules/@babel/**'
+  - '!node_modules/@jridgewell/**'
+  - '!node_modules/@vue/**'
+  - '!node_modules/csstype/**'
+  - '!node_modules/entities/**'
+  - '!node_modules/estree-walker/**'
+  - '!node_modules/magic-string/**'
+  - '!node_modules/nanoid/**'
+  - '!node_modules/picocolors/**'
+  - '!node_modules/postcss/**'
+  - '!node_modules/source-map-js/**'
+  - '!node_modules/vue/**'
+  - '!node_modules/jsqr/**'
+  - '!node_modules/qrcode-generator/**'
+extraResources:
+  - from: build/platform-bins/win-x64
+    to: bin
+  - from: resources/geo
+    to: geo
+  - from: resources/licenses
+    to: licenses
+  - from: LICENSE
+    to: licenses/LICENSE
+  - from: THIRD-PARTY-NOTICES.md
+    to: licenses/THIRD-PARTY-NOTICES.md
+  - from: build/icon.png
+    to: icon.png
+  - from: build/tray-normal.png
+    to: tray-normal.png
+  - from: build/tray-connected.png
+    to: tray-connected.png
+  - from: build/tray-connected-dark.png
+    to: tray-connected-dark.png
+  - from: build/tray-flame.png
+    to: tray-flame.png
+asar: true
+afterPack: scripts/after-pack-platform.cjs
+win:
+  icon: build/icon.png
+  target:
+    - target: nsis
+      arch: [x64]
+    - target: zip
+      arch: [x64]
+  requestedExecutionLevel: asInvoker
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: iMrocket
+  artifactName: ${productName}-${version}-win-${arch}-setup.${ext}
+artifactName: ${productName}-${version}-win-${arch}.${ext}

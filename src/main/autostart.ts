@@ -31,6 +31,32 @@ const MSG_OFF = '未开启：登录 Mac 后不会自动启动'
 const MSG_APPROVAL = '待允许：请前往「系统设置 → 通用 → 登录项与扩展」打开iMrocket'
 const MSG_NOT_FOUND = '未找到登录项，请前往「系统设置 → 通用 → 登录项与扩展」手动添加'
 const MSG_ERROR = '系统未接受登录项设置，请稍后重试或到系统设置中检查'
+const MSG_PLATFORM_ON = '已开启：登录系统后会自动启动'
+const MSG_PLATFORM_OFF = '未开启：登录系统后不会自动启动'
+
+function linuxAutostartPath(): string {
+  const base = process.env.XDG_CONFIG_HOME || path.join(app.getPath('home'), '.config')
+  return path.join(base, 'autostart', 'imrocket.desktop')
+}
+
+/** freedesktop Exec 双引号转义：反斜杠、双引号、反引号与美元符号 */
+function desktopExecQuote(s: string): string {
+  return '"' + String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/`/g, '\\`').replace(/\$/g, '\\$') + '"'
+}
+
+function linuxAutostartContent(): string {
+  return [
+    '[Desktop Entry]',
+    'Type=Application',
+    'Version=1.0',
+    'Name=iMrocket',
+    'Comment=iMrocket proxy client',
+    'Exec=' + programArgs().map(desktopExecQuote).join(' '),
+    'Terminal=false',
+    'X-GNOME-Autostart-enabled=true',
+    ''
+  ].join('\n')
+}
 
 /** 把 Electron getLoginItemSettings() 的原始结果归一化成稳定的状态对象（纯函数便于单测） */
 export function normalizeMacLoginState(raw: any): AutoStartState {
@@ -48,9 +74,13 @@ export function normalizeMacLoginState(raw: any): AutoStartState {
 /** 读取开机自启的真实状态（打包版 macOS 以系统登录项状态为准） */
 export function getAutoStartState(): AutoStartState {
   try {
-    if (process.platform !== 'darwin') {
-      const raw = app.getLoginItemSettings() as any
-      return normalizeMacLoginState(raw)
+    if (process.platform === 'win32') {
+      const on = !!app.getLoginItemSettings().openAtLogin
+      return { enabled: on, status: on ? 'enabled' : 'not-registered', message: on ? MSG_PLATFORM_ON : MSG_PLATFORM_OFF }
+    }
+    if (process.platform === 'linux') {
+      const on = fs.existsSync(linuxAutostartPath())
+      return { enabled: on, status: on ? 'enabled' : 'not-registered', message: on ? MSG_PLATFORM_ON : MSG_PLATFORM_OFF }
     }
     if (!app.isPackaged) {
       const on = fs.existsSync(plistPath())
@@ -68,9 +98,19 @@ export function getAutoStartState(): AutoStartState {
  */
 export function setAutoStart(on: boolean): AutoStartState {
   try {
-    if (process.platform !== 'darwin') {
+    if (process.platform === 'win32') {
       app.setLoginItemSettings({ openAtLogin: on })
-      return normalizeMacLoginState(app.getLoginItemSettings())
+      return getAutoStartState()
+    }
+    if (process.platform === 'linux') {
+      const file = linuxAutostartPath()
+      if (on) {
+        fs.mkdirSync(path.dirname(file), { recursive: true })
+        fs.writeFileSync(file, linuxAutostartContent(), 'utf-8')
+      } else {
+        fs.rmSync(file, { force: true })
+      }
+      return getAutoStartState()
     }
     if (app.isPackaged) {
       app.setLoginItemSettings({ openAtLogin: on })

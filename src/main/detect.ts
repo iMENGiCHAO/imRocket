@@ -5,6 +5,7 @@ import tls from 'node:tls'
 import dns from 'node:dns'
 import { execFile } from 'node:child_process'
 import { DEFAULT_DELAY_TEST_URL, DEFAULT_MIXED_PORT } from './defaults'
+import { snapshotPlatformProxy } from './sysproxy'
 
 export type IpVersion = 0 | 4 | 6
 export interface TraceInfo {
@@ -270,7 +271,15 @@ export function fetchTraceViaProxy(port: number, url = 'https://www.cloudflare.c
 
 function sysProxyInfoFromMac(): Promise<{ on: boolean; port: string }> {
   return new Promise((resolve) => {
-    if (process.platform !== 'darwin') { resolve({ on: false, port: '' }); return }
+    if (process.platform !== 'darwin') {
+      // Windows 注册表 / Linux gsettings 也纳入体检，避免跨平台页面永远显示“系统代理未开启”
+      snapshotPlatformProxy().then((svc) => {
+        const on = !!(svc.http.enabled || svc.https.enabled || svc.socks.enabled)
+        const first = svc.http.enabled ? svc.http : svc.https.enabled ? svc.https : svc.socks
+        resolve({ on, port: on && first.port ? String(first.port) : '' })
+      }).catch(() => resolve({ on: false, port: '' }))
+      return
+    }
     execFile('scutil', ['--proxy'], { timeout: 2000 }, (err, stdout) => {
       if (err) resolve({ on: false, port: '' })
       else resolve(parseScutilProxy(String(stdout || '')))

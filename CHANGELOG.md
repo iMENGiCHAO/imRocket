@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-30 — v2.0.4 跨平台桌面版：Windows / Linux 打包发布与系统代理适配
+
+- 新增 Windows x64 与 Linux x64 桌面构建：NSIS 安装包 + 便携 zip；AppImage + tar.gz + deb，随包内置 mihomo / sing-box 双内核与 geo / worker 资源。
+- Windows / Linux 系统代理真实生效与退出还原：Windows 注册表 WinINET、Linux GNOME gsettings；启动前快照原代理并在退出时还原，检测到外部代理时不覆盖。
+- 跨平台启动与清理：Windows 登录自启、进程识别与孤儿内核清理、跨平台托盘/菜单/窗口；TUN 模式在 Windows / Linux 暂未开放并明确提示，系统代理模式可用。
+- 双平台应用内更新：latest.json 分平台资产；Windows 下载 zip 后由辅助脚本覆盖安装目录并重启，Linux AppImage 原位替换并重启；不再把 macOS DMG 下给其他平台。
+- 内核更新改到用户目录并写指针，避免修改只读包体也无需管理员授权；修复 Windows 内核 zip 下载与解压。
+- 新增 `tests/platform-adapters.test.cjs` 并纳入统一测试门禁。
+
 ## 2026-12-30 — v2.0.3 确定性工程加固：订阅/设置不再互相覆盖，智能选优记忆节点健康度
 
 - **订阅存储单一写入口**：新增 `subscriptions.lock` 与 `updateSubs()` 事务；Studio、常驻 worker、自动更新与节点编辑全部在锁内合并目标记录，下载/测速放到锁外；修复刷新期间并发新增/改名被旧快照覆盖的问题。

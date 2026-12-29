@@ -1,0 +1,180 @@
+name: Build Release Desktop (Windows + Linux)
+
+# 构建 Windows x64（NSIS 安装包 + 便携 zip）与 Linux x64（AppImage + tar.gz + deb），
+# 在目标 runner 上执行打包冒烟（内核/geo/worker 齐全）后上传到指定 Release，
+# 最后刷新 latest.json 的分平台资产字段供客户端自动更新使用。
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v2.0.4)'
+        required: true
+        default: 'v2.0.4'
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          lfs: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Verify package version matches tag
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          PKG=$(node -p "require('./package.json').version")
+          TAG_VER="${TAG#v}"
+          echo "package=$PKG tag=$TAG_VER"
+          test "$PKG" = "$TAG_VER"
+      - name: Prepare Windows x64 kernel binaries
+        run: node scripts/prepare-platform-bins.cjs --target win-x64
+      - name: Build app and Windows packages
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          set -euo pipefail
+          npm run build
+          npx electron-builder --win --x64 --config electron-builder.win.yml --publish never
+          ls -la dist
+      - name: Smoke test packaged Windows app
+        shell: pwsh
+        run: |
+          $exe = (Get-ChildItem -Path dist\win-unpacked -Filter 'iMrocket.exe' | Select-Object -First 1).FullName
+          if (-not $exe) { throw 'iMrocket.exe not found in dist\win-unpacked' }
+          $out = Join-Path $env:RUNNER_TEMP 'smoke-win.out'
+          $err = Join-Path $env:RUNNER_TEMP 'smoke-win.err'
+          $p = Start-Process -FilePath $exe -ArgumentList '--smoke-test --disable-gpu' -PassThru -Wait -RedirectStandardOutput $out -RedirectStandardError $err
+          Get-Content $out -ErrorAction SilentlyContinue
+          Get-Content $err -ErrorAction SilentlyContinue
+          $text = (Get-Content $out -Raw -ErrorAction SilentlyContinue) + "`n" + (Get-Content $err -Raw -ErrorAction SilentlyContinue)
+          if ($p.ExitCode -ne 0) { throw "smoke test exit=$($p.ExitCode)" }
+          if ($text -notmatch 'IMROCKET_SMOKE_TEST' -or $text -notmatch '"ok":true') { throw 'smoke test output missing ok:true' }
+      - name: Runtime launch check (Windows)
+        shell: pwsh
+        run: |
+          $env:IMROCKET_USER_DATA = Join-Path $env:RUNNER_TEMP 'imrocket-launch-win'
+          New-Item -ItemType Directory -Force -Path $env:IMROCKET_USER_DATA | Out-Null
+          $exe = (Get-ChildItem -Path dist\win-unpacked -Filter 'iMrocket.exe' | Select-Object -First 1).FullName
+          $out = Join-Path $env:RUNNER_TEMP 'launch-win.out'
+          $err = Join-Path $env:RUNNER_TEMP 'launch-win.err'
+          $p = Start-Process -FilePath $exe -ArgumentList '--disable-gpu' -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+          Start-Sleep -Seconds 10
+          if ($p.HasExited) {
+            Get-Content $out -ErrorAction SilentlyContinue
+            Get-Content $err -ErrorAction SilentlyContinue
+            throw "app exited early with code $($p.ExitCode)"
+          }
+          taskkill /PID $p.Id /T /F | Out-Null
+          Get-Content $out -ErrorAction SilentlyContinue | Select-Object -Last 20
+          $text = (Get-Content $out -Raw -ErrorAction SilentlyContinue) + "`n" + (Get-Content $err -Raw -ErrorAction SilentlyContinue)
+          if ($text -match 'A JavaScript error occurred|Cannot find module|ERR_FILE_NOT_FOUND') { throw 'fatal startup error detected' }
+      - name: Upload Windows assets to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          ls -la dist
+          gh release upload "$TAG" dist/iMrocket-*-win-x64-setup.exe dist/iMrocket-*-win-x64.zip --repo "$REPO" --clobber
+          gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[] | "\(.name) \(.size)"'
+
+  build-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          lfs: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Install Linux runtime libraries for Electron smoke test
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb libgtk-3-0 libnss3 libgbm1 libasound2t64 libxss1 libxtst6 libxdamage1 libxrandr2 libxcomposite1 libxfixes3 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0
+      - name: Install dependencies
+        run: npm ci
+      - name: Verify package version matches tag
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          PKG=$(node -p "require('./package.json').version")
+          TAG_VER="${TAG#v}"
+          echo "package=$PKG tag=$TAG_VER"
+          test "$PKG" = "$TAG_VER"
+      - name: Prepare Linux x64 kernel binaries
+        run: node scripts/prepare-platform-bins.cjs --target linux-x64
+      - name: Build app and Linux packages
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          set -euo pipefail
+          npm run build
+          npx electron-builder --linux --x64 --config electron-builder.linux.yml --publish never
+          ls -la dist
+      - name: Smoke test packaged Linux app (xvfb)
+        run: |
+          set -euo pipefail
+          xvfb-run -a dist/linux-unpacked/iMrocket --no-sandbox --disable-gpu --smoke-test > smoke-linux.log 2>&1 || { cat smoke-linux.log; exit 1; }
+          cat smoke-linux.log
+          grep -q 'IMROCKET_SMOKE_TEST' smoke-linux.log
+          grep -q '"ok":true' smoke-linux.log
+      - name: Runtime launch check (Linux)
+        run: |
+          set -u
+          mkdir -p /tmp/imrocket-launch
+          set +e
+          IMROCKET_USER_DATA=/tmp/imrocket-launch timeout 12s xvfb-run -a dist/linux-unpacked/iMrocket --no-sandbox --disable-gpu > launch-linux.log 2>&1
+          code=$?
+          set -e
+          tail -40 launch-linux.log || true
+          if [ "$code" != "124" ] && [ "$code" != "0" ]; then echo "launch exited with $code"; exit 1; fi
+          if grep -qiE 'A JavaScript error occurred|Cannot find module|ERR_FILE_NOT_FOUND' launch-linux.log; then echo 'fatal startup error detected'; exit 1; fi
+      - name: Upload Linux assets to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          ls -la dist
+          gh release upload "$TAG" dist/iMrocket-*-linux-x64.AppImage dist/iMrocket-*-linux-*.tar.gz dist/iMrocket-*-linux-*.deb --repo "$REPO" --clobber
+          gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[] | "\(.name) \(.size)"'
+
+  finalize-manifest:
+    needs: [build-windows, build-linux]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+      - name: Refresh latest.json with macOS + Windows + Linux assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          REPO: ${{ github.repository }}
+          REQUIRE_PLATFORMS: '1'
+        run: python3 .github/scripts/update-release-manifest.py

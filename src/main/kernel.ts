@@ -41,14 +41,14 @@ export function kernelCheckArgs(kernel: KernelKind, home: string, config: string
     : ['-t', '-d', home, '-f', config]
 }
 
-/** mihomo 进程命令行识别（-d 数据目录） */
+/** mihomo 进程命令行识别（-d 数据目录；兼容 macOS/Linux 与 Windows 路径分隔符及 .exe） */
 export function isMihomoCoreCommand(cmd: string): boolean {
-  return /(^|\s)(?:\S*\/)?mihomo(?:-[A-Za-z0-9_]+)?\s+.*-d\s/.test(cmd || '')
+  return /(^|[\s"\\/])mihomo(?:-[A-Za-z0-9_]+)?(?:\.exe)?["']?\s+.*-d\s/i.test(cmd || '')
 }
 
 /** sing-box 进程命令行识别（-D 数据目录 + run 子命令） */
 export function isSingboxCoreCommand(cmd: string): boolean {
-  return /(^|\s)(?:\S*\/)?sing-box(?:-[A-Za-z0-9_]+)?\s+.*-D\s/.test(cmd || '') && /\srun(\s|$)/.test(cmd || '')
+  return /(^|[\s"\\/])sing-box(?:-[A-Za-z0-9_]+)?(?:\.exe)?["']?\s+.*-D\s/i.test(cmd || '') && /\srun(\s|$)/i.test(cmd || '')
 }
 
 /** 命令行是否属于本项目遗留内核（含 -d/-D 指向的数据目录） */

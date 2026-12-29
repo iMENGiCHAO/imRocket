@@ -231,6 +231,10 @@ export function statusGuardMessage(occ: TunOccupancy, ownTun: boolean): string {
 
 /** 开启 TUN 前的硬护栏：命中其他代理/TUN 接管则抛错拒绝 */
 export async function assertTunSafe(detect: () => Promise<TunOccupancy> = readTunOccupancy): Promise<void> {
+  // 当前非 macOS 桌面版只提供系统代理；TUN 需要各平台独立提权与路由探测实现，不能半吊子开启
+  if (process.platform !== 'darwin') {
+    throw new Error('TUN 模式当前仅支持 macOS；Windows / Linux 请使用系统代理模式。')
+  }
   const occ = await detect()
   const msg = tunOccupancyMessage(occ)
   if (msg) throw new Error(msg)

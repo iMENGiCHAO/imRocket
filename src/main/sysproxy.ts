@@ -19,6 +19,10 @@ export interface SvcState {
   http: ProtoState
   https: ProtoState
   socks: ProtoState
+  /** GNOME 系统代理原始模式（none / manual / auto），仅 Linux 使用 */
+  mode?: string
+  /** Windows Internet Settings 原始 ProxyOverride，仅 Windows 使用 */
+  proxyOverride?: string
 }
 
 const SET_CMD = { http: '-setwebproxy', https: '-setsecurewebproxy', socks: '-setsocksfirewallproxy' }
@@ -60,6 +64,202 @@ function run(cmd: string, args: string[]): Promise<string> {
   })
 }
 
+/**
+ * Windows / Linux 系统代理适配（macOS 继续走 networksetup）。
+ * 纯解析函数与可注入 exec 的执行函数分开，便于在 macOS 开发机上做行为回归测试。
+ */
+export type ProxyExec = (cmd: string, args: string[]) => Promise<string>
+export const WIN_INET_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'
+export const WIN_PROXY_SERVICE = 'Windows 系统代理'
+export const GNOME_PROXY_SERVICE = 'GNOME 系统代理'
+
+/** 解析 `reg query` 单值输出，返回原始字符串值（找不到返回 null） */
+export function parseRegQueryValue(out: string, name: string): string | null {
+  const want = name.toLowerCase()
+  for (const line of String(out || '').split(/\r?\n/)) {
+    const t = line.trim()
+    if (t.toLowerCase().slice(0, want.length) !== want) continue
+    if (t.length > want.length && !/\s/.test(t[want.length])) continue
+    const m = t.slice(want.length).trim().match(/^REG_[A-Z0-9_]+\s+(.*)$/i)
+    if (m) return m[1].trim()
+  }
+  return null
+}
+
+export interface HostPort { host: string; port: number }
+
+function parseHostPort(raw: string): HostPort | null {
+  const s = String(raw || '').trim().replace(/^"|"$/g, '')
+  if (!s) return null
+  let host = ''
+  let portStr = ''
+  if (s.startsWith('[')) {
+    const end = s.indexOf(']')
+    if (end > 0 && s[end + 1] === ':') { host = s.slice(1, end); portStr = s.slice(end + 2) }
+  } else {
+    const i = s.lastIndexOf(':')
+    if (i > 0) { host = s.slice(0, i); portStr = s.slice(i + 1) }
+  }
+  const port = Number(portStr)
+  if (!host || !Number.isFinite(port) || port <= 0 || port > 65535) return null
+  return { host, port }
+}
+
+/** 解析 Windows ProxyServer：支持 `host:port` 与 `http=...;https=...;socks=...` 两种写法 */
+export function parseWindowsProxyServer(raw: string): Record<'http' | 'https' | 'socks', HostPort> {
+  const out: Record<'http' | 'https' | 'socks', HostPort> = {
+    http: { host: '', port: 0 }, https: { host: '', port: 0 }, socks: { host: '', port: 0 }
+  }
+  const text = String(raw || '').trim().replace(/^"|"$/g, '')
+  if (!text) return out
+  if (text.includes('=')) {
+    for (const part of text.split(';')) {
+      const i = part.indexOf('=')
+      if (i < 0) continue
+      const k = part.slice(0, i).trim().toLowerCase()
+      const v = parseHostPort(part.slice(i + 1))
+      if (v && (k === 'http' || k === 'https' || k === 'socks')) out[k] = v
+    }
+    return out
+  }
+  const v = parseHostPort(text)
+  if (v) { out.http = { ...v }; out.https = { ...v }; out.socks = { ...v } }
+  return out
+}
+
+/** 把三协议状态编码为 Windows ProxyServer 字符串（全空返回空串，表示删除该值） */
+export function buildWindowsProxyServer(state: SvcState): string {
+  const parts: string[] = []
+  for (const k of KEYS) {
+    const p = state[k]
+    if (p.server || p.port) parts.push(k + '=' + p.server + ':' + p.port)
+  }
+  return parts.join(';')
+}
+
+/** 解析 gsettings get 的 GVariant 标量输出（'manual' / int32 7897 / @as [] 等） */
+export function parseGsettingsValue(out: string): string {
+  let s = String(out || '').trim()
+  s = s.replace(/^(?:@\w+\s+|int32\s+|uint32\s+|int64\s+|uint64\s+|double\s+)/, '')
+  if (s.length >= 2 && s.startsWith("'") && s.endsWith("'")) {
+    s = s.slice(1, -1).replace(/\\'/g, "'").replace(/\\\\/g, '\\')
+  }
+  return s
+}
+
+function gvariantString(s: string): string {
+  return "'" + String(s || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'") + "'"
+}
+
+function regSet(exec: ProxyExec, name: string, value: string, type: 'REG_SZ' | 'REG_DWORD'): Promise<void> {
+  if (value === '') {
+    return exec('reg', ['delete', WIN_INET_KEY, '/v', name, '/f']).then(() => undefined).catch(() => undefined)
+  }
+  return exec('reg', ['add', WIN_INET_KEY, '/v', name, '/t', type, '/d', value, '/f']).then(() => undefined)
+}
+
+/** 通知 WinINet 立即刷新代理（InternetSetOption 37/39）；失败不推翻已写入的注册表值 */
+async function notifyWindowsWinInet(exec: ProxyExec): Promise<void> {
+  const script = [
+    "$sig='[DllImport(\"wininet.dll\", SetLastError=true)] public static extern bool InternetSetOption(IntPtr hInternet, int dwOption, IntPtr lpBuffer, int dwBufferLength);'",
+    '$n=Add-Type -MemberDefinition $sig -Name WinInet -Namespace IM -PassThru',
+    '[void]$n::InternetSetOption([IntPtr]::Zero,39,[IntPtr]::Zero,0)',
+    '[void]$n::InternetSetOption([IntPtr]::Zero,37,[IntPtr]::Zero,0)'
+  ].join('; ')
+  const encoded = Buffer.from(script, 'utf16le').toString('base64')
+  try {
+    await exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded])
+  } catch { /* 无 PowerShell 时注册表已写入，新开应用生效 */ }
+}
+
+async function snapshotWindowsProxy(exec: ProxyExec): Promise<SvcState> {
+  const query = async (name: string): Promise<string | null> => {
+    const out = await exec('reg', ['query', WIN_INET_KEY, '/v', name]).catch(() => '')
+    return parseRegQueryValue(out, name)
+  }
+  const [enRaw, serverRaw, overrideRaw] = await Promise.all([
+    query('ProxyEnable'), query('ProxyServer'), query('ProxyOverride')
+  ])
+  const enabled = !!enRaw && (/^0x1$/i.test(enRaw.trim()) || enRaw.trim() === '1')
+  const map = parseWindowsProxyServer(serverRaw || '')
+  const mk = (k: 'http' | 'https' | 'socks'): ProtoState => ({
+    enabled: enabled && !!map[k].port && !!map[k].host,
+    server: map[k].host,
+    port: map[k].port
+  })
+  const out: SvcState = { service: WIN_PROXY_SERVICE, http: mk('http'), https: mk('https'), socks: mk('socks') }
+  if (overrideRaw !== null) out.proxyOverride = overrideRaw
+  return out
+}
+
+async function applyWindowsProxy(state: SvcState, exec: ProxyExec): Promise<void> {
+  const anyOn = KEYS.some((k) => state[k].enabled)
+  await regSet(exec, 'ProxyEnable', anyOn ? '1' : '0', 'REG_DWORD')
+  await regSet(exec, 'ProxyServer', buildWindowsProxyServer(state), 'REG_SZ')
+  if (state.proxyOverride !== undefined) await regSet(exec, 'ProxyOverride', state.proxyOverride, 'REG_SZ')
+  await notifyWindowsWinInet(exec)
+}
+
+async function snapshotLinuxProxy(exec: ProxyExec): Promise<SvcState> {
+  const read = async (key: string): Promise<string> => {
+    const out = await exec('gsettings', ['get', 'org.gnome.system.proxy', key])
+    return parseGsettingsValue(out)
+  }
+  let mode = ''
+  try {
+    mode = await read('mode')
+  } catch {
+    throw new Error('未检测到 GNOME 系统代理接口（gsettings）。请安装 gsettings 或在系统网络设置中手动配置代理。')
+  }
+  const mk = async (k: 'http' | 'https' | 'socks'): Promise<ProtoState> => {
+    const [host, portRaw] = await Promise.all([
+      read(k + '.host').catch(() => ''),
+      read(k + '.port').catch(() => '0')
+    ])
+    const port = parseInt(portRaw, 10) || 0
+    return { enabled: mode === 'manual' && !!host && port > 0, server: host, port }
+  }
+  const [http, https, socks] = await Promise.all([mk('http'), mk('https'), mk('socks')])
+  return { service: GNOME_PROXY_SERVICE, http, https, socks, mode: mode || 'none' }
+}
+
+async function applyLinuxProxy(state: SvcState, exec: ProxyExec): Promise<void> {
+  const set = (key: string, value: string): Promise<string> => exec('gsettings', ['set', 'org.gnome.system.proxy', key, value])
+  try {
+    for (const k of KEYS) {
+      const p = state[k]
+      await set(k + '.host', gvariantString(p.server || ''))
+      await set(k + '.port', String(p.port || 0))
+    }
+    // 先写地址端口再切模式，避免系统代理短暂指向空地址/旧端口
+    const mode = state.mode || (KEYS.some((k) => state[k].enabled) ? 'manual' : 'none')
+    await set('mode', gvariantString(mode))
+  } catch (e: any) {
+    const port = state.http.port || state.https.port || state.socks.port || ''
+    throw new Error('无法写入 GNOME 系统代理设置（' + String((e && e.message) || e) + '）。请确认已安装 gsettings 且运行在 GNOME 桌面；也可在系统网络设置中手动配置 HTTP/HTTPS 代理 127.0.0.1:' + (port || '混合端口'))
+  }
+}
+
+export function platformProxyServiceName(platform: NodeJS.Platform = process.platform): string | null {
+  if (platform === 'win32') return WIN_PROXY_SERVICE
+  if (platform === 'linux') return GNOME_PROXY_SERVICE
+  return null
+}
+
+/** 读取当前平台系统代理（macOS 请走 networksetup 路径，本函数只处理 Windows / Linux） */
+export async function snapshotPlatformProxy(platform: NodeJS.Platform = process.platform, exec: ProxyExec = run): Promise<SvcState> {
+  if (platform === 'win32') return snapshotWindowsProxy(exec)
+  if (platform === 'linux') return snapshotLinuxProxy(exec)
+  throw new Error('当前平台没有独立的系统代理适配器')
+}
+
+/** 把给定的精确状态写回当前平台系统代理（Windows 注册表 / Linux gsettings） */
+export async function applyPlatformProxy(state: SvcState, platform: NodeJS.Platform = process.platform, exec: ProxyExec = run): Promise<void> {
+  if (platform === 'win32') { await applyWindowsProxy(state, exec); return }
+  if (platform === 'linux') { await applyLinuxProxy(state, exec); return }
+  throw new Error('当前平台没有独立的系统代理适配器')
+}
+
 /** 快照文件路径（用户数据目录，跨会话保留，用于精确还原用户原有设置） */
 function snapshotPath(): string {
   const dir = (() => { try { return app.getPath('userData') } catch { return process.cwd() } })()
@@ -74,6 +274,8 @@ export function guardSnapshotPath(): string {
 
 /** 列出所有网络服务（* 开头表示已停用，跳过） */
 export async function listServices(): Promise<string[]> {
+  const other = platformProxyServiceName()
+  if (other) return [other]
   const out = await run(NS, ['-listallnetworkservices']).catch(() => '')
   return out
     .split('\n')
@@ -84,6 +286,8 @@ export async function listServices(): Promise<string[]> {
 
 /** 解析当前默认路由对应的网络服务名（Wi-Fi / Ethernet …）；失败返回 null，调用方回退为全服务判断 */
 export async function activeServiceName(): Promise<string | null> {
+  const other = platformProxyServiceName()
+  if (other) return other
   try {
     const routeOut = await run('/sbin/route', ['-n', 'get', 'default'])
     const dm = routeOut.match(/interface:\s*(\S+)/)
@@ -103,6 +307,12 @@ export async function activeServiceName(): Promise<string | null> {
 
 /** 读取单个服务的代理设置 */
 export async function readService(svc: string): Promise<SvcState> {
+  const otherSvc = platformProxyServiceName()
+  if (otherSvc) {
+    try { return await snapshotPlatformProxy() } catch {
+      return { service: otherSvc, http: { enabled: false, server: '', port: 0 }, https: { enabled: false, server: '', port: 0 }, socks: { enabled: false, server: '', port: 0 } }
+    }
+  }
   const mk = async (k: 'http' | 'https' | 'socks'): Promise<ProtoState> => {
     const o = await run(NS, [GET_CMD[k], svc]).catch(() => '')
     // 按行解析：Server 为空时 \s* 会跨行把下一行 "Port: 0" 当成服务器地址（实测踩坑）
@@ -122,6 +332,12 @@ export async function readService(svc: string): Promise<SvcState> {
 let snapshotAllInflight: Promise<SvcState[]> | null = null
 
 async function snapshotServicesNow(services?: string[]): Promise<SvcState[]> {
+  const other = platformProxyServiceName()
+  if (other) {
+    try { return [await snapshotPlatformProxy()] } catch {
+      return [{ service: other, http: { enabled: false, server: '', port: 0 }, https: { enabled: false, server: '', port: 0 }, socks: { enabled: false, server: '', port: 0 } }]
+    }
+  }
   const list = services && services.length ? services : await listServices()
   // 所有服务只读查询并行执行（原来逐服务串行会拖慢首页/设置页状态刷新 1~4 秒）；顺序仍按原服务列表返回
   return Promise.all(list.map(async (svc) => {
@@ -165,6 +381,20 @@ export function clearSnapshot(): void {
  * 只改一个服务会导致「走的网卡没设上代理 → 表现为连不上网」（实测踩坑）。
  */
 export async function applyProxyAll(port: number, server = '127.0.0.1'): Promise<string[]> {
+  const other = platformProxyServiceName()
+  if (other) {
+    const cur = await snapshotPlatformProxy().catch(() => null)
+    const desired: SvcState = {
+      service: other,
+      ...(cur?.mode !== undefined ? { mode: 'manual' } : {}),
+      ...(cur?.proxyOverride !== undefined ? { proxyOverride: cur.proxyOverride } : {}),
+      http: { enabled: true, server, port },
+      https: { enabled: true, server, port },
+      socks: { enabled: true, server, port }
+    }
+    await applyPlatformProxy(desired)
+    return [other]
+  }
   const services = await listServices()
   const done: string[] = []
   for (const svc of services) {
@@ -204,6 +434,8 @@ export function normalizeBaselineSnapshot(snap: SvcState[], ourPort = DEFAULT_MI
       https: { ...svc.https },
       socks: { ...svc.socks }
     }
+    if (svc.proxyOverride !== undefined) out.proxyOverride = svc.proxyOverride
+    if (svc.mode !== undefined) out.mode = svc.mode
     for (const k of KEYS) {
       const cur = out[k]
       const isStale = isLoopbackProxyHost(cur.server) && staleTargets.has(normHost(cur.server) + ':' + Number(cur.port || 0))
@@ -213,6 +445,8 @@ export function normalizeBaselineSnapshot(snap: SvcState[], ourPort = DEFAULT_MI
       const disabledLocal = !cur.enabled && isLoopbackProxyHost(cur.server)
       if (isOwnProxyState(cur, ourPort) || isStale || disabledLocal) out[k] = { enabled: false, server: '', port: 0 }
     }
+    // GNOME mode=manual 但三协议已全部归一化为关闭时，基线应落回 none，避免还原出一个“manual 但空代理”
+    if (out.mode === 'manual' && !KEYS.some((k) => out[k].enabled)) out.mode = 'none'
     return out
   })
 }
@@ -247,6 +481,38 @@ export async function restoreServices(snap?: SvcState[], opts?: { ourPort?: numb
   const explicit = Array.isArray(snap) && snap.length > 0
   // 磁盘上的旧版快照可能带关闭态本机残留（127.0.0.1:10808 等）：还原前统一归一化，既不瞬断也不留脏配置
   const list = normalizeBaselineSnapshot(explicit ? (snap as SvcState[]) : (loadSnapshot() || []), ourPort)
+  const other = platformProxyServiceName()
+  if (other) {
+    if (!list.length) {
+      if (!explicit && !opts?.keepSnapshot) clearSnapshot()
+      return []
+    }
+    const target = list.find((x) => x.service === other) || list[0]
+    const clearDisk = (): void => { if (!explicit && !opts?.keepSnapshot) clearSnapshot() }
+    let cur: SvcState | null = null
+    try { cur = await snapshotPlatformProxy() } catch { cur = null }
+    if (cur) {
+      const same = KEYS.every((k) => cur![k].enabled === target[k].enabled &&
+        String(cur![k].server || '').trim().toLowerCase() === String(target[k].server || '').trim().toLowerCase() &&
+        Number(cur![k].port || 0) === Number(target[k].port || 0)) && (target.mode === undefined || cur.mode === target.mode)
+      if (!same) {
+        // 当前有不是本应用的启用代理（用户切换到 v2rayN 等）：不覆盖对方配置
+        const foreign = KEYS.some((k) => cur![k].enabled && !isOwnProxyState(cur![k], ourPort))
+        if (!foreign) {
+          try {
+            await applyPlatformProxy(target)
+            clearDisk()
+            return [target.service]
+          } catch { throw new Error('系统代理设置还原失败，已保留原始快照以便重试') }
+        }
+      }
+    } else {
+      // 读不到当前状态时不能假装还原成功：保留快照供下次启动重试
+      throw new Error('无法读取当前系统代理状态，已保留原始快照以便重试')
+    }
+    clearDisk()
+    return []
+  }
   const currentServices = await listServices()
   const currentSet = new Set(currentServices)
   const byName = new Map(list.map((x) => [x.service, x]))

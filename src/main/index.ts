@@ -7,14 +7,14 @@ import yaml from 'js-yaml'
 import fs from 'node:fs'
 import net from 'node:net'
 import { writeWithBackup, writeJsonAtomic } from './atomic-file'
-import {startCore, stopCore, startCoreElevated, stopCoreElevated, apiGet, apiRequest, coreState, coreBin, configPath, validateConfigText, reloadConfig, ensureGeoData, setCoreExitHook, setCoreCrashHook, setCoreBeforeSpawnHook, setCoreReadyHook, setTunLive, isElevatedRunning, getControllerPort, setControllerPort, setMixedPort, getControllerSecret, setKernel, getKernel, isPersistentHelperActive, markElevatedCoreLost } from './core'
+import {startCore, stopCore, startCoreElevated, stopCoreElevated, apiGet, apiRequest, coreState, coreBin, coreHome, configPath, validateConfigText, reloadConfig, ensureGeoData, setCoreExitHook, setCoreCrashHook, setCoreBeforeSpawnHook, setCoreReadyHook, setTunLive, isElevatedRunning, getControllerPort, setControllerPort, setMixedPort, getControllerSecret, setKernel, getKernel, isPersistentHelperActive, markElevatedCoreLost } from './core'
 import { helperPing, helperSetKillSwitch, helperStatus as readHelperStatus, buildHelperUninstallCommand } from './persistent-helper'
 import { normalizeKernel } from './kernel'
 import { loadSettings, saveSettings, replaceSettings, updateSettings, DEFAULTS } from './store'
 import { loadSubs, replaceSubs, updateSubs, rebuildAll, rebuildAllSingbox, singboxRulesToMihomoLines, fetchUrl, parseUserInfo, parseSubscriptionText, proxyMeta, checkSubContent, toNodeUri, applySubFilter, markSubscriptionSuccess, markSubscriptionFailure, isSubscriptionAutoDue, type Subscription, type FetchResult } from './subscription'
 import { normalizeMuxSettings, normalizeSubHeaders, resolveSubRequest, sanitizeUserAgent } from './request-options'
 import { applyProxyAll, restoreServices, snapshotServices, saveSnapshot, loadSnapshot, clearSnapshot, normalizeBaselineSnapshot, detectForeignProxy, detectForeignProxyInServices, assertProxySafe, isOwnProxyState, activeServiceName, type SvcState, type StaleLocalProxy } from './sysproxy'
-import { ADMIN_PROMPTS, describeAdminAuthError, runAdminCommand, runAdminCommandSync } from './admin-auth'
+import { ADMIN_PROMPTS, runAdminCommand } from './admin-auth'
 import { startHealthGuard, stopHealthGuard, getGuardStats } from './health-guard'
 import { runAutoHeal, type AutoHealResult } from './agent-workflow'
 import { startRemoteLink, makeQrSvg, type RemoteLinkHandle, type RemoteLinkInfo } from './remote-link'
@@ -27,7 +27,8 @@ import { normalizeDnsPatch } from './dns-advanced'
 import { formatRuleFile, parseRuleFile } from './rules-io'
 import { getActivityStore } from './activity'
 import { fetchUpdateInfo, isNewer, downloadUpdate, loadUpdateCache, saveUpdateCache, cleanupUpdaterTemp, DEFAULT_UPDATE_FEED } from './updater'
-import { installAppFromDmg, rollbackApp, readAppTeamId, shellQuote } from './installer'
+import { installAppFromDmg, rollbackApp, readAppTeamId } from './installer'
+import { launchWindowsZipUpdate, installLinuxAppImageUpdate } from './platform-updater'
 import { installAppMenu } from './app-menu'
 import { buildDiagnosticInfo } from './diagnostics'
 import { fetchLatestCoreRelease, downloadCoreAsset, installCoreBinary, rollbackCoreBinary, detectPlatform, coreRepoFor, type CoreKernel } from './core-updater'
@@ -610,7 +611,12 @@ function createWindow(): void {
   // 高级工具箱：始终使用桌面玻璃侧栏布局，不再作为第二套手机式控制台出现
   let startWide = isStudio
   if (!isStudio) {
-    try { startWide = !!(loadSettings() as any).wideLayout } catch { /* 读不到设置按窄窗启动 */ }
+    if (process.platform !== 'darwin') {
+      // Windows / Linux 桌面端默认直接进入宽屏桌面布局，不再套 iPhone 窄窗机身
+      startWide = true
+    } else {
+      try { startWide = !!(loadSettings() as any).wideLayout } catch { /* 读不到设置按窄窗启动 */ }
+    }
   }
   const wideWidth = Math.min(1220, Math.max(980, workArea.width - 60))
   const wideHeight = Math.min(840, Math.max(600, workArea.height - 70))
@@ -633,8 +639,9 @@ function createWindow(): void {
     resizable: true,
     maximizable: startWide,
     title: isStudio ? 'iMrocket · 高级工具' : 'iMrocket',
-    titleBarStyle: 'hiddenInset',
-    trafficLightPosition: { x: 14, y: 8 },
+    ...(process.platform === 'darwin'
+      ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 14, y: 8 } }
+      : { frame: true, autoHideMenuBar: true, ...(process.platform === 'linux' && fs.existsSync(path.join(process.resourcesPath || '', 'icon.png')) ? { icon: path.join(process.resourcesPath || '', 'icon.png') } : {}) }),
     transparent: false,
     show: false,
     backgroundColor: windowBgColor(),
@@ -688,6 +695,7 @@ function createWindow(): void {
 function applyWindowLayout(on: boolean): boolean {
   if (!win || win.isDestroyed()) return false
   if (isStudio) on = true // 高级工具箱始终是桌面侧栏形态
+  if (process.platform !== 'darwin') on = true // Windows / Linux 始终保持桌面宽屏布局
   let maxW = 1440, maxH = 900
   try { const wa = screen.getPrimaryDisplay().workAreaSize; maxW = wa.width; maxH = wa.height } catch { /* 用默认值 */ }
   try {
@@ -717,6 +725,8 @@ let netSceneTriggerCount = 0
 const NET_SCENE_FALLBACK_MS = 60_000
 
 function detectNetContextNow(): NetContext {
+  // 场景探测当前只实现了 macOS route/ipconfig 解析；其他平台返回空上下文，不把异常探测当成断网场景
+  if (process.platform !== 'darwin') return emptyNetContext()
   return readNetworkContext((cmd, args) => execFileSync(cmd === 'route' ? '/sbin/route' : cmd === 'ifconfig' ? '/sbin/ifconfig' : cmd === 'ipconfig' ? '/usr/sbin/ipconfig' : cmd, args, { encoding: 'utf-8', timeout: 3000 }) as unknown as string)
 }
 
@@ -1809,13 +1819,16 @@ function icmpDelay(name: string, timeoutMs = 3000): Promise<{ delay: number } | 
   if (!host) return Promise.resolve(null)
   return new Promise((resolve) => {
     try {
-      execFile('/sbin/ping', ['-c', '1', '-W', String(Math.max(1, Math.ceil(timeoutMs / 1000))), host],
-        { timeout: timeoutMs + 800, windowsHide: true },
-        (_err, stdout) => {
-          const m = String(stdout || '').match(/time=([\d.]+)\s*ms/)
-          if (m) resolve({ delay: Math.round(parseFloat(m[1])) })
-          else resolve(null)
-        })
+      const winPing = process.platform === 'win32'
+      const pingBin = winPing ? 'ping' : (process.platform === 'darwin' ? '/sbin/ping' : 'ping')
+      const pingArgs = winPing
+        ? ['-n', '1', '-w', String(Math.max(500, Math.round(Number(timeoutMs) || 3000))), host]
+        : ['-c', '1', '-W', String(Math.max(1, Math.ceil(timeoutMs / 1000))), host]
+      execFile(pingBin, pingArgs, { timeout: timeoutMs + 800, windowsHide: true }, (_err, stdout) => {
+        const m = String(stdout || '').match(/time[=<]([\d.]+)\s*ms/i)
+        if (m) resolve({ delay: Math.round(parseFloat(m[1])) })
+        else resolve(null)
+      })
     } catch { resolve(null) }
   })
 }
@@ -4301,7 +4314,15 @@ function registerIpc(): void {
       }
     }
     const { kernel, repo, apiUrl } = coreReleaseContext()
-    const target = coreBin()
+    // 内核更新统一装到用户目录并写指针，避免改 .app / AppImage 只读包体，也无需管理员授权
+    const target = managedCoreTarget(kernel)
+    const pointer = managedCorePointer(kernel)
+    const wasTun = !!loadSettings().tun?.enable
+    let stopped = false
+    const startAfterUpdate = async (): Promise<void> => {
+      if (wasTun) await startCoreElevated({ skipGuard: true })
+      else await startCore()
+    }
     try {
       const info = await fetchLatestCoreRelease(repo, undefined, 20000, updateNetOptions(apiUrl), kernel)
       const current = coreState.version || ''
@@ -4309,25 +4330,22 @@ function registerIpc(): void {
       const dir = path.join(app.getPath('temp'), 'imrocket-core')
       const dl = await downloadCoreAsset(info, dir, 600000, updateNetOptions(info.url), kernel)
       if (!dl.ok || !dl.file) return { ok: false, reason: dl.reason || '内核下载失败' }
-      // 打包态内核在 .app 内，需要提权写；开发态直接写
-      let install: { ok: boolean; backupPath?: string; reason?: string }
-      if (app.isPackaged) {
-        install = installCoreBinaryElevated(dl.file, target)
-      } else {
-        install = installCoreBinary(target, dl.file)
-      }
-      if (!install.ok) return { ok: false, reason: install.reason || '内核替换失败' }
-      const wasTun = !!loadSettings().tun?.enable
+      // Windows 上运行中的内核 exe 被占用，必须先停内核再替换
       try { await stopCoreElevated({ allowPrompt: false, waitMs: 1500 }) } catch { /* ignore */ }
       try { await stopCore() } catch { /* ignore */ }
-      const startAfterUpdate = async (): Promise<void> => {
-        if (wasTun) await startCoreElevated({ skipGuard: true })
-        else await startCore()
+      stopped = true
+      const install = installCoreBinary(target, dl.file)
+      if (!install.ok) {
+        try { await startAfterUpdate() } catch { /* ignore */ }
+        return { ok: false, reason: install.reason || '内核替换失败' }
       }
-      try { await startAfterUpdate() } catch (e: any) {
+      writeManagedCorePointer(pointer, target)
+      try {
+        await startAfterUpdate()
+      } catch (e: any) {
         // 启动失败立刻回滚：坏内核比旧内核更糟
         if (install.backupPath) {
-          const rolled = app.isPackaged ? rollbackCoreBinaryElevated(install.backupPath, target) : rollbackCoreBinary(target, install.backupPath)
+          const rolled = rollbackCoreBinary(target, install.backupPath)
           if (!rolled) coreState.logs.push('[core] 新内核启动失败且回滚失败')
         }
         try { await startAfterUpdate() } catch { /* ignore */ }
@@ -4335,21 +4353,27 @@ function registerIpc(): void {
       }
       return { ok: true, version: info.version, backupPath: install.backupPath || '' }
     } catch (e: any) {
+      if (stopped) { try { await startAfterUpdate() } catch { /* ignore */ } }
       return { ok: false, reason: String(e?.message || e) }
     }
   })
   ipcMain.handle('core:rollback', async () => {
-    const target = coreBin()
+    const kernel: CoreKernel = getKernel() === 'singbox' ? 'singbox' : 'mihomo'
+    const target = managedCoreTarget(kernel)
     try {
       const dir = path.dirname(target)
-      const cands = fs.readdirSync(dir).filter(f => f.startsWith(path.basename(target) + '.bak-')).sort().reverse()
+      const cands = fs.existsSync(dir) ? fs.readdirSync(dir).filter(f => f.startsWith(path.basename(target) + '.bak-')).sort().reverse() : []
       if (!cands.length) return { ok: false, reason: '没有可回滚的内核备份' }
       const backup = path.join(dir, cands[0])
-      const okRoll = app.isPackaged ? rollbackCoreBinaryElevated(backup, target) : rollbackCoreBinary(target, backup)
-      if (!okRoll) return { ok: false, reason: '回滚失败' }
       const wasTun = !!loadSettings().tun?.enable
       try { await stopCoreElevated({ allowPrompt: false, waitMs: 1500 }) } catch { /* ignore */ }
       try { await stopCore() } catch { /* ignore */ }
+      const okRoll = rollbackCoreBinary(target, backup)
+      if (!okRoll) {
+        if (wasTun) { try { await startCoreElevated({ skipGuard: true }) } catch { /* ignore */ } } else { try { await startCore() } catch { /* ignore */ } }
+        return { ok: false, reason: '回滚失败' }
+      }
+      writeManagedCorePointer(managedCorePointer(kernel), target)
       if (wasTun) await startCoreElevated({ skipGuard: true })
       else await startCore()
       return { ok: true }
@@ -4358,32 +4382,17 @@ function registerIpc(): void {
     }
   })
 
-  /** 提权替换内核（打包态内核在 .app 内，普通用户写不了） */
-  function installCoreBinaryElevated(newFile: string, target: string): { ok: boolean; backupPath?: string; reason?: string } {
-    const backupPath = target + '.bak-' + Date.now()
-    const script = [
-      'set -e',
-      'if [ -e ' + shellQuote(target) + ' ]; then mv ' + shellQuote(target) + ' ' + shellQuote(backupPath) + '; fi',
-      'ditto ' + shellQuote(newFile) + ' ' + shellQuote(target) + ' || { if [ -e ' + shellQuote(backupPath) + ' ]; then mv ' + shellQuote(backupPath) + ' ' + shellQuote(target) + '; fi; exit 1; }',
-      'chmod 755 ' + shellQuote(target),
-      // arm64 上没有签名的可执行文件会被系统拒绝执行，替换后补 ad-hoc 签名
-      '/usr/bin/codesign --force --sign - ' + shellQuote(target) + ' >/dev/null 2>&1 || true'
-    ].join('; ')
-    try {
-      runAdminCommandSync(script, ADMIN_PROMPTS.install)
-      return { ok: true, backupPath }
-    } catch (e: any) {
-      return { ok: false, reason: describeAdminAuthError(e?.message || e) }
-    }
+  function managedCoreTarget(kernel: CoreKernel): string {
+    return path.join(coreHome(), (kernel === 'singbox' ? 'sing-box' : 'mihomo') + '-custom' + (process.platform === 'win32' ? '.exe' : ''))
   }
-
-  /** 提权回滚内核 */
-  function rollbackCoreBinaryElevated(backup: string, target: string): boolean {
-    const script = 'ditto ' + shellQuote(backup) + ' ' + shellQuote(target) + ' && chmod 755 ' + shellQuote(target) + ' && /usr/bin/codesign --force --sign - ' + shellQuote(target) + ' >/dev/null 2>&1 || true'
-    try {
-      runAdminCommandSync(script, ADMIN_PROMPTS.install)
-      return true
-    } catch { return false }
+  function managedCorePointer(kernel: CoreKernel): string {
+    return path.join(coreHome(), 'kernel-bin-' + (kernel === 'singbox' ? 'singbox' : 'mihomo') + '.path')
+  }
+  function writeManagedCorePointer(pointer: string, target: string): void {
+    fs.mkdirSync(path.dirname(pointer), { recursive: true })
+    const tmp = pointer + '.tmp'
+    fs.writeFileSync(tmp, target, { encoding: 'utf-8', mode: 0o600 })
+    fs.renameSync(tmp, pointer)
   }
 
   ipcMain.handle('app:version', () => ({ version: app.getVersion(), electron: process.versions.electron, node: process.versions.node, chrome: process.versions.chrome, arch: process.arch }))
@@ -4538,12 +4547,14 @@ function registerIpc(): void {
   const rollbackAppPath = (): string => path.join(app.getPath('userData'), 'rollback', 'previous.app')
   const rollbackMetaPath = (): string => path.join(app.getPath('userData'), 'rollback', 'meta.json')
   ipcMain.handle('updater:rollbackInfo', () => {
+    if (process.platform !== 'darwin') return { available: false, path: '', version: '', savedAt: '' }
     const p = rollbackAppPath()
     let meta: any = null
     try { meta = JSON.parse(fs.readFileSync(rollbackMetaPath(), 'utf-8')) } catch { /* 无元数据 */ }
     return { available: fs.existsSync(p), path: p, version: meta?.version || '', savedAt: meta?.savedAt || '' }
   })
   ipcMain.handle('updater:rollback', async () => {
+    if (process.platform !== 'darwin') return { ok: false, reason: '当前平台不支持应用内回滚，请从 Releases 下载对应版本安装包' }
     const p = rollbackAppPath()
     if (!fs.existsSync(p)) return { ok: false, reason: '没有可回滚的上一版本备份' }
     try {
@@ -4559,8 +4570,31 @@ function registerIpc(): void {
   ipcMain.handle('updater:install', async (_e, opts?: { file?: string }) => {
     const file = String(opts?.file || '').trim()
     if (!file || !fs.existsSync(file)) return { ok: false, reason: '更新包不存在，请先下载' }
+    const cleanupDownload = (): void => {
+      try {
+        const updDir = path.resolve(app.getPath('temp'), 'xiaohuojian-update')
+        const resolved = path.resolve(file)
+        if (resolved.startsWith(updDir + path.sep)) fs.rmSync(resolved, { force: true })
+      } catch { /* ignore */ }
+    }
     try {
-      // 安装前把当前版本备份到 userData/rollback，更新异常时可一键回滚
+      if (process.platform === 'win32') {
+        const appDir = path.dirname(app.getPath('exe'))
+        const scriptPath = path.join(app.getPath('temp'), 'imrocket-update-' + Date.now() + '.ps1')
+        const r = launchWindowsZipUpdate({ zipPath: file, appDir, execPath: app.getPath('exe'), scriptPath })
+        if (!r.ok) return { ok: false, reason: r.reason || '安装失败' }
+        setTimeout(() => { try { app.quit() } catch { app.exit(0) } }, 400)
+        return { ok: true, targetPath: app.getPath('exe'), relaunch: true }
+      }
+      if (process.platform === 'linux') {
+        const r = installLinuxAppImageUpdate(file, String(process.env.APPIMAGE || '').trim())
+        if (!r.ok) return { ok: false, reason: r.reason || '安装失败' }
+        cleanupDownload()
+        // 新 AppImage 由 platform-updater 延时拉起；主进程退出会清理内核与系统代理
+        setTimeout(() => { try { app.quit() } catch { app.exit(0) } }, 400)
+        return { ok: true, targetPath: r.targetPath, relaunch: true }
+      }
+      // macOS：安装前把当前版本备份到 userData/rollback，更新异常时可一键回滚
       const rp = rollbackAppPath()
       try {
         fs.mkdirSync(path.dirname(rp), { recursive: true })
@@ -4568,12 +4602,7 @@ function registerIpc(): void {
       } catch { /* 备份元数据失败不阻断安装 */ }
       const r = installAppFromDmg(file, '/Applications', 'iMrocket.app', { rollbackPath: rp, expectedTeamId: currentAppTeamId() })
       if (!r.ok) return { ok: false, reason: r.reason || '安装失败' }
-      // 安装成功后删除本次下载的临时 DMG（只清理应用自己的更新临时目录，不碰用户文件）
-      try {
-        const updDir = path.resolve(app.getPath('temp'), 'xiaohuojian-update')
-        const resolved = path.resolve(file)
-        if (resolved.startsWith(updDir + path.sep)) fs.rmSync(resolved, { force: true })
-      } catch { /* ignore */ }
+      cleanupDownload()
       // 安装完成后退出旧进程并重新拉起 /Applications 里的新版本（只刷新渲染页不会加载新二进制）
       relaunchTarget = r.targetPath || '/Applications/iMrocket.app'
       setTimeout(() => { try { app.quit() } catch { app.exit(0) } }, 350)
@@ -5454,6 +5483,33 @@ app.commandLine.appendSwitch('js-flags', '--max-old-space-size=512 --max-semi-sp
 
 app.whenReady().then(async () => {
   traceStartup('whenReady')
+  // 打包冒烟自检：验证当前平台包内的内核、geo、worker 与授权文件齐全后立即退出（CI 跨平台构建用）
+  if (process.argv.includes('--smoke-test')) {
+    try {
+      const res = process.resourcesPath || ''
+      const ext = process.platform === 'win32' ? '.exe' : ''
+      const must = [
+        path.join(res, 'bin', 'mihomo-x64' + ext),
+        path.join(res, 'bin', 'sing-box-x64' + ext),
+        path.join(res, 'bin', 'imrocket-worker.cjs'),
+        path.join(res, 'bin', 'imrocket-worker-preload.cjs'),
+        path.join(res, 'geo', 'country.mmdb'),
+        path.join(res, 'geo', 'geosite.dat'),
+        path.join(res, 'geo', 'singbox', 'geosite-cn.srs'),
+        path.join(res, 'licenses', 'THIRD-PARTY-NOTICES.md'),
+        path.join(res, 'icon.png')
+      ]
+      const checks: Record<string, boolean> = {}
+      for (const f of must) checks[path.basename(f)] = fs.existsSync(f) && fs.statSync(f).size > 100
+      const ok = Object.values(checks).every(Boolean)
+      console.log('IMROCKET_SMOKE_TEST ' + JSON.stringify({ ok, platform: process.platform, arch: process.arch, version: app.getVersion(), executable: process.execPath, checks }))
+      app.exit(ok ? 0 : 1)
+    } catch (e: any) {
+      console.error('IMROCKET_SMOKE_TEST ' + JSON.stringify({ ok: false, error: String((e && e.message) || e) }))
+      app.exit(1)
+    }
+    return
+  }
   // 第二实例已在 before-quit 走清理退出流程，不跑完整 whenReady 初始化（避免重复建窗/定时器与资源抖动）
   if (!gotLock) return
   // 先装兜底：后续任何初始化异常都要落盘，而不是静默退出
@@ -5572,9 +5628,14 @@ app.whenReady().then(async () => {
     console.error('[mitm] 启动失败:', e)
     try { const s = loadSettings(); if (s.mitm?.enable) { s.mitm.enable = false; saveSettings(s) } } catch { /* ignore */ }
   }
-  createTray(() => win)
-  refreshTrayMenu(() => win)
-  void syncTrayState()
+  try {
+    createTray(() => win)
+    refreshTrayMenu(() => win)
+    void syncTrayState()
+  } catch (e: any) {
+    // Linux 部分桌面环境未提供 StatusNotifier/AppIndicator，缺失托盘不应阻止主窗口与代理功能启动
+    console.warn('[tray] 当前桌面环境托盘不可用，已跳过：', String((e && e.message) || e))
+  }
   // 合盖休眠唤醒后核对内核与系统代理（Wi-Fi/有线切换、网络服务重建时补写代理）
   powerMonitor.on('resume', () => { ensureNetSceneWatcher(); void reconcileAfterResume(); scheduleRuleProviderPass(3000) })
   startAutoUpdateTimer()
@@ -5735,7 +5796,15 @@ app.on('before-quit', async (e) => {
   const next = relaunchTarget
   relaunchTarget = ''
   if (next) {
-    try { const child = spawn('/usr/bin/open', ['-a', next], { detached: true, stdio: 'ignore' }); child.unref() } catch { /* ignore */ }
+    try {
+      if (process.platform === 'darwin') {
+        const child = spawn('/usr/bin/open', ['-a', next], { detached: true, stdio: 'ignore' })
+        child.unref()
+      } else {
+        const child = spawn(next, [], { detached: true, stdio: 'ignore', cwd: path.dirname(next) })
+        child.unref()
+      }
+    } catch { /* ignore */ }
   }
   app.exit(0)
 })

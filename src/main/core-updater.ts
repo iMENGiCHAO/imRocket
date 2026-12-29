@@ -53,11 +53,12 @@ export function parseGhRelease(raw: unknown, platform = detectPlatform(), kernel
   const isStandardMihomoAsset = (name: string): boolean =>
     // mihomo 发布同时提供 compatible（老 CPU）与 v1/v2/v3 指令集变体；默认应选标准构建，避免把兼容版当常规内核装给现代机器
     !/compatible|go\d+|-v[123]-/i.test(name)
+  const win = platform.includes('windows')
   const hit = kernel === 'singbox'
     ? assets.find((a: any) =>
         a && typeof a.name === 'string' &&
         a.name.includes(platform) &&
-        a.name.endsWith('.tar.gz') &&
+        (win ? a.name.endsWith('.zip') : a.name.endsWith('.tar.gz')) &&
         !/legacy/i.test(a.name)
       )
     : (() => {
@@ -149,12 +150,26 @@ function findFileRecursive(root: string, match: (name: string, full: string) => 
   return ''
 }
 
-/** 下载并解压内核资产（mihomo .gz → 原始二进制；sing-box .tar.gz → 解包取 sing-box），校验 SHA-256；优先本机代理，失败回退直连 */
-export async function downloadCoreAsset(info: CoreUpdateInfo, destDir: string, timeoutMs = 600000, opts: CoreNetOptions = {}, kernel: CoreKernel = (info.assetName.endsWith('.tar.gz') ? 'singbox' : 'mihomo'), onProgress?: (p: { received: number; total: number }) => void): Promise<CoreDownloadResult> {
+/** 解压内核压缩包到目录：Windows 的 mihomo / sing-box 为 zip，其余平台为 .gz 或 .tar.gz */
+function extractCoreArchive(archivePath: string, extractDir: string, ext: 'gz' | 'tar.gz' | 'zip'): void {
+  try { fs.rmSync(extractDir, { recursive: true, force: true }) } catch { /* ignore */ }
+  fs.mkdirSync(extractDir, { recursive: true })
+  if (ext === 'zip') {
+    // Windows 10+ 自带 bsdtar 可解 zip；不依赖 PowerShell 执行策略
+    execFileSync('tar', ['-xf', archivePath, '-C', extractDir], { stdio: 'ignore', timeout: 60000 })
+    return
+  }
+  const tarBin = process.platform === 'darwin' ? '/usr/bin/tar' : 'tar'
+  execFileSync(tarBin, ['-xzf', archivePath, '-C', extractDir], { stdio: 'ignore', timeout: 60000 })
+}
+
+/** 下载并解压内核资产（.gz 直接解压；.zip / .tar.gz 解包后取可执行文件），校验 SHA-256；优先本机代理，失败回退直连 */
+export async function downloadCoreAsset(info: CoreUpdateInfo, destDir: string, timeoutMs = 600000, opts: CoreNetOptions = {}, kernel: CoreKernel = (info.assetName.endsWith('.tar.gz') || info.assetName.endsWith('.zip') ? 'singbox' : 'mihomo'), onProgress?: (p: { received: number; total: number }) => void): Promise<CoreDownloadResult> {
   fs.mkdirSync(destDir, { recursive: true })
   const isSingbox = kernel === 'singbox' || info.assetName.endsWith('.tar.gz')
+  const archiveExt: 'gz' | 'tar.gz' | 'zip' = info.assetName.endsWith('.zip') ? 'zip' : isSingbox ? 'tar.gz' : 'gz'
   const outPath = path.join(destDir, isSingbox ? 'sing-box-new' : 'mihomo-new')
-  const gzPath = path.join(destDir, isSingbox ? 'sing-box-new.tar.gz' : 'mihomo-new.gz')
+  const gzPath = path.join(destDir, (isSingbox ? 'sing-box-new' : 'mihomo-new') + (archiveExt === 'zip' ? '.zip' : archiveExt === 'tar.gz' ? '.tar.gz' : '.gz'))
 
   const attempt = async (via: 'proxy' | 'direct'): Promise<CoreDownloadResult> => {
     try { if (fs.existsSync(gzPath)) fs.unlinkSync(gzPath) } catch { /* ignore */ }
@@ -196,33 +211,33 @@ export async function downloadCoreAsset(info: CoreUpdateInfo, destDir: string, t
       }
       const buf = fs.readFileSync(gzPath)
       if (!buf.length) throw new Error('下载内容为空')
-      if (isSingbox) {
-        const archiveSha = crypto.createHash('sha256').update(buf).digest('hex')
-        if (info.sha256 && archiveSha !== info.sha256.toLowerCase()) {
-          return { ok: false, sha256: archiveSha, reason: 'SHA-256 不匹配（期望 ' + info.sha256.slice(0, 12) + '…，实际 ' + archiveSha.slice(0, 12) + '…）', via }
-        }
-        const extractDir = path.join(destDir, 'sing-box-extract')
-        try { fs.rmSync(extractDir, { recursive: true, force: true }) } catch { /* ignore */ }
-        fs.mkdirSync(extractDir, { recursive: true })
-        execFileSync('/usr/bin/tar', ['-xzf', gzPath, '-C', extractDir], { stdio: 'ignore', timeout: 60000 })
-        const inner = findFileRecursive(extractDir, (name, full) => name === 'sing-box' && fs.statSync(full).isFile())
-        if (!inner) return { ok: false, reason: 'sing-box 压缩包内未找到 sing-box 可执行文件', via }
-        const raw = fs.readFileSync(inner)
-        const sha = crypto.createHash('sha256').update(raw).digest('hex')
-        fs.writeFileSync(outPath, raw)
-        fs.chmodSync(outPath, 0o755)
-        try { fs.rmSync(extractDir, { recursive: true, force: true }) } catch { /* ignore */ }
-        return { ok: true, file: outPath, sha256: sha, bytes: raw.length, via }
-      }
       const archiveSha = crypto.createHash('sha256').update(buf).digest('hex')
       if (info.sha256 && archiveSha !== info.sha256.toLowerCase()) {
         return { ok: false, sha256: archiveSha, reason: 'SHA-256 不匹配（期望 ' + info.sha256.slice(0, 12) + '…，实际 ' + archiveSha.slice(0, 12) + '…）', via }
       }
-      const raw = info.assetName.endsWith('.gz') ? zlib.gunzipSync(buf) : buf
+      if (archiveExt !== 'gz') {
+        const extractDir = path.join(destDir, (isSingbox ? 'sing-box' : 'mihomo') + '-extract')
+        extractCoreArchive(gzPath, extractDir, archiveExt)
+        const base = isSingbox ? 'sing-box' : 'mihomo'
+        const wanted = new Set([base, base + '.exe'])
+        const inner = findFileRecursive(extractDir, (name, full) => wanted.has(name.toLowerCase()) && fs.statSync(full).isFile())
+        if (!inner) {
+          try { fs.rmSync(extractDir, { recursive: true, force: true }) } catch { /* ignore */ }
+          return { ok: false, reason: base + ' 压缩包内未找到可执行文件', via }
+        }
+        const raw = fs.readFileSync(inner)
+        const sha = crypto.createHash('sha256').update(raw).digest('hex')
+        fs.writeFileSync(outPath + (process.platform === 'win32' ? '.exe' : ''), raw)
+        try { fs.chmodSync(outPath + (process.platform === 'win32' ? '.exe' : ''), 0o755) } catch { /* ignore */ }
+        try { fs.rmSync(extractDir, { recursive: true, force: true }) } catch { /* ignore */ }
+        return { ok: true, file: outPath + (process.platform === 'win32' ? '.exe' : ''), sha256: sha, bytes: raw.length, via }
+      }
+      const raw = zlib.gunzipSync(buf)
       const sha = crypto.createHash('sha256').update(raw).digest('hex')
-      fs.writeFileSync(outPath, raw)
-      fs.chmodSync(outPath, 0o755)
-      return { ok: true, file: outPath, sha256: sha, bytes: raw.length, via }
+      const finalOut = outPath + (process.platform === 'win32' ? '.exe' : '')
+      fs.writeFileSync(finalOut, raw)
+      try { fs.chmodSync(finalOut, 0o755) } catch { /* ignore */ }
+      return { ok: true, file: finalOut, sha256: sha, bytes: raw.length, via }
     } catch (e: any) {
       return { ok: false, reason: String(e?.message || e), via }
     } finally {

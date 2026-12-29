@@ -32,7 +32,15 @@ export function installAppMenu(getWin: WinGetter, lang: string = 'zh'): void {
         { type: 'separator' as const },
         { role: 'quit' as const }
       ]
-    }] : []),
+    }] : [{
+      label: L('文件', 'File'),
+      submenu: [
+        { label: L('设置…', 'Settings…'), accelerator: 'CommandOrControl+,', click: () => send(getWin, 'settings') },
+        { label: L('检查更新…', 'Check for Updates…'), click: () => send(getWin, 'check-update') },
+        { type: 'separator' as const },
+        { label: L('退出', 'Quit'), accelerator: 'CommandOrControl+Q', role: 'quit' as const }
+      ]
+    }]),
     {
       label: L('编辑', 'Edit'),
       submenu: [

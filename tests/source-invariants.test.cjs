@@ -712,7 +712,7 @@ test('实用逻辑：连接开关与更新重启一致', () => {
   const upBody = idx.slice(up, up + 2600)
   ok(upBody.includes('relaunchTarget') && upBody.includes('app.quit()'), '更新安装后未触发重启')
   // v0.7.0：before-quit 增加断网保护解除与全局快捷键注销，窗口从 1100 放宽到 1400
-  ok(/before-quit[\s\S]{0,1400}spawn\('\/usr\/bin\/open', \['-a', next\]/.test(idx), '退出流程未拉起新版本')
+  ok(/before-quit[\s\S]{0,2000}spawn\('\/usr\/bin\/open', \['-a', next\]/.test(idx) && /before-quit[\s\S]{0,2000}spawn\(next, \[\]/.test(idx), '退出流程未按平台拉起新版本')
   const settings = fs.readFileSync(path.join(base, 'src/renderer/src/views/SettingsView.vue'), 'utf-8')
   ok(!/window\.location\.reload\(\)/.test(settings), '更新后仅刷新页面无法加载新二进制')
 })

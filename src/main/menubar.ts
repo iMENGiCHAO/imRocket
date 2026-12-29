@@ -27,6 +27,7 @@ export function isMenubarRunning(): boolean {
 }
 
 export function startMenubar(): boolean {
+  if (process.platform !== 'darwin') return false
   if (isMenubarRunning()) return true
   const bin = menubarBinPath()
   if (!bin) {

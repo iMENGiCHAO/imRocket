@@ -125,20 +125,48 @@ function pickReleaseDmg(dmgs: any[], arch: string): any {
   throw new Error('当前系统架构（' + target + '）没有可用的安装包：更新源仅提供 ' + names + '，已停止更新以避免安装错误架构的版本')
 }
 
-/** 解析 GitHub Releases API 的 latest release JSON；按当前架构挑选 .dmg 资产 */
-export function parseGitHubRelease(raw: unknown, arch: string = process.arch): UpdateInfo | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
-  const o = raw as Record<string, any>
-  if (typeof o.tag_name !== 'string' || !o.tag_name.trim()) return null
-  const version = o.tag_name.trim().replace(/^v/i, '')
-  const assets: any[] = Array.isArray(o.assets) ? o.assets : []
+/** 按平台从资产列表里挑选自动更新包：macOS→dmg，Windows→zip（自更新脚本覆盖解压，兼容 NSIS 目录与便携版），Linux→AppImage */
+function pickReleaseAssetForPlatform(assets: any[], arch: string, platform: string): any | null {
+  if (platform === 'win32') {
+    const zips = assets.filter((a) => {
+      const name = String(a?.name || '')
+      const url = String(a?.browser_download_url || '')
+      return /\.zip$/i.test(name) && /win/i.test(name) && /^https?:\/\//i.test(url)
+    })
+    if (!zips.length) return null
+    const target = normalizeTargetArch(arch)
+    const labeled = zips.map((a) => ({ a, kind: classifyAssetArch(String(a?.name || '')) }))
+    return labeled.find((x) => x.kind === target)?.a || labeled.find((x) => x.kind === 'unknown')?.a || null
+  }
+  if (platform === 'linux') {
+    const imgs = assets.filter((a) => {
+      const name = String(a?.name || '')
+      const url = String(a?.browser_download_url || '')
+      return /\.appimage$/i.test(name) && /^https?:\/\//i.test(url)
+    })
+    if (!imgs.length) return null
+    const target = normalizeTargetArch(arch)
+    const labeled = imgs.map((a) => ({ a, kind: classifyAssetArch(String(a?.name || '')) }))
+    return labeled.find((x) => x.kind === target)?.a || labeled.find((x) => x.kind === 'unknown')?.a || null
+  }
   const dmgs = assets.filter((a) => {
     const name = String(a?.name || '')
     const url = String(a?.browser_download_url || '')
     return /\.dmg$/i.test(name) && /^https?:\/\//i.test(url)
   })
   if (!dmgs.length) return null
-  const pick = pickReleaseDmg(dmgs, arch)
+  return pickReleaseDmg(dmgs, arch)
+}
+
+/** 解析 GitHub Releases API 的 latest release JSON；按当前平台与架构挑选对应资产 */
+export function parseGitHubRelease(raw: unknown, arch: string = process.arch, platform: string = process.platform): UpdateInfo | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const o = raw as Record<string, any>
+  if (typeof o.tag_name !== 'string' || !o.tag_name.trim()) return null
+  const version = o.tag_name.trim().replace(/^v/i, '')
+  const assets: any[] = Array.isArray(o.assets) ? o.assets : []
+  const pick = pickReleaseAssetForPlatform(assets, arch, platform)
+  if (!pick) return null
   const url = String(pick.browser_download_url).trim()
   if (!/^https?:\/\//i.test(url)) return null
   const info: UpdateInfo = { version, url }
@@ -152,19 +180,35 @@ export function parseGitHubRelease(raw: unknown, arch: string = process.arch): U
 }
 
 /** 解析更新源 JSON（自定义 feed 或 GitHub Release）。字段缺失或类型不对一律返回 null（失败即不更新，不猜） */
-export function parseFeed(raw: unknown, arch: string = process.arch): UpdateInfo | null {
+export function parseFeed(raw: unknown, arch: string = process.arch, platform: string = process.platform): UpdateInfo | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const o = raw as Record<string, unknown>
   // GitHub Releases API 响应带 tag_name/assets（没有自定义 version/url）
-  if ((!o.version || !o.url) && typeof (o as any).tag_name === 'string') return parseGitHubRelease(raw, arch)
+  if ((!o.version || !o.url) && typeof (o as any).tag_name === 'string') return parseGitHubRelease(raw, arch, platform)
   const version = typeof o.version === 'string' ? o.version.trim() : ''
-  const url = typeof o.url === 'string' ? o.url.trim() : ''
-  if (!version || !url) return null
-  if (!/^https?:\/\//i.test(url)) return null
+  if (!version) return null
+  // 新版 latest.json：按平台选择资产；有 platforms 但没有当前平台条目时返回 null，避免把别的系统安装包下载下来
+  const platforms = o.platforms && typeof o.platforms === 'object' && !Array.isArray(o.platforms)
+    ? (o.platforms as Record<string, any>)
+    : null
+  let url = typeof o.url === 'string' ? o.url.trim() : ''
+  let sha256 = typeof o.sha256 === 'string' ? o.sha256.trim() : ''
+  let size = typeof o.size === 'number' && Number.isFinite(o.size) ? o.size : undefined
+  if (platforms) {
+    const p = platforms[platform]
+    if (!p || typeof p !== 'object') return null
+    const pu = typeof p.url === 'string' ? p.url.trim() : ''
+    if (!/^https?:\/\//i.test(pu)) return null
+    url = pu
+    sha256 = typeof p.sha256 === 'string' ? p.sha256.trim() : ''
+    size = typeof p.size === 'number' && Number.isFinite(p.size) ? p.size : undefined
+  }
+  if (!url || !/^https?:\/\//i.test(url)) return null
   const info: UpdateInfo = { version, url }
-  if (typeof o.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(o.sha256.trim())) info.sha256 = o.sha256.trim().toLowerCase()
+  const cleanSha = sha256.replace(/^sha256:/i, '')
+  if (/^[0-9a-f]{64}$/i.test(cleanSha)) info.sha256 = cleanSha.toLowerCase()
   if (typeof o.notes === 'string') info.notes = o.notes
-  if (typeof o.size === 'number' && Number.isFinite(o.size)) info.size = o.size
+  if (typeof size === 'number') info.size = size
   if (typeof o.publishedAt === 'string') info.publishedAt = o.publishedAt
   return info
 }
@@ -200,11 +244,11 @@ export function updateHttpError(status: number, headers: unknown, isGhApi: boole
   return new Error('更新源返回 HTTP ' + status + hint)
 }
 
-function parseUpdateJson(text: string, arch: string = process.arch): UpdateInfo {
+function parseUpdateJson(text: string, arch: string = process.arch, platform: string = process.platform): UpdateInfo {
   let json: unknown
   try { json = JSON.parse(text) } catch { throw new Error('更新源不是合法 JSON') }
-  const info = parseFeed(json, arch)
-  if (!info) throw new Error('更新源缺少版本/安装包信息（需要 GitHub Release 含 .dmg 资产，或自定义 JSON 的 version/url）')
+  const info = parseFeed(json, arch, platform)
+  if (!info) throw new Error('当前平台没有可用的更新包（需要 GitHub Release 提供对应平台资产，或自定义更新源提供该平台的下载地址）')
   return info
 }
 
