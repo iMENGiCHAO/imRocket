@@ -3273,6 +3273,9 @@ function registerIpc(): void {
     if (patch.flowLedger !== undefined) next.flowLedger = normalizeFlowConfig({ ...(cur.flowLedger || {}), ...(patch.flowLedger && typeof patch.flowLedger === 'object' ? patch.flowLedger : {}) })
     if (patch.traySpeed !== undefined) next.traySpeed = normalizeTraySpeed(patch.traySpeed)
     if (patch.menubarEnabled !== undefined) next.menubarEnabled = !!patch.menubarEnabled
+    if (patch.pinnedNode !== undefined) next.pinnedNode = typeof patch.pinnedNode === 'string' ? patch.pinnedNode.trim() : ''
+    // 明确开启智能选优时解除手动固定，恢复自动选优
+    if (patch.smartPickGroup === true || patch.smartPickCross === true) next.pinnedNode = ''
     saveSettings(next)
     if (patch.flowLedger !== undefined) syncFlowLedgerFromSettings(next)
     if (patch.kernel !== undefined) setKernel(next.kernel)

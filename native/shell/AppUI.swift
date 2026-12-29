@@ -1755,7 +1755,7 @@ struct HomeTabView: View {
     private func applyHomeChoice(_ item: NodeItem, revert: [NodeItem]) {
         engine.selectNode(item.name) { ok in
             if ok {
-                toastMsg = "已切换到 \(item.name)"
+                toastMsg = "已切换到 \(item.name)（已固定）"
             } else {
                 previewNodes = revert
                 toastMsg = "切换节点失败，请稍后重试"
@@ -3730,6 +3730,7 @@ struct SettingsTabView: View {
     @State private var themeMode = "system"
     @State private var smartPickGroup = false
     @State private var smartPickCross = false
+    @State private var pinnedNode = ""
 
     private var kernelUpdating: Bool {
         let ph = String(describing: engine.kernelUpdateStatus["phase"] ?? "idle")
@@ -3883,9 +3884,10 @@ struct SettingsTabView: View {
                         Toggle("组内自动选优", isOn: $smartPickGroup)
                             .toggleStyle(.switch).tint(XTheme.blue).labelsHidden()
                             .onChange(of: smartPickGroup) { v in
-                                _ = engine.updateSettings(["smartPickGroup": v])
+                                _ = engine.updateSettings(v ? ["smartPickGroup": v, "pinnedNode": ""] : ["smartPickGroup": v])
+                                if v { pinnedNode = "" }
                                 engine.refreshSmartPickAfterToggle()
-                                notice = v ? "已开启组内自动选优 · 正在应用" : "已关闭组内自动选优 · 正在应用"
+                                notice = v ? "已开启组内自动选优 · 已解除固定并应用" : "已关闭组内自动选优 · 正在应用"
                             }
                     }
                     divider
@@ -3899,14 +3901,36 @@ struct SettingsTabView: View {
                         Toggle("跨组合并选优", isOn: $smartPickCross)
                             .toggleStyle(.switch).tint(XTheme.blue).labelsHidden()
                             .onChange(of: smartPickCross) { v in
-                                _ = engine.updateSettings(["smartPickCross": v])
+                                _ = engine.updateSettings(v ? ["smartPickCross": v, "pinnedNode": ""] : ["smartPickCross": v])
+                                if v { pinnedNode = "" }
                                 engine.refreshSmartPickAfterToggle()
-                                notice = v ? "已开启跨组合并选优 · 正在应用" : "已关闭跨组合并选优 · 正在应用"
+                                notice = v ? "已开启跨组合并选优 · 已解除固定并应用" : "已关闭跨组合并选优 · 正在应用"
                             }
+                    }
+                    if !pinnedNode.isEmpty {
+                        divider
+                        row(icon: "pin.fill", color: .red) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("已固定节点")
+                                Text(pinnedNode + " · 不会自动跳转，保持出口 IP 稳定")
+                                    .font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                            }
+                            Spacer()
+                            Button("解除固定") {
+                                _ = engine.updateSettings(["pinnedNode": ""])
+                                pinnedNode = ""
+                                engine.refreshSmartPickAfterToggle()
+                                notice = "已解除固定 · 恢复自动"
+                            }
+                            .buttonStyle(.bordered).controlSize(.small)
+                        }
                     }
                     divider
                     VStack(alignment: .leading, spacing: 3) {
                         Text(smartPickGroup && smartPickCross ? "组内 + 跨组同时开启：各组先选最快，主组再选全局最快；当前节点失效或明显变慢会自动切换（约 3 分钟巡检）。" : (smartPickGroup ? "仅组内选优：只在当前分组内挑最快，不会跨组。" : (smartPickCross ? "仅跨组合并选优：全部策略组节点作为一个候选池，选全局最快。" : "两项都关闭时只做手动一键选优；可在首页「智能选优」卡快速触发。")))
+                            .font(.system(size: 10.5)).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text("手动点击任意节点会自动固定它，智能选优与自动巡检不会把它换走；点击「立即智能选优」或解除固定后恢复自动。")
                             .font(.system(size: 10.5)).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -4113,6 +4137,7 @@ struct SettingsTabView: View {
             let cfg = engine.settings()
             smartPickGroup = (cfg["smartPickGroup"] as? Bool) ?? false
             smartPickCross = (cfg["smartPickCross"] as? Bool) ?? false
+            pinnedNode = (cfg["pinnedNode"] as? String) ?? ""
             engine.queue.async {
                 let m = engine.readSubscriptions().autoUpdateMin
                 DispatchQueue.main.async { autoUpdateMin = m }

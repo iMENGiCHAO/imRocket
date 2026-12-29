@@ -127,6 +127,14 @@ test('开启组内/跨组智能选优时强制 PROXY=select，避免 simpleMode 
   const g3 = groupOf(build({ simpleMode: false, smartPickGroup: true }), 'PROXY')
   eq(g3.type, 'select')
 })
+test('固定节点（pinnedNode）时即使 simpleMode=true 也强制 PROXY=select，便于锁定手选节点', () => {
+  const g1 = groupOf(build({ simpleMode: true, pinnedNode: '香港 01 IPLC' }), 'PROXY')
+  eq(g1.type, 'select')
+  ok(g1.proxies.includes('香港 01 IPLC'))
+  // 固定节点不在节点池时不强行切 select，避免把 simpleMode 永久改掉
+  const g2 = groupOf(build({ simpleMode: true, pinnedNode: '已删除节点' }), 'PROXY')
+  eq(g2.type, 'url-test')
+})
 test('未配置 delayTest* 时退回默认 300/50', () => {
   const cfg = build({ groups: [{ id: 'g1', name: '默认组', type: 'url-test' }] })
   const g = groupOf(cfg, '默认组')

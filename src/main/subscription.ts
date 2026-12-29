@@ -2600,7 +2600,11 @@ export function buildConfig(allProxies: any[], subRules: string[], settings: any
   // 智能选优（组内/跨组合并）需要由原生引擎精确控制当前节点，必须把 PROXY 设为 select；
   // 否则 simpleMode 的 url-test 会无视分组边界总是全局测速，导致“仅组内选优”失效。
   const smartPick = !!(settings.smartPickGroup || settings.smartPickCross)
-  const simpleMode = !!settings.simpleMode && !smartPick
+  // 固定节点：用户手动选中某个节点后写入 pinnedNode，主组必须保持 select 才能锁定在它上面，
+  // 不能被 simpleMode 的 url-test 或智能选优覆盖；节点已不在当前节点池时视为失效固定，不强制 select。
+  const pinnedRaw = typeof (settings as any).pinnedNode === 'string' ? String((settings as any).pinnedNode).trim() : ''
+  const manualPin = !!pinnedRaw && names.includes(pinnedRaw)
+  const simpleMode = !!settings.simpleMode && !smartPick && !manualPin
   const proxyGroup = simpleMode
     ? { name: 'PROXY', type: 'url-test', proxies: names, url: testUrl, interval: testInterval, tolerance: testTolerance, lazy: false }
     : { name: 'PROXY', type: 'select', proxies: ['AUTO', ...proxyGroupNames, ...names] }

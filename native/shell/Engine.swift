@@ -1129,7 +1129,11 @@ final class NativeEngine: NSObject, ObservableObject {
         let cfg = configFilePath()
         let body = "{\"path\":\"\(cfg)\"}"
         let r = ControllerHTTP.request("PUT", "/configs?force=true", body: body, contentType: "application/json", timeout: 20)
-        if r.status == 204 || r.status == 200 { return true }
+        if r.status == 204 || r.status == 200 {
+            ControllerHTTP.invalidateCaches()
+            applyPinnedNodeIfNeeded()
+            return true
+        }
         // 回退重启（原生壳控制，非 Studio 子进程）
         _ = restartCoreInternal()
         return waitForCore(timeout: 15)
@@ -1236,6 +1240,7 @@ final class NativeEngine: NSObject, ObservableObject {
         coreRunning = true
         if corePid <= 0 { corePid = readSavedPid() }
         lock.unlock()
+        applyPinnedNodeIfNeeded()
         refreshUIFlags()
     }
 
@@ -1535,6 +1540,8 @@ final class NativeEngine: NSObject, ObservableObject {
     }
 
     private func probeCurrentNodeAndSwitchIfDead() {
+        // 用户已固定节点：不自动测速切换，保持出口 IP 稳定（节点失效由用户手动解除固定或重新选优）
+        if !pinnedNodeName().isEmpty { return }
         let cur = currentNodeNameSnapshot()
         let d = delayOf(cur, timeoutMs: 3500)
         let now = Date().timeIntervalSince1970
@@ -2431,6 +2438,7 @@ final class NativeEngine: NSObject, ObservableObject {
 
     /// 智能选优设置切换后立即重建配置（让 PROXY 在 select/url-test 间正确切换）并执行一次选优
     func refreshSmartPickAfterToggle() {
+        if smartPickFlagsEnabled() { _ = updateSettings(["pinnedNode": ""]) }
         probeQueue.async { [weak self] in
             guard let self = self else { return }
             let built = self.runWorkerRaw(["rebuild"], timeout: 100)
@@ -2625,24 +2633,32 @@ final class NativeEngine: NSObject, ObservableObject {
     }
 
     func selectNode(_ name: String, group: String? = nil, completion: ((Bool) -> Void)? = nil) {
-        let g = group ?? self.groupNowName()
         ioQueue.async { [weak self] in
             guard let self = self else { return }
+            let oldPin = self.pinnedNodeName()
+            // 手动选中即视为“固定此节点”，撤销智能选优的自动切换；若当前主组是 url-test 先重建切成 select
+            _ = self.updateSettings(["pinnedNode": name])
+            self.rebuildForPinIfNeeded()
+            let actualGroup = group ?? self.groupNowName()
             guard let bodyData = try? JSONSerialization.data(withJSONObject: ["name": name]),
                   let body = String(data: bodyData, encoding: .utf8) else {
+                _ = self.updateSettings(["pinnedNode": oldPin])
                 DispatchQueue.main.async { completion?(false) }
                 return
             }
-            let r = ControllerHTTP.request("PUT", "/proxies/\(ControllerHTTP.urlEncode(g))", body: body, timeout: 6)
+            let r = ControllerHTTP.request("PUT", "/proxies/\(ControllerHTTP.urlEncode(actualGroup))", body: body, timeout: 6)
             let ok = r.status == 204 || r.status == 200
             if ok {
+                ControllerHTTP.invalidateCaches()
                 self.queue.async {
-                    self.lock.lock(); self.currentNode = name; self.lock.unlock()
+                    self.lock.lock(); self.currentNode = name; self.groupNow = actualGroup; self.lock.unlock()
                     self.refreshUIFlags()
                     self.notifyUI { self.uiCurrentNode = name }
+                    AppLog.log("pinned: user selected \(name)")
                     DispatchQueue.main.async { completion?(true) }
                 }
             } else {
+                _ = self.updateSettings(["pinnedNode": oldPin])
                 DispatchQueue.main.async { completion?(ok) }
             }
         }
@@ -2658,6 +2674,8 @@ final class NativeEngine: NSObject, ObservableObject {
     func pickFastest(completion: ((Bool, String, Int) -> Void)? = nil) {
         ioQueue.async { [weak self] in
             guard let self = self else { return }
+            // 用户主动点击智能选优：解除手动固定，回到自动选优
+            if !self.pinnedNodeName().isEmpty { _ = self.updateSettings(["pinnedNode": ""]) }
             let (ok, name, d) = self.pickFastestSync()
             DispatchQueue.main.async { completion?(ok, name, d) }
         }
@@ -2699,9 +2717,56 @@ final class NativeEngine: NSObject, ObservableObject {
         return Array(sorted.prefix(limit)).map { $0.0 }
     }
 
-    private func smartPickEnabled() -> Bool {
+    private func smartPickFlagsEnabled() -> Bool {
         let s = settings()
         return ((s["smartPickGroup"] as? Bool) ?? false) || ((s["smartPickCross"] as? Bool) ?? false)
+    }
+
+    /// 固定节点（用户手动选中的节点）：非空时暂停智能选优与自动巡检切换，锁住出口 IP
+    private func pinnedNodeName() -> String {
+        let s = settings()
+        return ((s["pinnedNode"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func smartPickEnabled() -> Bool {
+        return pinnedNodeName().isEmpty && smartPickFlagsEnabled()
+    }
+
+    private func mainGroupIsSelector() -> Bool {
+        guard let p = ControllerHTTP.jsonObject("GET", "/proxies", timeout: 5) else { return false }
+        let dict = p["proxies"] as? [String: Any] ?? [:]
+        let g = selectorGroupName(proxies: dict)
+        return (((dict[g] as? [String: Any])?["type"] as? String) ?? "") == "Selector"
+    }
+
+    /// 手动固定节点前如果主组还是 url-test（simpleMode），先重建配置切成 select 才能 PUT 选中该节点
+    private func rebuildForPinIfNeeded() {
+        if mainGroupIsSelector() { return }
+        let built = runWorkerRaw(["rebuild"], timeout: 100)
+        if built.ok {
+            _ = hotReloadOrRestart()
+            Thread.sleep(forTimeInterval: 0.4)
+        }
+    }
+
+    /// 启动、热重载或恢复配置后，把主组重新切回已固定的节点，避免被默认选择/自动组覆盖
+    private func applyPinnedNodeIfNeeded() {
+        let pin = pinnedNodeName()
+        guard !pin.isEmpty, coreRunningSnapshot() else { return }
+        guard let p = ControllerHTTP.jsonObject("GET", "/proxies", timeout: 5) else { return }
+        let dict = p["proxies"] as? [String: Any] ?? [:]
+        let gName = selectorGroupName(proxies: dict)
+        guard let grp = dict[gName] as? [String: Any], (grp["type"] as? String) == "Selector",
+              let all = grp["all"] as? [String], all.contains(pin) else { return }
+        let now = (grp["now"] as? String) ?? ""
+        let curLeaf = resolveNodeChain(dict, group: gName, now: now).leaf
+        if curLeaf == pin { return }
+        if selectProxyNode(group: gName, name: pin) {
+            ControllerHTTP.invalidateCaches()
+            lock.lock(); currentNode = pin; groupNow = gName; lock.unlock()
+            notifyUI { self.uiCurrentNode = pin }
+            AppLog.log("pinned: restored \(pin)")
+        }
     }
 
     /// 递归收集策略组下的真实叶子节点（跳过内置策略与组名），用于组内/跨组合并选优
@@ -3130,6 +3195,7 @@ final class NativeEngine: NSObject, ObservableObject {
         let k = kernelKind()
         return [
             "ok": true,
+            "pinnedNode": pinnedNodeName(),
             "app": "iMrocket",
             "version": (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.5.0",
             "pid": Int(getpid()),
@@ -3248,6 +3314,7 @@ final class NativeEngine: NSObject, ObservableObject {
             let d = delayOf(name, timeoutMs: 6000)
             return (200, d > 0 ? ["ok": true, "name": name, "delay": d] : ["ok": false, "name": name, "delay": 0])
         case "best" where writeAction:
+            if !pinnedNodeName().isEmpty { _ = updateSettings(["pinnedNode": ""]) }
             let (ok, name, d) = pickFastestSync()
             return (200, ok ? ["ok": true, "name": name, "delay": d] : ["ok": false, "error": "未找到可用节点"])
         case "health" where writeAction:
@@ -3284,15 +3351,25 @@ final class NativeEngine: NSObject, ObservableObject {
     }
 
     private func switchNodeSync(_ name: String) -> (Bool, String) {
+        let oldPin = pinnedNodeName()
+        _ = updateSettings(["pinnedNode": name])
+        rebuildForPinIfNeeded()
         let g = groupNowName()
         let bodyData = try? JSONSerialization.data(withJSONObject: ["name": name])
-        guard let body = bodyData.flatMap({ String(data: $0, encoding: .utf8) }) else { return (false, "编码失败") }
+        guard let body = bodyData.flatMap({ String(data: $0, encoding: .utf8) }) else {
+            _ = updateSettings(["pinnedNode": oldPin])
+            return (false, "编码失败")
+        }
         let r = ControllerHTTP.request("PUT", "/proxies/\(ControllerHTTP.urlEncode(g))", body: body, timeout: 10)
         let ok = r.status == 204 || r.status == 200
         if ok {
+            ControllerHTTP.invalidateCaches()
             lock.lock(); currentNode = name; lock.unlock()
             refreshUIFlags()
             notifyUI { self.uiCurrentNode = name }
+            AppLog.log("pinned: user selected \(name)")
+        } else {
+            _ = updateSettings(["pinnedNode": oldPin])
         }
         return (ok, ok ? "" : "控制器切换失败，节点名可能不存在")
     }
