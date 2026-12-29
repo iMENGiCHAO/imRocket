@@ -1,6 +1,6 @@
 # iMrocket 架构说明
 
-本文面向想了解实现细节、参与开发或排查问题的读者。对应版本 **v2.0.2**。
+本文面向想了解实现细节、参与开发或排查问题的读者。对应版本 **v2.0.3**。
 
 > **v2.0.1 双壳说明（先看这一段）**
 >
@@ -171,6 +171,7 @@ SIGTERM/SIGINT/SIGHUP 也走同一套收尾逻辑，避免终端退出、系统�
 
 - **数据目录**：`~/Library/Application Support/iMrocket/`（旧品牌数据迁移与设置迁移保底）；
 - **原子写盘**：设置、订阅、配置写入使用临时文件 + rename/备份，避免断电/崩溃写坏；
+- **跨进程合并写**：`settings.json` 用 `settings.lock` + 加载基线三向合并顶层字段，`subscriptions.json` 用 `subscriptions.lock` + `updateSubs` 锁内按订阅 id 合并，网络下载/校验留在锁外；两者损坏时均从 `.bak` 原子恢复；
 - **凭据**：仓库 `.gitignore` 与 `scripts/check-no-secrets.sh` 双重拦截；运行时数据不写入安装目录；
 - **MITM**：私钥 `0600`；默认关闭；仅解密配置的主机名；CA 信任由用户显式触发并走系统授权；
 - **提权与退出**：退出不弹管理员授权弹窗；提权内核有父 PID/stop 标志/launchd 清理路径；健康守护处理异常退出；

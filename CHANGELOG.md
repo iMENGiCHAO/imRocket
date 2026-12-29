@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-30 — v2.0.3 确定性工程加固：订阅/设置不再互相覆盖，智能选优记忆节点健康度
+
+- **订阅存储单一写入口**：新增 `subscriptions.lock` 与 `updateSubs()` 事务；Studio、常驻 worker、自动更新与节点编辑全部在锁内合并目标记录，下载/测速放到锁外；修复刷新期间并发新增/改名被旧快照覆盖的问题。
+- **订阅损坏可恢复**：`subscriptions.json` 损坏时从 `.bak` 原子修复，保留 `.corrupt-*` 现场；拿锁后先重读主文件，避免旧备份覆盖其它进程刚写入的有效数据；删除旧 `saveSubContent` 与 worker 整文件回滚，改为按订阅 id 定向恢复。
+- **设置文件三向合并**：`loadSettings()` 记录加载基线，`saveSettings()` 锁内只合并变化过的顶层字段；失败回滚/重置/恢复走显式 `replaceSettings()`，旧快照不再覆盖原生壳或其它模块写入的 `pinnedNode` 等字段。
+- **智能选优历史质量分**：新增 `SmartNodeScorer`（EWMA 延迟 + 成功率 + 时间衰减 + 4000 节点裁剪），真实探测写入 `node-quality.json`（0600、60 秒节流、退出落盘）；后台自动选优按质量分比较并保留 22% 滞回与双次确认，手动选最快仍按实测延迟；抖动节点会被降权，连续成功后恢复。
+- **测试与审计**：新增 `tests/subscription-lock.test.cjs`（11 断言）、扩充 `p0-stability` 与 Swift 原生单测；新增 `docs/DETERMINISTIC-AUDIT-2026-12-30.md` 记录根因、原则映射与复跑门禁。
+
 ## 2026-12-29 — v2.0.2 自动更新巡检与版本发布流水线
 
 - **应用更新自动巡检**：原生壳 `startTimers` 新增启动后 25 秒首查、之后每 6 小时一次的后台巡检；静默检查不打断设置页，发现 GitHub 新版本后发布 `available` 状态并点亮 Dock 角标。

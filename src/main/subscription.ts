@@ -7,7 +7,7 @@ import { normalizeNameserverPolicy, normalizeFakeIpFilter, normalizeFallbackIpci
 import { applyMuxToProxies, normalizeSubHeaders } from './request-options'
 import { app } from 'electron'
 import fs from 'node:fs'
-import { writeWithBackup } from './atomic-file'
+import { backupPathOf, withFileLock, writeFileAtomic, writeWithBackup } from './atomic-file'
 import path from 'node:path'
 import vm from 'node:vm'
 import http from 'node:http'
@@ -139,14 +139,78 @@ function userInfoHeader(headers: Record<string, unknown> | undefined | null): st
 }
 
 const subFile = (): string => path.join(app.getPath('userData'), 'subscriptions.json')
+const subsLockFile = (): string => path.join(app.getPath('userData'), 'subscriptions.lock')
 
-export function loadSubs(): Subscription[] {
-  try { return JSON.parse(fs.readFileSync(subFile(), 'utf-8')) } catch { return [] }
+/** 订阅列表读取：主文件损坏时优先从 .bak 恢复，避免下一次写入把空数组覆盖回磁盘。
+ *  insideLock=true 表示调用方已持有 subscriptions.lock，可直接原子修复主文件。 */
+function loadSubsCore(insideLock: boolean): Subscription[] {
+  const file = subFile()
+  let raw = ''
+  try {
+    raw = fs.readFileSync(file, 'utf-8')
+  } catch (e: any) {
+    if (e && e.code === 'ENOENT') return []
+    console.error('[subs] subscriptions.json 读取失败:', e?.message || e)
+    return []
+  }
+  try {
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) throw new Error('订阅数据不是数组')
+    return parsed as Subscription[]
+  } catch (e: any) {
+    // 保留损坏现场供排查，再尝试从上一份完整备份恢复
+    try {
+      if (raw.trim()) {
+        const corrupt = file + '.corrupt-' + Date.now()
+        fs.writeFileSync(corrupt, raw, { encoding: 'utf-8', mode: 0o600 })
+      }
+    } catch { /* 保留现场失败不阻断恢复 */ }
+    try {
+      const rawBak = fs.readFileSync(backupPathOf(file), 'utf-8')
+      const parsedBak = JSON.parse(rawBak)
+      if (!Array.isArray(parsedBak)) throw new Error('订阅备份不是数组')
+      console.error('[subs] subscriptions.json 无法读取，已从备份恢复:', e?.message || e)
+      if (insideLock) writeFileAtomic(file, rawBak)
+      else return withFileLock(subsLockFile(), () => {
+        // 拿到锁后先重读主文件：若别的进程已写入有效数据，不再用旧备份覆盖
+        try {
+          const current = JSON.parse(fs.readFileSync(file, 'utf-8'))
+          if (Array.isArray(current)) return current as Subscription[]
+        } catch { /* 仍损坏，执行修复 */ }
+        writeFileAtomic(file, rawBak)
+        return parsedBak as Subscription[]
+      })
+      return parsedBak as Subscription[]
+    } catch (be) {
+      console.error('[subs] 订阅备份也无法恢复:', (be as any)?.message || be)
+      return []
+    }
+  }
 }
 
-function saveSubs(s: Subscription[]): void {
+export function loadSubs(): Subscription[] {
+  return loadSubsCore(false)
+}
+
+function saveSubsLocked(s: Subscription[]): void {
   // 原子写 + 备份：订阅写坏了会导致节点全丢，且启动时读它会抛异常
   writeWithBackup(subFile(), JSON.stringify(s, null, 2) + '\n')
+}
+
+/** 订阅文件唯一写入口：跨进程锁内读最新值 → 修改 → 写回。
+ *  禁止在 mutator 里 await 异步任务；网络下载/测速必须先完成，再只在这里合并目标记录。 */
+export function updateSubs<T>(mutator: (subs: Subscription[]) => T): T {
+  return withFileLock(subsLockFile(), () => {
+    const subs = loadSubsCore(true)
+    const result = mutator(subs)
+    saveSubsLocked(subs)
+    return result
+  })
+}
+
+/** 整表替换（仅用于备份恢复等明确覆盖场景），同样走跨进程锁。 */
+export function replaceSubs(next: Subscription[]): void {
+  withFileLock(subsLockFile(), () => saveSubsLocked(next))
 }
 
 function fetchErrorMessage(e: any): string {
@@ -3893,10 +3957,6 @@ function subProxies(sub: any): any[] {
   } catch {
     return parsed.proxies;
   }
-}
-
-export function saveSubContent(subs: any[]): void {
-  saveSubs(subs);
 }
 
 export function rebuildAll(subs: any[], settings: any): { config: string; proxyCount: number } {

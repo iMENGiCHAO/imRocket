@@ -172,6 +172,7 @@ final class NativeEngine: NSObject, ObservableObject {
     }
 
     deinit {
+        flushNodeQuality()
         guardTimer?.cancel()
         autoUpdateTimer?.cancel()
         ratesTimer?.cancel()
@@ -1670,6 +1671,7 @@ final class NativeEngine: NSObject, ObservableObject {
         if !pinnedNodeName().isEmpty { return }
         let cur = currentNodeNameSnapshot()
         let d = delayOf(cur, timeoutMs: 3500)
+        recordNodeQuality(name: cur, delayMs: d)
         let now = Date().timeIntervalSince1970
         let smart = smartPickEnabled()
         if d > 0 {
@@ -2812,6 +2814,7 @@ final class NativeEngine: NSObject, ObservableObject {
     func testDelays(_ names: [String], completion: @escaping ([String: Int]) -> Void) {
         ioQueue.async { [weak self] in
             let map = self?.parallelDelays(names, concurrency: 14, timeoutMs: 6000) ?? [:]
+            for n in names { self?.recordNodeQuality(name: n, delayMs: map[n] ?? -1) }
             DispatchQueue.main.async { completion(map) }
         }
     }
@@ -2833,6 +2836,67 @@ final class NativeEngine: NSObject, ObservableObject {
     private var smartPickPendingAt: TimeInterval = 0
     private var pickDelayCache: [String: (Int, TimeInterval)] = [:]
     private let pickCacheLock = NSLock()
+    private var nodeQualityScorer = SmartNodeScorer()
+    private var nodeQualityLoaded = false
+    private var nodeQualityDirty = false
+    private var lastNodeQualitySaveAt: TimeInterval = 0
+    private let nodeQualityLock = NSLock()
+    private var nodeQualityPath: String { userData + "/node-quality.json" }
+
+    private func ensureNodeQualityLoadedLocked() {
+        guard !nodeQualityLoaded else { return }
+        nodeQualityLoaded = true
+        guard let data = FileManager.default.contents(atPath: nodeQualityPath),
+              let decoded = try? JSONDecoder().decode(SmartNodeScorer.self, from: data) else { return }
+        nodeQualityScorer = decoded
+    }
+
+    private func persistNodeQuality(_ scorer: SmartNodeScorer) {
+        guard let data = try? JSONEncoder().encode(scorer) else { return }
+        let path = nodeQualityPath
+        do {
+            try FileManager.default.createDirectory(atPath: userData, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try data.write(to: URL(fileURLWithPath: path), options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
+        } catch {
+            AppLog.log("node-quality save failed: \(error.localizedDescription)")
+        }
+    }
+
+    /// 记录一次真实节点探测（delayMs <= 0 视为失败），最多每 60 秒落盘一次，避免频繁磁盘写。
+    private func recordNodeQuality(name: String, delayMs: Int) {
+        guard !name.isEmpty else { return }
+        let now = Date().timeIntervalSince1970
+        nodeQualityLock.lock()
+        defer { nodeQualityLock.unlock() }
+        ensureNodeQualityLoadedLocked()
+        nodeQualityScorer.record(node: name, delayMs: delayMs, at: now)
+        nodeQualityDirty = true
+        if now - lastNodeQualitySaveAt >= 60 {
+            nodeQualityScorer.prune()
+            lastNodeQualitySaveAt = now
+            nodeQualityDirty = false
+            // 持锁写盘保证并发探测时旧快照不会后写覆盖新快照（每 60 秒最多一次）
+            persistNodeQuality(nodeQualityScorer)
+        }
+    }
+
+    private func nodeQualitySnapshot() -> SmartNodeScorer {
+        nodeQualityLock.lock()
+        ensureNodeQualityLoadedLocked()
+        let copy = nodeQualityScorer
+        nodeQualityLock.unlock()
+        return copy
+    }
+
+    private func flushNodeQuality() {
+        nodeQualityLock.lock()
+        defer { nodeQualityLock.unlock() }
+        guard nodeQualityDirty && nodeQualityLoaded else { return }
+        nodeQualityScorer.prune()
+        nodeQualityDirty = false
+        persistNodeQuality(nodeQualityScorer)
+    }
 
     /// 从节点名里提取自带的速度标注（如 10.3MB/s、690KB/s），用于候选池排序；没有标注返回 0
     private func embeddedSpeedKB(_ name: String) -> Double {
@@ -2850,14 +2914,14 @@ final class NativeEngine: NSObject, ObservableObject {
         pickCacheLock.lock()
         let cache = pickDelayCache
         pickCacheLock.unlock()
-        let scored: [(String, Int, Double, Int)] = names.enumerated().map { idx, n in
+        let scorer = nodeQualitySnapshot()
+        let scored: [(String, Double, Double, Int)] = names.enumerated().map { idx, n in
             var known = 0
             if let c = cache[n], now - c.1 < 600 { known = c.0 }
-            return (n, known, embeddedSpeedKB(n), idx)
+            return (n, scorer.score(node: n, freshDelayMs: known, at: now), embeddedSpeedKB(n), idx)
         }
         let sorted = scored.sorted { a, b in
-            if (a.1 > 0) != (b.1 > 0) { return a.1 > 0 }
-            if a.1 > 0 && b.1 > 0 && a.1 != b.1 { return a.1 < b.1 }
+            if abs(a.1 - b.1) > 0.001 { return a.1 < b.1 }
             if a.2 != b.2 { return a.2 > b.2 }
             return a.3 < b.3
         }
@@ -2962,6 +3026,8 @@ final class NativeEngine: NSObject, ObservableObject {
             if pickDelayCache.count > 4000 { pickDelayCache = pickDelayCache.filter { now - $0.value.1 < 1800 } }
             pickCacheLock.unlock()
         }
+        // 本轮所有候选都是真实探测结果：未返回延迟的候选记为失败样本，供后续自动选优避开抖动节点
+        for n in candidates { recordNodeQuality(name: n, delayMs: delays[n] ?? -1) }
         return delays
     }
 
@@ -3045,25 +3111,30 @@ final class NativeEngine: NSObject, ObservableObject {
             if !chosen.isEmpty { candidates = chosen }
         }
         let delays = measureCandidateDelays(candidates, directAll: all, proxyGroup: gName, dict: dict)
-        guard let best = delays.min(by: { $0.value < $1.value }) else { return (false, "", -1) }
+        let scorer = nodeQualitySnapshot()
+        let pickNow = Date().timeIntervalSince1970
+        let ranked = delays.map { (name: $0.key, delay: $0.value, quality: scorer.score(node: $0.key, freshDelayMs: $0.value, at: pickNow)) }
+        guard let rawBest = ranked.min(by: { $0.delay < $1.delay }) else { return (false, "", -1) }
+        // 手动“自动选最快”按当前实测延迟；后台自动选优额外结合历史成功率，避免低延迟但频繁超时的节点反复抢占出口
+        let best = autoMode ? (ranked.min(by: { $0.quality < $1.quality }) ?? rawBest) : rawBest
         if autoMode {
-            // 滞回：新节点必须比当前快至少 22%（延迟 ≤ 当前 78%），且连续两轮都是同一候选才切换，避免 3 分钟一换出口 IP
+            // 滞回：新节点必须比当前质量分好至少 22%，且连续两轮都是同一候选才切换，避免 3 分钟一换出口 IP
             let curD = referenceDelay > 0 ? referenceDelay : (delays[currentLeaf] ?? 0)
-            let curName = currentLeaf.isEmpty ? best.key : currentLeaf
-            let significantlyFaster = curD > 0 && best.key != curName && Double(best.value) <= Double(curD) * 0.78
-            if !significantlyFaster {
+            let curName = currentLeaf.isEmpty ? best.name : currentLeaf
+            let curQuality = scorer.score(node: curName, freshDelayMs: curD > 0 ? curD : 8000, at: pickNow)
+            let significantlyBetter = curD > 0 && best.name != curName && best.quality <= curQuality * 0.78
+            if !significantlyBetter {
                 smartPickPendingNode = ""
                 smartPickPendingAt = 0
-                return (true, curName, curD > 0 ? curD : best.value)
+                return (true, curName, curD > 0 ? curD : best.delay)
             }
-            let nowTs = Date().timeIntervalSince1970
-            if smartPickPendingNode == best.key && nowTs - smartPickPendingAt <= 900 {
+            if smartPickPendingNode == best.name && pickNow - smartPickPendingAt <= 900 {
                 smartPickPendingNode = ""
                 smartPickPendingAt = 0
             } else {
-                smartPickPendingNode = best.key
-                smartPickPendingAt = nowTs
-                AppLog.log("smart-pick: candidate \(best.key) \(best.value)ms vs current \(curName) \(curD)ms, awaiting confirmation")
+                smartPickPendingNode = best.name
+                smartPickPendingAt = pickNow
+                AppLog.log("smart-pick: candidate \(best.name) \(best.delay)ms quality=\(String(format: "%.1f", best.quality)) vs current \(curName) \(curD)ms quality=\(String(format: "%.1f", curQuality)), awaiting confirmation")
                 return (true, curName, curD)
             }
         }
@@ -3080,23 +3151,23 @@ final class NativeEngine: NSObject, ObservableObject {
         }
         let gType = (grp["type"] as? String) ?? ""
         if gType == "Selector" {
-            guard selectProxyNode(group: gName, name: best.key) else { return (false, "", -1) }
+            guard selectProxyNode(group: gName, name: best.name) else { return (false, "", -1) }
             // 自动选优关闭时，手动选最快视为用户固定该节点，避免下次重建被 simpleMode 覆盖
-            if forceManual && !groupMode && !crossMode { _ = updateSettings(["pinnedNode": best.key]) }
+            if forceManual && !groupMode && !crossMode { _ = updateSettings(["pinnedNode": best.name]) }
             lock.lock()
-            let changed = currentLeaf != best.key
+            let changed = currentLeaf != best.name
             if changed { nodeSwitches += 1 }
-            currentNode = best.key
+            currentNode = best.name
             if changed { lastAction = "switch-node" }
             lastError = ""
             lock.unlock()
-            notifyUI { self.uiCurrentNode = best.key }
-            return (true, best.key, best.value)
+            notifyUI { self.uiCurrentNode = best.name }
+            return (true, best.name, best.delay)
         }
         // 默认 simpleMode 下主组是 url-test，无法直接 PUT 选中叶子节点：
         // 手动“自动选最快”必须真正固定最优节点并切到 Selector 配置后再选中，否则按钮只会返回内核当前节点。
         if forceManual {
-            _ = updateSettings(["pinnedNode": best.key])
+            _ = updateSettings(["pinnedNode": best.name])
             rebuildForPinIfNeeded()
             guard let p2 = ControllerHTTP.jsonObject("GET", "/proxies", timeout: 5),
                   let dict2 = p2["proxies"] as? [String: Any] else {
@@ -3105,28 +3176,28 @@ final class NativeEngine: NSObject, ObservableObject {
             }
             let gName2 = selectorGroupName(proxies: dict2)
             guard let grp2 = dict2[gName2] as? [String: Any], (grp2["type"] as? String) == "Selector",
-                  selectProxyNode(group: gName2, name: best.key) else {
+                  selectProxyNode(group: gName2, name: best.name) else {
                 _ = updateSettings(["pinnedNode": ""])
                 return (false, "", -1)
             }
             ControllerHTTP.invalidateCaches()
             lock.lock()
-            let changed = currentLeaf != best.key
+            let changed = currentLeaf != best.name
             if changed { nodeSwitches += 1 }
-            currentNode = best.key
+            currentNode = best.name
             groupNow = gName2
             if changed { lastAction = "switch-node" }
             lastError = ""
             lock.unlock()
-            notifyUI { self.uiCurrentNode = best.key }
-            return (true, best.key, best.value)
+            notifyUI { self.uiCurrentNode = best.name }
+            return (true, best.name, best.delay)
         }
         // URLTest/Fallback 等自动测速组由内核自行切换，不再强行 PUT；展示内核实际选中的叶子节点
         let actualLeaf = resolveNodeChain(dict, group: gName, now: now).leaf
-        let shown = actualLeaf.isEmpty ? best.key : actualLeaf
+        let shown = actualLeaf.isEmpty ? best.name : actualLeaf
         lock.lock(); currentNode = shown; lock.unlock()
         notifyUI { self.uiCurrentNode = shown }
-        return (true, shown, delays[shown] ?? best.value)
+        return (true, shown, delays[shown] ?? best.delay)
     }
 
     func testHealth(limit: Int) -> [String: Any] {
@@ -4347,7 +4418,7 @@ final class NativeEngine: NSObject, ObservableObject {
     }
 
     func currentAppVersion() -> String {
-        let v = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.2"
+        let v = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.3"
         return AppUpdater.cleanVersion(v)
     }
 

@@ -33,7 +33,7 @@ test('自动选最快：默认 url-test 模式下强制实测并固定最优节�
   ok(eng.includes('settingsWriteLock.lock()'), 'settings 更新有串行写锁')
   ok(/private func pickFastestSync\(forceManual: Bool = false, autoMode: Bool = false, referenceDelay: Int = 0\)/.test(eng), 'pickFastestSync 支持手动强制与后台自动模式')
   ok(eng.includes('if !forceManual && !groupMode && !crossMode && gTypeEarly != "Selector"'), '仅非手动场景才允许 url-test 早退')
-  ok(eng.includes('if forceManual {\n            _ = updateSettings(["pinnedNode": best.key])\n            rebuildForPinIfNeeded()'), '手动模式会固定最优节点并重建为 Selector')
+  ok(eng.includes('if forceManual {\n            _ = updateSettings(["pinnedNode": best.name])\n            rebuildForPinIfNeeded()'), '手动模式会固定最优节点并重建为 Selector')
   ok(/pickFastestSync\(forceManual: true\)/.test(eng), '手动选优/控制接口调用强制模式')
   const lockedRebuild = (eng.match(/withWorkerWriteLock \{ .*runWorkerRaw\(\["rebuild"\]/g) || []).length
   ok(lockedRebuild >= 2, '配置重建与 worker 写锁串行（实际 ' + lockedRebuild + '）')
@@ -42,8 +42,9 @@ test('自动选最快：默认 url-test 模式下强制实测并固定最优节�
 
 test('选优与守护：滞回、长冷却、连续失败确认与指数退避', () => {
   const eng = read('native/shell/Engine.swift')
-  ok(eng.includes('Double(best.value) <= Double(curD) * 0.78'), '自动选优要求新节点快至少 22%')
-  ok(eng.includes('smartPickPendingNode == best.key && nowTs - smartPickPendingAt <= 900'), '连续两轮同一候选才切换')
+  ok(eng.includes('best.quality <= curQuality * 0.78'), '自动选优要求新节点质量分好至少 22%')
+  ok(eng.includes('smartPickPendingNode == best.name && pickNow - smartPickPendingAt <= 900'), '连续两轮同一候选才切换')
+  ok(eng.includes('node-quality.json') && eng.includes('recordNodeQuality'), '真实探测写入节点历史质量并持久化')
   ok(eng.includes('let interval: TimeInterval = pendingConfirm ? 60 : 600'), '自动选优冷却拉长到 10 分钟')
   ok(eng.includes('if autoMode && gTypeEarly != "Selector"'), '后台自动选优不重建配置')
   ok(eng.includes('let pickLimit = autoMode ? 12'), '后台自动选优只测 12 个短名单')

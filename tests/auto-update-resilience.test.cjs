@@ -110,7 +110,7 @@ test('自动更新走 fetchSubUrl（带代理回退与 UA）并解析流量头',
   ok(/fetchSubUrl\(s\.url/.test(block), 'autoUpdatePass 未使用 fetchSubUrl')
   ok(/parseUserInfo\(fetched\.headers\['subscription-userinfo'\]\)/.test(block), 'automatic update should parse subscription-userinfo')
   ok(/isSubscriptionAutoDue\(s, now, mins\)/.test(block), 'autoUpdatePass 未使用到期判定函数')
-  ok(/markSubscriptionFailure\(s, e, now\)/.test(block), 'autoUpdatePass 失败未记录状态与退避')
+  ok(/markSubscriptionFailure\(s, o\.error, now\)/.test(block), 'autoUpdatePass 失败未记录状态与退避')
 })
 test('手动刷新失败会落盘错误状态并广播刷新事件', () => {
   const start = idx.indexOf("ipcMain.handle('sub:refresh'")
@@ -118,14 +118,14 @@ test('手动刷新失败会落盘错误状态并广播刷新事件', () => {
   // v1.5 重构后核心刷新下沉到 sub-ops.ts 的 refreshSubscriptionCore；处理器与核心函数共同满足不变量
   const coreSrc = fs.readFileSync(path.join(base, 'src/main/sub-ops.ts'), 'utf8')
   const cStart = coreSrc.indexOf('export async function refreshSubscriptionCore')
-  const coreBlock = cStart >= 0 ? coreSrc.slice(cStart, cStart + 2200) : ''
-  ok(/refreshSubscriptionCore/.test(block) && /markSubscriptionFailure\(s, e\)/.test(coreBlock), 'sub:refresh 失败未记录')
+  const coreBlock = cStart >= 0 ? coreSrc.slice(cStart, cStart + 4200) : ''
+  ok(/refreshSubscriptionCore/.test(block) && /markFailure\(e\)/.test(coreBlock) && /markSubscriptionFailure\(cur, err\)/.test(coreBlock), 'sub:refresh 失败未记录')
   ok(/evt:subs-updated/.test(block), 'sub:refresh 失败未通知渲染层')
-  // 先校验 fresh 通过 checkSubContent / parseSubscriptionText，之后才覆盖 s.content：失败时旧节点内容保留在磁盘上
-  const failPos = coreBlock.indexOf('markSubscriptionFailure(s, e)')
-  const contentAssign = coreBlock.indexOf('s.content = fresh')
+  // 失败只走 markFailure 更新错误状态，不写 s.content；成功内容覆盖必须发生在 checkSubContent 校验通过之后
   const checkPos = coreBlock.indexOf('checkSubContent(fresh)')
-  ok(failPos > 0 && checkPos > 0 && contentAssign > checkPos && failPos > contentAssign, '保留旧节点内容：失败路径不得覆盖 s.content')
+  const contentAssign = coreBlock.indexOf('s.content = fresh')
+  const failPos = coreBlock.indexOf('markFailure(e)')
+  ok(checkPos > 0 && contentAssign > checkPos && failPos > 0, '保留旧节点内容：失败路径不得覆盖 s.content')
 })
 test('订阅页展示上次失败原因（用户数据 data-no-i18n 保护）', () => {
   const vue = fs.readFileSync(path.join(base, 'src/renderer/src/views/SubsView.vue'), 'utf-8')
@@ -139,7 +139,7 @@ test('修改订阅链接时校验协议并清掉旧地址的失败退避', () =>
   const start = ops.indexOf('export function updateSubscriptionMetaCore')
   const block = ops.slice(start, start + 1500)
   ok(start >= 0 && /http:\/\/ 或 https:\/\/ 开头/.test(block), '缺少 URL 协议校验')
-  ok(/delete s\.lastError/.test(block) && /s\.failCount = 0/.test(block), '换链接后未重置失败状态')
+  ok(/delete next\.lastError/.test(block) && /next\.failCount = 0/.test(block), '换链接后未重置失败状态')
   ok(/updateSubscriptionMetaCore\(payload\)/.test(idx), '主进程 sub:updateMeta 未接入共用编辑逻辑')
 })
 

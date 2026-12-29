@@ -28,7 +28,7 @@ const rendererMain = read('src/renderer/src/main.ts')
 
 console.log('\n== A. 版本与打包配置 ==')
 test('版本号 2.0.x、自定义非商用许可、engines 声明 node>=20', () => {
-  ok(pkg.version === '2.0.2', 'version=' + pkg.version)
+  ok(pkg.version === '2.0.3', 'version=' + pkg.version)
   ok(pkg.license === 'SEE LICENSE IN LICENSE', 'license=' + pkg.license)
   const licText = fs.readFileSync(path.join(base, 'LICENSE'), 'utf-8')
   ok(/商业/.test(licText) && /书面授权|授权/.test(licText), 'LICENSE 缺少商业使用需授权条款')

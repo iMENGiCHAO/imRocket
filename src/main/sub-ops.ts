@@ -3,7 +3,7 @@
  * 所有网络失败都保留旧订阅正文，只记录失败原因，绝不用坏内容覆盖可用配置。
  */
 import {
-  loadSubs, saveSubContent, fetchUrlWithMeta, parseUserInfo, parseSubscriptionText,
+  loadSubs, updateSubs, fetchUrlWithMeta, parseUserInfo, parseSubscriptionText,
   checkSubContent, applySubFilter, detectImportInput, markSubscriptionSuccess,
   markSubscriptionFailure, isSubscriptionAutoDue, type Subscription, type FetchResult
 } from './subscription'
@@ -13,11 +13,20 @@ import { DEFAULT_MIXED_PORT, DEFAULT_SUB_USER_AGENT } from './defaults'
 
 export interface AddSubResult {
   ok: boolean
+  id: string
   nodeCount: number
   kind: 'subscription' | 'content'
   name: string
   updated: boolean
 }
+
+/** 写盘前回调：供调用方在“配置预校验失败”时只补偿本次改动的订阅记录，不整文件覆盖别人的并发修改 */
+export interface SubCommitHooks {
+  beforeCommit?: (id: string, previous: Subscription | null) => void
+  onSnapshots?: (snapshots: Record<string, Subscription | null>) => void
+}
+
+const cloneSub = (s: Subscription): Subscription => JSON.parse(JSON.stringify(s)) as Subscription
 
 export interface SubUpdateFailure { id: string; name: string; error: string }
 
@@ -111,41 +120,45 @@ export async function fetchSubContentSmart(
 export function updateSubscriptionMetaCore(payload: {
   id?: string; name?: string; url?: string; userAgent?: string; headers?: Record<string, string>
 }): { ok: boolean; sub: Subscription } {
-  const subs = loadSubs()
-  const s = subs.find((x) => x.id === String(payload?.id || ''))
-  if (!s) throw new Error('订阅不存在')
-  const name = String(payload.name ?? s.name ?? '').trim()
-  if (!name) throw new Error('订阅名称不能为空')
-  if (payload.url !== undefined) {
-    const nextUrl = String(payload.url ?? '').trim()
-    if (nextUrl && !/^https?:\/\//i.test(nextUrl)) throw new Error('订阅链接必须以 http:// 或 https:// 开头')
-    if (nextUrl && /\s/.test(nextUrl)) throw new Error('订阅链接中不能包含空格或换行')
-    if (nextUrl) {
-      let parsedUrl: URL | null = null
-      try { parsedUrl = new URL(nextUrl) } catch { parsedUrl = null }
-      if (!parsedUrl || !parsedUrl.host) throw new Error('订阅链接格式不正确，请检查后重试')
+  return updateSubs((subs) => {
+    const s = subs.find((x) => x.id === String(payload?.id || ''))
+    if (!s) throw new Error('订阅不存在')
+    const name = String(payload.name ?? s.name ?? '').trim()
+    if (!name) throw new Error('订阅名称不能为空')
+    // 先完成全部校验和局部副本修改，任一字段非法都不落盘（updateSubs 内抛错自动放弃本次写入）
+    const next: Subscription = cloneSub(s)
+    if (payload.url !== undefined) {
+      const nextUrl = String(payload.url ?? '').trim()
+      if (nextUrl && !/^https?:\/\//i.test(nextUrl)) throw new Error('订阅链接必须以 http:// 或 https:// 开头')
+      if (nextUrl && /\s/.test(nextUrl)) throw new Error('订阅链接中不能包含空格或换行')
+      if (nextUrl) {
+        let parsedUrl: URL | null = null
+        try { parsedUrl = new URL(nextUrl) } catch { parsedUrl = null }
+        if (!parsedUrl || !parsedUrl.host) throw new Error('订阅链接格式不正确，请检查后重试')
+      }
+      if (nextUrl !== String(s.url || '')) {
+        next.url = nextUrl
+        delete next.lastError
+        delete next.lastAttemptAt
+        next.failCount = 0
+      }
     }
-    if (nextUrl !== String(s.url || '')) {
-      s.url = nextUrl
-      delete s.lastError
-      delete s.lastAttemptAt
-      s.failCount = 0
+    if (payload.userAgent !== undefined) {
+      const rawUa = String(payload.userAgent ?? '').trim()
+      const ua = sanitizeUserAgent(rawUa)
+      if (rawUa && !ua) throw new Error('订阅 User-Agent 包含非法控制字符')
+      if (ua) next.userAgent = ua; else delete next.userAgent
     }
-  }
-  if (payload.userAgent !== undefined) {
-    const rawUa = String(payload.userAgent ?? '').trim()
-    const ua = sanitizeUserAgent(rawUa)
-    if (rawUa && !ua) throw new Error('订阅 User-Agent 包含非法控制字符')
-    if (ua) s.userAgent = ua; else delete s.userAgent
-  }
-  if (payload.headers !== undefined) {
-    const hr = normalizeSubHeaders(payload.headers)
-    if (!hr.ok) throw new Error('订阅请求头无效：' + hr.errors[0])
-    if (Object.keys(hr.headers).length) s.headers = hr.headers; else delete s.headers
-  }
-  s.name = name
-  saveSubContent(subs)
-  return { ok: true, sub: s }
+    if (payload.headers !== undefined) {
+      const hr = normalizeSubHeaders(payload.headers)
+      if (!hr.ok) throw new Error('订阅请求头无效：' + hr.errors[0])
+      if (Object.keys(hr.headers).length) next.headers = hr.headers; else delete next.headers
+    }
+    next.name = name
+    const idx = subs.findIndex((x) => x.id === s.id)
+    subs.splice(idx, 1, next)
+    return { ok: true, sub: next }
+  })
 }
 
 /** 免费节点源抓取：代理优先（内核在跑时走本机 mixed 端口，直连 raw.githubusercontent 常被墙/超时），失败回退直连。
@@ -180,7 +193,7 @@ function filteredCount(parsedProxies: any[], sub: any): number {
 export async function addSubscriptionCore(
   payload: { name?: string; url?: string; content?: string },
   settings: any,
-  opts: { coreRunning?: boolean } = {}
+  opts: { coreRunning?: boolean } & SubCommitHooks = {}
 ): Promise<AddSubResult> {
   const mixedPort = Number(settings.mixedPort) || DEFAULT_MIXED_PORT
   const rawUrl = String(payload.url || '').trim()
@@ -213,105 +226,163 @@ export async function addSubscriptionCore(
     throw new Error('无法解析导入内容：' + (e.message || e))
   }
   if (!parsed.proxies.length) throw new Error('解析后没有可用节点，请检查链接或内容')
-  const nodeCount = parsed.proxies.length
-  const subs = loadSubs()
-  const existing = sourceUrl ? subs.find((s) => String(s.url || '').trim() === sourceUrl) : undefined
-  const countWith = (s: any): number => filteredCount(parsed.proxies, s)
-  let finalName = ''
-  let changed = false
-  if (existing && !settings.overwriteExisting) {
-    const oldProxies = (() => { try { return parseSubscriptionText(existing.content || '').proxies } catch { return parsed.proxies } })()
-    existing.nodeCount = filteredCount(oldProxies, existing)
-    if (usage) existing.usage = usage
-    markSubscriptionSuccess(existing)
-    finalName = safeSubName(existing)
-  } else if (existing) {
-    existing.content = content
-    ;(existing as any).contentHash = subscriptionContentHash(content)
-    existing.nodeCount = countWith(existing)
-    markSubscriptionSuccess(existing)
-    if (usage) existing.usage = usage
-    if (payload.name && payload.name.trim()) existing.name = payload.name.trim()
-    else if (/^https?:\/\//i.test(existing.name || '')) existing.name = safeSubName(existing)
-    finalName = existing.name
-    changed = true
-  } else {
-    let fallbackName = '本地节点'
-    if (sourceUrl) { try { fallbackName = new URL(sourceUrl).hostname || '远程订阅' } catch { fallbackName = '远程订阅' } }
-    finalName = String(payload.name || '').trim() || fallbackName
-    const created: Subscription = {
-      id: 'sub-' + Date.now(), name: finalName, url: sourceUrl || undefined,
-      content, nodeCount: filteredCount(parsed.proxies, { filter: '' }),
-      ...(({ contentHash: subscriptionContentHash(content) }) as any),
-      ...(usage ? { usage } : {})
+  const parsedProxies = parsed.proxies
+  const parsedNodeCount = parsedProxies.length
+  // 网络下载与解析都在锁外完成；这里只合并目标订阅，保留其他进程期间对别的订阅的修改
+  return updateSubs((subs) => {
+    const existing = sourceUrl ? subs.find((s) => String(s.url || '').trim() === sourceUrl) : undefined
+    const countWith = (s: any): number => filteredCount(parsedProxies, s)
+    let finalName = ''
+    let changed = false
+    let targetId = ''
+    let nodeCount = parsedNodeCount
+    if (existing) {
+      targetId = existing.id
+      opts.beforeCommit?.(targetId, cloneSub(existing))
+      if (!settings.overwriteExisting) {
+        const oldProxies = (() => { try { return parseSubscriptionText(existing.content || '').proxies } catch { return parsedProxies } })()
+        existing.nodeCount = filteredCount(oldProxies, existing)
+        if (usage) existing.usage = usage
+        markSubscriptionSuccess(existing)
+        finalName = safeSubName(existing)
+        nodeCount = existing.nodeCount
+      } else {
+        existing.content = content
+        ;(existing as any).contentHash = subscriptionContentHash(content)
+        existing.nodeCount = countWith(existing)
+        markSubscriptionSuccess(existing)
+        if (usage) existing.usage = usage
+        if (payload.name && payload.name.trim()) existing.name = payload.name.trim()
+        else if (/^https?:\/\//i.test(existing.name || '')) existing.name = safeSubName(existing)
+        finalName = existing.name
+        changed = true
+        nodeCount = existing.nodeCount
+      }
+    } else {
+      let fallbackName = '本地节点'
+      if (sourceUrl) { try { fallbackName = new URL(sourceUrl).hostname || '远程订阅' } catch { fallbackName = '远程订阅' } }
+      finalName = String(payload.name || '').trim() || fallbackName
+      let id = 'sub-' + Date.now()
+      while (subs.some((s) => s.id === id)) id += 'x'
+      targetId = id
+      opts.beforeCommit?.(targetId, null)
+      const created: Subscription = {
+        id, name: finalName, url: sourceUrl || undefined,
+        content, nodeCount: filteredCount(parsedProxies, { filter: '' }),
+        ...(({ contentHash: subscriptionContentHash(content) }) as any),
+        ...(usage ? { usage } : {})
+      }
+      markSubscriptionSuccess(created)
+      subs.push(created)
+      changed = true
+      nodeCount = created.nodeCount
     }
-    markSubscriptionSuccess(created)
-    subs.push(created)
-    changed = true
-  }
-  saveSubContent(subs)
-  return { ok: true, nodeCount: existing && !settings.overwriteExisting ? existing.nodeCount : nodeCount, kind: sourceUrl && fetchNeeded ? 'subscription' : 'content', name: finalName, updated: (!!existing && changed) || !existing }
+    return { ok: true, id: targetId, nodeCount, kind: sourceUrl && fetchNeeded ? 'subscription' : 'content', name: finalName, updated: existing ? changed : true }
+  })
 }
 
 /** 刷新单条订阅：成功或失败状态都会落盘，旧 content 在失败时保持不变；真实区分「内容有变化」与「仅检查无变化」 */
-export async function refreshSubscriptionCore(id: string, settings: any, opts: { coreRunning?: boolean } = {}): Promise<{ nodeCount: number; prevNodeCount: number; nodeDelta: number; name: string; changed: boolean; lastCheckedAt: string }> {
-  const subs = loadSubs()
-  const s = subs.find((x) => x.id === id)
-  if (!s) throw new Error('订阅不存在')
-  const prevNodeCount = Number(s.nodeCount) || 0
-  let changed = false
-  if (s.url) {
+export async function refreshSubscriptionCore(
+  id: string,
+  settings: any,
+  opts: { coreRunning?: boolean } & SubCommitHooks = {}
+): Promise<{ nodeCount: number; prevNodeCount: number; nodeDelta: number; name: string; changed: boolean; lastCheckedAt: string }> {
+  const initial = loadSubs().find((x) => x.id === id)
+  if (!initial) throw new Error('订阅不存在')
+  const prevNodeCount = Number(initial.nodeCount) || 0
+
+  const markFailure = (err: any): void => {
     try {
-      const req = resolveSubRequest(s, settings)
-      const got = await fetchSubContentSmart(s.url, req, 'auto', !!opts.coreRunning, Number(settings.mixedPort) || DEFAULT_MIXED_PORT)
-      const fetched = got.fetched
-      const fresh = fetched.text
+      updateSubs((subs) => {
+        const cur = subs.find((x) => x.id === id)
+        if (!cur) return
+        markSubscriptionFailure(cur, err)
+        ;(cur as any).lastCheckedAt = new Date().toISOString()
+      })
+    } catch { /* 失败状态落盘失败不覆盖原始下载/解析错误 */ }
+  }
+
+  if (initial.url) {
+    let fresh = ''
+    let freshUsage: Subscription['usage']
+    let freshProxies: any[] = []
+    let newHash = ''
+    try {
+      const req = resolveSubRequest(initial, settings)
+      const got = await fetchSubContentSmart(initial.url, req, 'auto', !!opts.coreRunning, Number(settings.mixedPort) || DEFAULT_MIXED_PORT)
+      fresh = got.fetched.text
       const bad = checkSubContent(fresh)
       if (bad) throw new Error(bad)
-      const parsed = got.parsed
-      const freshUsage = parseUserInfo(fetched.headers['subscription-userinfo'])
-      if (freshUsage) s.usage = freshUsage
-      const newHash = subscriptionContentHash(fresh)
-      const oldHash = (s as any).contentHash || (s.content ? subscriptionContentHash(s.content) : '')
-      changed = newHash !== oldHash
-      if (changed || !s.content) { s.content = fresh }
-      ;(s as any).contentHash = newHash
-      s.nodeCount = filteredCount(parsed.proxies, s)
-      markSubscriptionSuccess(s)
-      saveSubContent(subs)
+      freshUsage = parseUserInfo(got.fetched.headers['subscription-userinfo']) || undefined
+      newHash = subscriptionContentHash(fresh)
+      freshProxies = got.parsed.proxies
     } catch (e: any) {
-      markSubscriptionFailure(s, e)
-      saveSubContent(subs)
+      markFailure(e)
       throw e
     }
-  } else {
-    try {
-      const parsed = parseSubscriptionText(s.content || '')
-      s.nodeCount = filteredCount(parsed.proxies, s)
-    } catch (e: any) {
-      markSubscriptionFailure(s, e)
-      saveSubContent(subs)
-      throw new Error('无法解析订阅内容：' + (e.message || e))
+    const committed = updateSubs((subs) => {
+      const s = subs.find((x) => x.id === id)
+      if (!s) return null
+      opts.beforeCommit?.(s.id, cloneSub(s))
+      const oldHash = (s as any).contentHash || (s.content ? subscriptionContentHash(s.content) : '')
+      const isChanged = newHash !== oldHash
+      if (freshUsage) s.usage = freshUsage
+      if (isChanged || !s.content) s.content = fresh
+      ;(s as any).contentHash = newHash
+      s.nodeCount = filteredCount(freshProxies, s)
+      markSubscriptionSuccess(s)
+      const nowIso = new Date().toISOString()
+      ;(s as any).lastCheckedAt = nowIso
+      return { nodeCount: s.nodeCount, name: s.name, changed: isChanged, lastCheckedAt: nowIso }
+    })
+    if (!committed) throw new Error('订阅已在刷新期间被删除')
+    return {
+      nodeCount: committed.nodeCount, prevNodeCount,
+      nodeDelta: committed.nodeCount - prevNodeCount,
+      name: committed.name, changed: committed.changed, lastCheckedAt: committed.lastCheckedAt
     }
-    markSubscriptionSuccess(s)
-    saveSubContent(subs)
   }
-  const nowIso = new Date().toISOString()
-  ;(s as any).lastCheckedAt = nowIso
-  try { saveSubContent(subs) } catch { /* 已落盘 */ }
-  return { nodeCount: s.nodeCount, prevNodeCount, nodeDelta: s.nodeCount - prevNodeCount, name: s.name, changed, lastCheckedAt: nowIso }
+
+  let parsed: any
+  try {
+    parsed = parseSubscriptionText(initial.content || '')
+  } catch (e: any) {
+    markFailure(e)
+    throw new Error('无法解析订阅内容：' + (e.message || e))
+  }
+  const committed = updateSubs((subs) => {
+    const s = subs.find((x) => x.id === id)
+    if (!s) return null
+    opts.beforeCommit?.(s.id, cloneSub(s))
+    s.nodeCount = filteredCount(parsed.proxies, s)
+    markSubscriptionSuccess(s)
+    const nowIso = new Date().toISOString()
+    ;(s as any).lastCheckedAt = nowIso
+    return { nodeCount: s.nodeCount, name: s.name, lastCheckedAt: nowIso }
+  })
+  if (!committed) throw new Error('订阅已在刷新期间被删除')
+  return {
+    nodeCount: committed.nodeCount, prevNodeCount,
+    nodeDelta: committed.nodeCount - prevNodeCount,
+    name: committed.name, changed: false, lastCheckedAt: committed.lastCheckedAt
+  }
 }
 
 /** 批量更新远程订阅：支持指定 ids、仅到期项（onlyDue）以及 auto/proxy/direct 通道 */
 export async function updateSubscriptionsCore(
   settings: any,
-  opts: { ids?: string[]; via?: 'auto' | 'proxy' | 'direct'; onlyDue?: boolean; coreRunning?: boolean; now?: number } = {}
+  opts: { ids?: string[]; via?: 'auto' | 'proxy' | 'direct'; onlyDue?: boolean; coreRunning?: boolean; now?: number } & SubCommitHooks = {}
 ): Promise<{ ok: number; fail: number; updated: number; changed: number; contentChangedCount: number; unchangedCount: number; skippedLocalCount: number; totalNodes: number; nodeDeltaTotal: number; failures: SubUpdateFailure[] }> {
   const via = opts.via === 'proxy' || opts.via === 'direct' ? opts.via : 'auto'
   const subs = loadSubs()
   const idSet = opts.ids && opts.ids.length ? new Set(opts.ids) : null
-  let ok = 0, fail = 0, changed = 0, updated = 0, contentChangedCount = 0, unchangedCount = 0, skippedLocalCount = 0, totalNodes = 0, nodeDeltaTotal = 0
+  let ok = 0, fail = 0, skippedLocalCount = 0, totalNodes = 0
   const failures: SubUpdateFailure[] = []
+  type Outcome =
+    | { kind: 'ok'; id: string; fresh: string; newHash: string; usage?: Subscription['usage']; proxies: any[]; prevCount: number }
+    | { kind: 'fail'; id: string; error: string }
+  const outcomes: Outcome[] = []
+
   for (const s of subs) {
     if (idSet && !idSet.has(s.id)) continue
     if (!s.url) { skippedLocalCount++; totalNodes += Number(s.nodeCount) || 0; continue }
@@ -319,33 +390,56 @@ export async function updateSubscriptionsCore(
     try {
       const req = resolveSubRequest(s, settings)
       const got = await fetchSubContentSmart(s.url, req, via, !!opts.coreRunning, Number(settings.mixedPort) || DEFAULT_MIXED_PORT)
-      const fetched = got.fetched
-      const fresh = fetched.text
+      const fresh = got.fetched.text
       const bad = checkSubContent(fresh)
       if (bad) throw new Error(bad)
-      const parsed = got.parsed
-      const freshUsage = parseUserInfo(fetched.headers['subscription-userinfo'])
-      if (freshUsage) s.usage = freshUsage
-      const prevCount = Number(s.nodeCount) || 0
-      const newHash = subscriptionContentHash(fresh)
-      const oldHash = (s as any).contentHash || (s.content ? subscriptionContentHash(s.content) : '')
-      const isContentChanged = newHash !== oldHash
-      if (isContentChanged || !s.content) s.content = fresh
-      ;(s as any).contentHash = newHash
-      ;(s as any).lastCheckedAt = new Date().toISOString()
-      s.nodeCount = filteredCount(parsed.proxies, s)
-      markSubscriptionSuccess(s)
-      ok++; changed++; updated++
-      if (isContentChanged) contentChangedCount++; else unchangedCount++
-      totalNodes += s.nodeCount
-      nodeDeltaTotal += (s.nodeCount - prevCount)
+      const freshUsage = parseUserInfo(got.fetched.headers['subscription-userinfo']) || undefined
+      outcomes.push({
+        kind: 'ok', id: s.id, fresh, newHash: subscriptionContentHash(fresh),
+        usage: freshUsage, proxies: got.parsed.proxies, prevCount: Number(s.nodeCount) || 0
+      })
+      ok++
     } catch (e: any) {
-      ;(s as any).lastCheckedAt = new Date().toISOString()
-      markSubscriptionFailure(s, e)
-      fail++; changed++
+      outcomes.push({ kind: 'fail', id: s.id, error: String((e && e.message) || e || '未知错误') })
+      fail++
       failures.push({ id: s.id, name: safeSubName(s), error: String((e && e.message) || e || '未知错误') })
     }
   }
-  if (changed > 0) saveSubContent(subs)
-  return { ok, fail, updated, changed, contentChangedCount, unchangedCount, skippedLocalCount, totalNodes, nodeDeltaTotal, failures }
+
+  let contentChangedCount = 0
+  let unchangedCount = 0
+  let nodeDeltaTotal = 0
+  let applied = 0
+  if (outcomes.length) {
+    updateSubs((current) => {
+      const snapshots: Record<string, Subscription | null> = {}
+      for (const o of outcomes) {
+        const cur = current.find((x) => x.id === o.id)
+        if (cur) snapshots[o.id] = cloneSub(cur)
+      }
+      opts.onSnapshots && opts.onSnapshots(snapshots)
+      for (const o of outcomes) {
+        const s = current.find((x) => x.id === o.id)
+        if (!s) continue
+        ;(s as any).lastCheckedAt = new Date().toISOString()
+        if (o.kind === 'fail') {
+          markSubscriptionFailure(s, o.error)
+          applied++
+          continue
+        }
+        const oldHash = (s as any).contentHash || (s.content ? subscriptionContentHash(s.content) : '')
+        const isContentChanged = o.newHash !== oldHash
+        if (o.usage) s.usage = o.usage
+        if (isContentChanged || !s.content) s.content = o.fresh
+        ;(s as any).contentHash = o.newHash
+        s.nodeCount = filteredCount(o.proxies, s)
+        markSubscriptionSuccess(s)
+        if (isContentChanged) contentChangedCount++; else unchangedCount++
+        totalNodes += s.nodeCount
+        nodeDeltaTotal += (s.nodeCount - o.prevCount)
+        applied++
+      }
+    })
+  }
+  return { ok, fail, updated: ok, changed: applied, contentChangedCount, unchangedCount, skippedLocalCount, totalNodes, nodeDeltaTotal, failures }
 }

@@ -229,6 +229,72 @@ enum Shell {
     }
 }
 
+// MARK: - 智能选优节点历史质量（EWMA 延迟 + 成功率 + 时间衰减，纯逻辑便于单测）
+
+struct NodeQuality: Codable, Equatable {
+    var samples: Int
+    var ewmaDelayMs: Double
+    var ewmaSuccess: Double
+    var lastAt: Double
+}
+
+struct SmartNodeScorer: Codable, Equatable {
+    static let maxNodes = 4000
+    static let neutralSuccess = 0.75
+    static let failurePenaltyMs = 900.0
+    static let latencyFailureFactor = 0.9
+
+    var version: Int = 1
+    var nodes: [String: NodeQuality] = [:]
+
+    init() {}
+
+    /// 记录一次真实探测结果：delayMs <= 0 代表超时/失败。
+    mutating func record(node: String, delayMs: Int, at: Double) {
+        guard !node.isEmpty, at.isFinite else { return }
+        let ok = delayMs > 0
+        var q = nodes[node] ?? NodeQuality(samples: 0, ewmaDelayMs: 0, ewmaSuccess: Self.neutralSuccess, lastAt: at)
+        let gap = max(0, at - q.lastAt)
+        if gap > 6 * 3600 {
+            let keep = exp(-gap / (36 * 3600))
+            q.ewmaSuccess = Self.neutralSuccess + (q.ewmaSuccess - Self.neutralSuccess) * keep
+        }
+        if ok {
+            let d = Double(delayMs)
+            if q.samples == 0 || q.ewmaDelayMs <= 0 { q.ewmaDelayMs = d }
+            else { q.ewmaDelayMs = q.ewmaDelayMs * 0.65 + d * 0.35 }
+            q.ewmaSuccess = q.samples == 0 ? 0.85 : min(1.0, max(0.0, q.ewmaSuccess * 0.7 + 0.3))
+        } else {
+            q.ewmaSuccess = q.samples == 0 ? 0.25 : min(1.0, max(0.0, q.ewmaSuccess * 0.45))
+            if q.ewmaDelayMs <= 0 { q.ewmaDelayMs = 8000 }
+        }
+        q.samples = min(q.samples + 1, 9999)
+        q.lastAt = at
+        nodes[node] = q
+    }
+
+    private func decayedSuccess(_ q: NodeQuality, at: Double) -> Double {
+        let gap = max(0, at - q.lastAt)
+        let keep = exp(-gap / (36 * 3600))
+        return Self.neutralSuccess + (q.ewmaSuccess - Self.neutralSuccess) * keep
+    }
+
+    /// 分数越低越好：当前新测延迟决定速度，历史成功率对频繁超时/抖动做惩罚；久未观测的记录逐渐回到中性权重。
+    func score(node: String, freshDelayMs: Int, at: Double) -> Double {
+        let base = Double(freshDelayMs > 0 ? freshDelayMs : 8000)
+        guard let q = nodes[node], q.samples > 0 else { return base }
+        let success = min(1.0, max(0.0, decayedSuccess(q, at: at)))
+        let gap = max(0.0, 1.0 - success)
+        return base * (1.0 + gap * Self.latencyFailureFactor) + gap * Self.failurePenaltyMs
+    }
+
+    mutating func prune(maxNodes: Int = SmartNodeScorer.maxNodes) {
+        guard nodes.count > maxNodes else { return }
+        let ordered = nodes.sorted { $0.value.lastAt > $1.value.lastAt }.prefix(maxNodes)
+        nodes = Dictionary(uniqueKeysWithValues: ordered.map { ($0.key, $0.value) })
+    }
+}
+
 // MARK: - JSON 文件读写（原子写入 + 0600 权限）
 
 enum JSONFile {

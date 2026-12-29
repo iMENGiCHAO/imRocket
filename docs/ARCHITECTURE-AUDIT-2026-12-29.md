@@ -46,6 +46,6 @@
 
 ## 五、仍需继续做（不伪装成已完成）
 
-1. subscriptions.json 目前只有原子写，没有 settings 同级的跨进程锁；Studio 与 worker 同时改订阅仍有极小概率后写覆盖先写，下一步给订阅写操作加同款锁。
+1. subscriptions.json 目前只有原子写，没有 settings 同级的跨进程锁；Studio 与 worker 同时改订阅仍有极小概率后写覆盖先写，下一步给订阅写操作加同款锁。**（2026-12-30 已落实：所有写路径迁到 `updateSubs` + `subscriptions.lock`，网络刷新锁外下载、锁内按 id 合并，见 `docs/DETERMINISTIC-AUDIT-2026-12-30.md`）**
 2. 按站点成功率的智能选优（见上表）仍是设计阶段，当前智能选优仍基于延迟测试 + 滞回。
 3. 多内核并行、第三方模块市场、72 小时长稳结论仍按 `docs/STABILITY-AUDIT-2026-12-29.md` 的边界执行。

@@ -91,7 +91,7 @@ async function main() {
     const sub = read('src/main/subscription.ts')
     const eng = read('native/shell/Engine.swift')
     ok(sub.includes("'DST-PORT,53,DIRECT'"), '配置规则含 DST-PORT,53,DIRECT')
-    ok(eng.includes('Double(best.value) <= Double(curD) * 0.78') && eng.includes('smartPickPendingNode == best.key'), '智能选优有 22% 阈值与双次确认')
+    ok(eng.includes('best.quality <= curQuality * 0.78') && eng.includes('smartPickPendingNode == best.name'), '智能选优有 22% 质量分阈值与双次确认')
     ok(eng.includes('let interval: TimeInterval = pendingConfirm ? 60 : 600'), '后台选优冷却 10 分钟')
     ok(eng.includes('let neededFailures = coreProcessAlive ? 3 : 2'), '守护连续失败确认')
   })
@@ -146,6 +146,24 @@ async function main() {
     store.updateSettings((cur) => ({ ...cur, theme: 'light' }))
     const after = store.loadSettings()
     eq(after.theme, 'light'); eq(after.pinnedNode, 'NodeX', '两次独立更新不能互相覆盖')
+    // 旧快照 saveSettings 合并：只提交自己改动的字段，不覆盖其它进程期间写入的 pinnedNode
+    const stale = store.loadSettings()
+    store.updateSettings((cur) => ({ ...cur, pinnedNode: 'NativePinned' }))
+    stale.theme = 'dark'
+    store.saveSettings(stale)
+    const merged = store.loadSettings()
+    eq(merged.theme, 'dark', '旧快照修改的字段应写入')
+    eq(merged.pinnedNode, 'NativePinned', '旧快照保存不能覆盖其它进程写入的字段')
+    // 旧快照删除已加载的字段：只删除该字段，保留并发新增字段
+    merged.customTemp = 'x'
+    store.saveSettings(merged)
+    const staleDel = store.loadSettings()
+    delete staleDel.customTemp
+    store.updateSettings((cur) => ({ ...cur, pinnedNode: 'Another' }))
+    store.saveSettings(staleDel)
+    const afterDel = store.loadSettings()
+    ok(!('customTemp' in afterDel), '旧快照删除字段应生效')
+    eq(afterDel.pinnedNode, 'Another', '旧快照删除字段时保留并发写入字段')
     ok(!fs.existsSync(path.join(dir, 'settings.lock')), '设置锁应释放')
     fs.rmSync(dir, { recursive: true, force: true })
   })
@@ -159,7 +177,7 @@ async function main() {
     ok(sync.settingsPatchNeedsNativeApply({}) === false, '空补丁不调用原生壳')
     const idx = read('src/main/index.ts')
     ok(idx.includes("reload: settingsPatchNeedsNativeReload(patch) ? '1' : '0'"), 'Studio settings:set 传递 reload 参数')
-    ok(idx.includes('settingsPatchNeedsNativeApply') && idx.includes('saveSettings(prevSnapshot)'), '设置应用失败有回滚')
+    ok(idx.includes('settingsPatchNeedsNativeApply') && idx.includes('replaceSettings(prevSnapshot)'), '设置应用失败有整份回滚')
   })
 
   await test('源码接线：原生壳设置文件锁 + 纯 UI 快路径 + worker 原子回滚/退出收尾', () => {
@@ -167,7 +185,7 @@ async function main() {
     const worker = read('src/worker/index.ts')
     ok(eng.includes('acquireSettingsFileLock') && eng.includes('O_CREAT | O_EXCL') && eng.includes('invalidateSettingsCache'), '原生壳共享 settings.lock 并清缓存')
     ok(eng.includes('reload: Bool = true') && eng.includes('if !reload {') && eng.includes('let reload = !(rv == "0"'), '原生壳支持 reload=0 快路径')
-    ok(worker.includes('updateSettings((fresh') && worker.includes('writeFileAtomic(subsFile') && worker.includes('sampler?.stop()'), 'worker 使用锁内合并/原子回滚/退出结算采样')
+    ok(worker.includes('updateSettings((fresh') && worker.includes('restoreSubRecords(') && worker.includes('sampler?.stop()'), 'worker 使用锁内合并/按记录补偿/退出结算采样')
   })
 
   console.log(`\nPASS=${pass} FAIL=${fail}${fail ? '\n' + failures.join('\n') : ''}`)

@@ -405,12 +405,52 @@ function settingsLockFile(): string {
   return path.join(app.getPath('userData'), 'settings.lock')
 }
 
+const settingsBases = new WeakMap<object, Settings>()
+
 export function loadSettings(): Settings {
-  return loadSettingsCore(false)
+  const s = loadSettingsCore(false)
+  // 记录加载快照，供 saveSettings 做顶层字段三向合并：旧对象只提交自己改过的字段
+  settingsBases.set(s as object, JSON.parse(JSON.stringify(s)) as Settings)
+  return s
+}
+
+function sameSettingValue(a: any, b: any): boolean {
+  if (a === b) return true
+  try { return JSON.stringify(a) === JSON.stringify(b) } catch { return false }
 }
 
 export function saveSettings(s: Settings): void {
-  // 跨进程互斥：原生壳 / 常驻 worker / Studio 同时写 settings.json 时排队，避免最后一次写覆盖别人的改动
+  // 跨进程互斥：原生壳 / 常驻 worker / Studio 同时写 settings.json 时排队。
+  // 若 s 来自 loadSettings()，只把相对加载快照发生变化的顶层字段合并进最新磁盘值，
+  // 避免异步流程或其它进程在 load→save 之间写入的字段被旧快照整对象覆盖。
+  const base = settingsBases.get(s as object)
+  withFileLock(settingsLockFile(), () => {
+    if (!base) { saveSettingsCore(s); return }
+    const latest: any = loadSettingsCore(true)
+    const src: any = s
+    const before: any = base
+    let changed = !fs.existsSync(file())
+    for (const k of Object.keys(before)) {
+      if (!Object.prototype.hasOwnProperty.call(src, k) && Object.prototype.hasOwnProperty.call(latest, k)) {
+        delete latest[k]
+        changed = true
+      }
+    }
+    for (const k of Object.keys(src)) {
+      if (!Object.prototype.hasOwnProperty.call(before, k) || !sameSettingValue(before[k], src[k])) {
+        if (!sameSettingValue(latest[k], src[k])) {
+          latest[k] = src[k]
+          changed = true
+        }
+      }
+    }
+    if (changed) saveSettingsCore(latest)
+    settingsBases.set(s as object, JSON.parse(JSON.stringify(latest)) as Settings)
+  })
+}
+
+/** 整份覆盖（仅用于失败回滚/备份恢复/重置默认值）；普通修改请走 updateSettings 或 saveSettings 合并保存 */
+export function replaceSettings(s: Settings): void {
   withFileLock(settingsLockFile(), () => saveSettingsCore(s))
 }
 
@@ -420,6 +460,9 @@ export function updateSettings(mutator: (cur: Settings) => Settings): Settings {
     const cur = loadSettingsCore(true)
     const next = mutator(cur)
     saveSettingsCore(next)
+    if (next && typeof next === 'object') {
+      settingsBases.set(next as object, JSON.parse(JSON.stringify(next)) as Settings)
+    }
     return next
   })
 }

@@ -5,8 +5,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { loadSettings, updateSettings } from '../main/store'
-import { loadSubs, saveSubContent, proxyMeta, parseSubscriptionText } from '../main/subscription'
-import { applyNodePatch, getNodeDetail } from '../main/node-edit'
+import { loadSubs, updateSubs, proxyMeta, parseSubscriptionText } from '../main/subscription'
+import { applyNodePatch, findNodeTarget, getNodeDetail } from '../main/node-edit'
 import { syncSettingsNodeRefs } from '../main/node-refs'
 import { writeConfigValidated } from '../main/config-build'
 import { addSubscriptionCore, refreshSubscriptionCore, updateSubscriptionsCore, fetchFreeSourceText, updateSubscriptionMetaCore } from '../main/sub-ops'
@@ -14,7 +14,6 @@ import { ensureGeoData, ensurePersistentHelperForCurrentSettings, apiRequestRaw,
 import { fetchFreePool, buildFreeSubContent, filterByDelay, resolveFreeSources, normalizeFreeSources, isAllowedFreeSourceUrl, probeDelaysStrict, FREE_NODE_SOURCES, FREE_POOL_SUB_ID, FREE_POOL_SUB_NAME } from '../main/free-nodes'
 import { DEFAULT_MIXED_PORT, DEFAULT_DELAY_TEST_URL } from '../main/defaults'
 import { startNativeFlowSampler } from './native-flow-sampler'
-import { writeFileAtomic } from '../main/atomic-file'
 
 function argVal(args: string[], key: string, def = ''): string {
   const i = args.indexOf(key)
@@ -29,25 +28,27 @@ function boolFlag(args: string[], key: string): boolean {
   return true
 }
 
-function subsFilePath(): string {
-  return path.join(process.env.IMROCKET_USER_DATA || appUserData(), 'subscriptions.json')
-}
 function appUserData(): string {
   return path.join(require('node:os').homedir(), 'Library', 'Application Support', 'iMrocket')
 }
 
-/** 订阅文件级事务：fn 抛错时把 subscriptions.json 原字节写回，保证半更新状态绝不残留 */
-function withSubsRollback<T>(fn: () => Promise<T>): Promise<T> {
-  const f = subsFilePath()
-  const existed = fs.existsSync(f)
-  const before = existed ? fs.readFileSync(f, 'utf-8') : null
-  return fn().catch((err) => {
-    try {
-      // 回滚也必须原子写：普通 writeFileSync 写到一半崩溃会留下半截订阅文件
-      if (existed && before !== null) writeFileAtomic(f, before)
-      else if (fs.existsSync(f)) fs.unlinkSync(f)
-    } catch { /* 尽力回滚 */ }
-    throw err
+const cloneSub = (s: any): any => JSON.parse(JSON.stringify(s))
+
+/** 配置预校验失败时，只把本次触及的订阅记录按 id 恢复；不整文件回滚，避免覆盖其它进程的并发修改 */
+function restoreSubRecords(snapshots: Record<string, any | null>): void {
+  const entries = Object.entries(snapshots)
+  if (!entries.length) return
+  updateSubs((subs) => {
+    for (const [id, prev] of entries) {
+      const idx = subs.findIndex((s) => s.id === id)
+      if (!prev) {
+        if (idx >= 0) subs.splice(idx, 1)
+      } else if (idx >= 0) {
+        subs.splice(idx, 1, prev)
+      } else {
+        subs.push(prev)
+      }
+    }
   })
 }
 
@@ -63,28 +64,37 @@ async function runCommand(args: string[]): Promise<any> {
     return { ok: true, proxyCount: r.proxyCount, kernel: r.kernel, path: r.path, changed: r.changed }
   }
   if (cmd === 'import-sub') {
-    const r = await withSubsRollback(async () => {
-      const res = await addSubscriptionCore(
-        { url: argVal(args, '--url'), name: argVal(args, '--name'), content: argVal(args, '--content') },
-        loadSettings(), { coreRunning }
-      )
+    const snapshots: Record<string, any | null> = {}
+    let committedId = ''
+    const res = await addSubscriptionCore(
+      { url: argVal(args, '--url'), name: argVal(args, '--name'), content: argVal(args, '--content') },
+      loadSettings(), {
+        coreRunning,
+        beforeCommit: (id, prev) => { committedId = id; snapshots[id] = prev }
+      }
+    )
+    try {
       await ensureGeoData()
       const built = writeConfigValidated(loadSettings())
-      return { ...res, proxyCount: built.proxyCount, configChanged: built.changed, configPath: built.path }
-    })
-    return { ...r, ok: (r as any).ok !== false }
+      return { ...res, proxyCount: built.proxyCount, configChanged: built.changed, configPath: built.path, ok: res.ok !== false }
+    } catch (e) {
+      if (committedId) restoreSubRecords({ [committedId]: snapshots[committedId] ?? null })
+      throw e
+    }
   }
   if (cmd === 'refresh-sub') {
     const id = argVal(args, '--id')
-    const subsFile = subsFilePath()
-    const existedBefore = fs.existsSync(subsFile)
-    const beforeBytes = existedBefore ? fs.readFileSync(subsFile) : null
+    const snapshots: Record<string, any | null> = {}
+    let committed = false
     let one: Awaited<ReturnType<typeof refreshSubscriptionCore>>
     try {
-      one = await refreshSubscriptionCore(id, loadSettings(), { coreRunning })
+      one = await refreshSubscriptionCore(id, loadSettings(), {
+        coreRunning,
+        beforeCommit: (_id, prev) => { committed = true; snapshots[id] = prev }
+      })
     } catch (e: any) {
       // refreshSubscriptionCore 已把 lastError/failCount/lastAttemptAt 落盘；这里直接返回失败，
-      // 不能再回滚 subscriptions.json，否则界面永远看不到真实失败原因
+      // 不能补偿式回滚失败状态，否则界面永远看不到真实失败原因
       return { ok: false, error: String((e && e.message) || e) }
     }
     try {
@@ -92,11 +102,8 @@ async function runCommand(args: string[]): Promise<any> {
       const built = writeConfigValidated(loadSettings())
       return { ...one, ok: true, proxyCount: built.proxyCount, configChanged: built.changed, configPath: built.path }
     } catch (e: any) {
-      // 新内容能解析但内核预校验失败：回滚订阅内容，保留旧配置可用
-      try {
-        if (existedBefore && beforeBytes) writeFileAtomic(subsFile, beforeBytes.toString('utf-8'))
-        else if (fs.existsSync(subsFile)) fs.unlinkSync(subsFile)
-      } catch { /* 尽力回滚 */ }
+      // 新内容能解析但内核预校验失败：只恢复本条订阅，保留旧配置可用且不覆盖并发修改
+      if (committed) restoreSubRecords(snapshots)
       throw e
     }
   }
@@ -104,8 +111,13 @@ async function runCommand(args: string[]): Promise<any> {
     const idList = argVal(args, '--id').split(',').map((s) => s.trim()).filter(Boolean)
     const via = (argVal(args, '--via', 'auto') as 'auto' | 'proxy' | 'direct')
     const onlyDue = boolFlag(args, '--due-only')
-    const r = await withSubsRollback(async () => {
-      const u = await updateSubscriptionsCore(loadSettings(), { ids: idList, via, onlyDue, coreRunning })
+    const snapshots: Record<string, any | null> = {}
+    let captured = false
+    const u = await updateSubscriptionsCore(loadSettings(), {
+      ids: idList, via, onlyDue, coreRunning,
+      onSnapshots: (snaps) => { captured = true; Object.assign(snapshots, snaps) }
+    })
+    try {
       let configChanged = false
       let proxyCount = -1
       // 内容有实际变化才重新生成配置；全都没变时跳过写入减少内核热载抖动
@@ -122,8 +134,11 @@ async function runCommand(args: string[]): Promise<any> {
         skippedLocalCount: u.skippedLocalCount, totalNodes: u.totalNodes, nodeDeltaTotal: u.nodeDeltaTotal,
         changed: u.contentChangedCount > 0, configChanged, proxyCount, failures: u.failures
       }
-    })
-    return r
+    } catch (e) {
+      // 配置预校验失败时只恢复本次批量更新的订阅快照；失败状态也一并还原，避免留下未生效内容
+      if (captured) restoreSubRecords(snapshots)
+      throw e
+    }
   }
   if (cmd === 'update-sub-meta') {
     const id = argVal(args, '--id')
@@ -143,13 +158,26 @@ async function runCommand(args: string[]): Promise<any> {
   }
   if (cmd === 'remove-sub') {
     const id = argVal(args, '--id')
-    const r = await withSubsRollback(async () => {
-      const next = loadSubs().filter((s) => s.id !== id)
-      saveSubContent(next)
-      const built = writeConfigValidated(loadSettings())
-      return { proxyCount: built.proxyCount, configChanged: built.changed, configPath: built.path }
+    let removed: any = null
+    let removedAt = -1
+    updateSubs((subs) => {
+      const idx = subs.findIndex((s) => s.id === id)
+      if (idx < 0) return
+      removed = cloneSub(subs[idx])
+      removedAt = idx
+      subs.splice(idx, 1)
     })
-    return { ok: true, ...r }
+    try {
+      const built = writeConfigValidated(loadSettings())
+      return { ok: true, proxyCount: built.proxyCount, configChanged: built.changed, configPath: built.path }
+    } catch (e) {
+      if (removed) {
+        updateSubs((subs) => {
+          if (!subs.some((s) => s.id === removed.id)) subs.splice(Math.min(removedAt, subs.length), 0, removed)
+        })
+      }
+      throw e
+    }
   }
 
   if (cmd === 'list-nodes') {
@@ -171,24 +199,35 @@ async function runCommand(args: string[]): Promise<any> {
     const name = argVal(args, '--name')
     let patch: Record<string, any> = {}
     try { patch = JSON.parse(argVal(args, '--patch', '{}')) } catch { return { ok: false, message: '节点修改参数不是合法 JSON' } }
-    const r = await withSubsRollback(async () => {
-      const subs = loadSubs()
-      const st = loadSettings() as any
-      const res = applyNodePatch(subs, st, name, patch)
-      if (!res.ok) return res
-      // 配置预校验会启动内核 -t，耗时不确定：不要占着 settings.lock，避免原生壳等待超时
-      const built = writeConfigValidated(st, subs)
-      if (res.renamed) {
+    // 先在内存副本上校验并做内核配置预校验（耗时不占订阅锁）
+    const previewSubs = loadSubs()
+    const previewSettings = loadSettings() as any
+    const res = applyNodePatch(previewSubs, previewSettings, name, patch)
+    if (!res.ok) return res
+    const built = writeConfigValidated(previewSettings, previewSubs)
+    // 预校验通过后才提交：锁内按最新数据重放同一补丁，避免覆盖其它进程的并发修改
+    const snapshot: Record<string, any | null> = {}
+    const applied = updateSubs((subs) => {
+      const hit = findNodeTarget(subs, name)
+      if (!hit) return { ok: false, message: '节点不存在：' + name }
+      const idx = subs.findIndex((s) => s.id === hit.sub.id)
+      if (idx >= 0) snapshot[hit.sub.id] = cloneSub(subs[idx])
+      return applyNodePatch(subs, {}, name, patch)
+    })
+    if (!applied.ok) return applied
+    try {
+      if (applied.renamed) {
         // 改名涉及 settings 引用同步：用 updateSettings 在锁内读最新设置再同步，避免覆盖原生壳刚写入的字段
         updateSettings((fresh: any) => {
-          syncSettingsNodeRefs(fresh, { from: res.oldName ?? name, to: res.name as string }, new Set<string>())
+          syncSettingsNodeRefs(fresh, { from: applied.oldName ?? name, to: applied.name as string }, new Set<string>())
           return fresh
         })
       }
-      saveSubContent(subs)
-      return { ...res, proxyCount: built.proxyCount, configChanged: built.changed, configPath: built.path }
-    })
-    return r
+    } catch (e) {
+      restoreSubRecords(snapshot)
+      throw e
+    }
+    return { ...applied, proxyCount: built.proxyCount, configChanged: built.changed, configPath: built.path }
   }
 
   if (cmd === 'free-sources') {
@@ -273,25 +312,34 @@ async function runCommand(args: string[]): Promise<any> {
     setMixedPort(Number(st.mixedPort) || DEFAULT_MIXED_PORT)
     setKernel(st.kernel)
     const sources = resolveFreeSources(st)
-    const r = await withSubsRollback(async () => {
+    const r = await (async () => {
       const pool = await fetchFreePool((url, timeoutMs) => fetchFreeSourceText(url, st, coreRunning, timeoutMs), sources, 20000)
       if (!pool.proxies.length) {
         return { ok: false, error: sources.length ? '所有免费源都未取到可用节点（可能被墙或源已失效）' : '没有启用的免费源，请先在设置里启用或添加', rawCount: pool.rawCount, duplicateCount: pool.duplicateCount, invalidCount: pool.invalidCount, excludedCount: pool.excludedCount, sources: pool.sources, count: 0, proxyCount: -1 }
       }
       const savePool = async (proxies: any[], probed: number): Promise<{ proxyCount: number; configChanged: boolean }> => {
-        const subs = loadSubs()
-        let s: any = subs.find((x) => x.id === FREE_POOL_SUB_ID)
         const now = new Date().toISOString()
-        if (!s) { s = { id: FREE_POOL_SUB_ID, name: FREE_POOL_SUB_NAME, nodeCount: 0 }; subs.push(s) }
-        s.name = FREE_POOL_SUB_NAME
-        s.content = buildFreeSubContent(proxies)
-        s.nodeCount = proxies.length
-        s.updatedAt = now
-        s.lastError = ''
-        s.pool = { rawCount: pool.rawCount, duplicateCount: pool.duplicateCount, invalidCount: pool.invalidCount, excludedCount: pool.excludedCount, sources: pool.sources, probed, updatedAt: now, maxDelayMs }
-        saveSubContent(subs)
-        const built = writeConfigValidated(loadSettings())
-        return { proxyCount: built.proxyCount, configChanged: built.changed }
+        const content = buildFreeSubContent(proxies)
+        const poolMeta = { rawCount: pool.rawCount, duplicateCount: pool.duplicateCount, invalidCount: pool.invalidCount, excludedCount: pool.excludedCount, sources: pool.sources, probed, updatedAt: now, maxDelayMs }
+        let previous: any | null = null
+        updateSubs((subs) => {
+          let s: any = subs.find((x) => x.id === FREE_POOL_SUB_ID)
+          previous = s ? cloneSub(s) : null
+          if (!s) { s = { id: FREE_POOL_SUB_ID, name: FREE_POOL_SUB_NAME, nodeCount: 0 }; subs.push(s) }
+          s.name = FREE_POOL_SUB_NAME
+          s.content = content
+          s.nodeCount = proxies.length
+          s.updatedAt = now
+          s.lastError = ''
+          s.pool = poolMeta
+        })
+        try {
+          const built = writeConfigValidated(loadSettings())
+          return { proxyCount: built.proxyCount, configChanged: built.changed }
+        } catch (e) {
+          restoreSubRecords({ [FREE_POOL_SUB_ID]: previous })
+          throw e
+        }
       }
       let built = await savePool(pool.proxies, 0)
       let finalProxies = pool.proxies
@@ -350,7 +398,7 @@ async function runCommand(args: string[]): Promise<any> {
         }
       }
       return { ok: true, rawCount: pool.rawCount, duplicateCount: pool.duplicateCount, invalidCount: pool.invalidCount, excludedCount: pool.excludedCount, count: finalProxies.length, probed, aliveCount, filteredByDelay, note: reloadNote, sources: pool.sources, proxyCount: built.proxyCount, configChanged: built.configChanged }
-    })
+    })()
     return r
   }
 

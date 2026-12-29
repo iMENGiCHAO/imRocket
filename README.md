@@ -2,7 +2,7 @@
 
 <p>
   <a href="https://github.com/iMENGiCHAO/imRocket/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/iMENGiCHAO/imRocket/actions/workflows/ci.yml/badge.svg"></a>
-  <img alt="Release" src="https://img.shields.io/badge/release-v2.0.2-1D9BF0">
+  <img alt="Release" src="https://img.shields.io/badge/release-v2.0.3-1D9BF0">
   <img alt="macOS 13+" src="https://img.shields.io/badge/macOS-13%2B-111111?logo=apple&logoColor=white">
   <img alt="Universal" src="https://img.shields.io/badge/universal-x64%20%7C%20arm64-4c8bf5">
   <img alt="Core" src="https://img.shields.io/badge/core-mihomo%20%2F%20sing--box-7c5cff">
@@ -160,7 +160,7 @@
 
 ## 下载与安装
 
-1. 前往 [Releases](https://github.com/iMENGiCHAO/imRocket/releases/latest) 下载 `iMrocket-2.0.2-universal.dmg`（Intel 与 Apple Silicon 通用）。
+1. 前往 [Releases](https://github.com/iMENGiCHAO/imRocket/releases/latest) 下载 `iMrocket-2.0.3-universal.dmg`（Intel 与 Apple Silicon 通用）。
 2. 打开 DMG，将 `iMrocket.app` 拖入「应用程序」。
 3. 首次启动若遇到 Gatekeeper 拦截（本包为开源 ad-hoc 签名，未使用付费 Apple Developer 证书公证），请在「系统设置 → 隐私与安全性」点击「仍要打开」。
 4. 开启 TUN 时按系统提示输入一次管理员密码安装特权助手，此后 TUN 启停免密。

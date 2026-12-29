@@ -553,6 +553,40 @@ let recover = SoakStore.makeSample(core: true, crashBytes: 0, nowMs: 2_000_000)
 check(SoakStore.appendSample(path: soakPath, sample: recover, nowMs: 2_000_000), "SoakStore recovers from corrupt state file")
 check(((JSONFile.readDict(soakPath)["samples"] as? [[String: Any]]) ?? []).count == 1, "SoakStore resets corrupt state to one valid sample")
 
+// MARK: - SmartNodeScorer（智能选优：历史成功率惩罚抖动节点、成功后恢复、时间衰减、容量裁剪、JSON 持久化）
+var scout = SmartNodeScorer()
+let qt = 1_000_000.0
+for i in 0..<4 {
+    scout.record(node: "flaky", delayMs: 50, at: qt + Double(i))
+    scout.record(node: "flaky", delayMs: -1, at: qt + Double(i) + 0.5)
+}
+for i in 0..<8 {
+    scout.record(node: "stable", delayMs: 140, at: qt + Double(i))
+}
+let flakyScore = scout.score(node: "flaky", freshDelayMs: 50, at: qt + 10)
+let stableScore = scout.score(node: "stable", freshDelayMs: 140, at: qt + 10)
+check(stableScore < flakyScore, "SmartNodeScorer prefers stable node over flaky fast node (stable=\(stableScore) flaky=\(flakyScore))")
+let unknownScore = scout.score(node: "unknown", freshDelayMs: 120, at: qt + 10)
+check(abs(unknownScore - 120.0) < 0.001, "SmartNodeScorer leaves unknown node at raw delay (\(unknownScore))")
+for i in 0..<15 { scout.record(node: "flaky", delayMs: 50, at: qt + 20 + Double(i)) }
+let recoveredScore = scout.score(node: "flaky", freshDelayMs: 50, at: qt + 40)
+check(recoveredScore < flakyScore, "SmartNodeScorer recovers after sustained successes (recovered=\(recoveredScore) before=\(flakyScore))")
+var decayed = SmartNodeScorer()
+decayed.record(node: "bad", delayMs: -1, at: qt)
+let immediate = decayed.score(node: "bad", freshDelayMs: 100, at: qt + 1)
+let later = decayed.score(node: "bad", freshDelayMs: 100, at: qt + 72 * 3600)
+check(later < immediate, "SmartNodeScorer decays stale failure penalty (later=\(later) immediate=\(immediate))")
+var capped = SmartNodeScorer()
+for i in 0..<8 { capped.record(node: "n\(i)", delayMs: 100 + i, at: qt + Double(i)) }
+capped.prune(maxNodes: 3)
+check(capped.nodes.count == 3 && capped.nodes["n7"] != nil && capped.nodes["n0"] == nil, "SmartNodeScorer prune keeps most recent nodes")
+if let encoded = try? JSONEncoder().encode(scout),
+   let decoded = try? JSONDecoder().decode(SmartNodeScorer.self, from: encoded) {
+    check(decoded == scout, "SmartNodeScorer JSON roundtrip preserves quality state")
+} else {
+    check(false, "SmartNodeScorer JSON encode/decode")
+}
+
 // MARK: - RouteRuleDraft（实时连接页分流规则校验 / 替换 / 置顶）
 let rr1 = RouteRuleDraft.build(type: "DOMAIN-SUFFIX", value: "  *.Example.COM ", target: "direct")
 check(rr1.rule == "DOMAIN-SUFFIX,example.com,DIRECT", "RouteRuleDraft normalizes suffix domain and target (\(rr1.rule ?? "nil"))")

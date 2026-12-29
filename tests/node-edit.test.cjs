@@ -155,7 +155,7 @@ test('详情形态适配边栏：宽屏居中卡片 / 收起边栏底部面板�
 test('worker 提供 node-detail / node-update 命令且校验失败不落盘', () => {
   const w = read('src/worker/index.ts')
   assert(w.includes("cmd === 'node-detail'") && w.includes("cmd === 'node-update'"), 'worker 缺少节点命令')
-  assert(w.includes('const built = writeConfigValidated(st, subs)'), '应先按内存设置/订阅预校验再写盘')
+  assert(w.includes('const built = writeConfigValidated(previewSettings, previewSubs)') && w.includes('const applied = updateSubs((subs) => {') && w.indexOf('writeConfigValidated(previewSettings, previewSubs)') < w.indexOf('const applied = updateSubs((subs) => {'), '应先按内存设置/订阅预校验，再锁内提交')
   assert(read('resources/bin/imrocket-worker.cjs').includes('node-update'), '打包后的 worker 未重建')
 })
 

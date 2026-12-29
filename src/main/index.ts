@@ -10,8 +10,8 @@ import { writeWithBackup, writeJsonAtomic } from './atomic-file'
 import {startCore, stopCore, startCoreElevated, stopCoreElevated, apiGet, apiRequest, coreState, coreBin, configPath, validateConfigText, reloadConfig, ensureGeoData, setCoreExitHook, setCoreCrashHook, setCoreBeforeSpawnHook, setCoreReadyHook, setTunLive, isElevatedRunning, getControllerPort, setControllerPort, setMixedPort, getControllerSecret, setKernel, getKernel, isPersistentHelperActive, markElevatedCoreLost } from './core'
 import { helperPing, helperSetKillSwitch, helperStatus as readHelperStatus, buildHelperUninstallCommand } from './persistent-helper'
 import { normalizeKernel } from './kernel'
-import { loadSettings, saveSettings, updateSettings, DEFAULTS } from './store'
-import { loadSubs, saveSubContent, rebuildAll, rebuildAllSingbox, singboxRulesToMihomoLines, fetchUrl, parseUserInfo, parseSubscriptionText, proxyMeta, checkSubContent, toNodeUri, applySubFilter, markSubscriptionSuccess, markSubscriptionFailure, isSubscriptionAutoDue, type Subscription, type FetchResult } from './subscription'
+import { loadSettings, saveSettings, replaceSettings, updateSettings, DEFAULTS } from './store'
+import { loadSubs, replaceSubs, updateSubs, rebuildAll, rebuildAllSingbox, singboxRulesToMihomoLines, fetchUrl, parseUserInfo, parseSubscriptionText, proxyMeta, checkSubContent, toNodeUri, applySubFilter, markSubscriptionSuccess, markSubscriptionFailure, isSubscriptionAutoDue, type Subscription, type FetchResult } from './subscription'
 import { normalizeMuxSettings, normalizeSubHeaders, resolveSubRequest, sanitizeUserAgent } from './request-options'
 import { applyProxyAll, restoreServices, snapshotServices, saveSnapshot, loadSnapshot, clearSnapshot, normalizeBaselineSnapshot, detectForeignProxy, detectForeignProxyInServices, assertProxySafe, isOwnProxyState, activeServiceName, type SvcState, type StaleLocalProxy } from './sysproxy'
 import { ADMIN_PROMPTS, describeAdminAuthError, runAdminCommand, runAdminCommandSync } from './admin-auth'
@@ -3320,7 +3320,7 @@ function registerIpc(): void {
       if (r.status !== 200 || !r.json?.ok) {
         // 原生壳应用失败：把 settings.json 回滚到修改前，避免 UI 报错但磁盘留下了未生效配置
         if (prevSnapshot) {
-          try { saveSettings(prevSnapshot) } catch (e) { console.error('[settings:set] 回滚设置失败:', e) }
+          try { replaceSettings(prevSnapshot) } catch (e) { console.error('[settings:set] 回滚设置失败:', e) }
           if (patch.kernel !== undefined) { try { setKernel(prevSnapshot.kernel) } catch { /* ignore */ } }
         }
         throw new Error(String(r.json?.message || r.json?.error || (patch.kernel !== undefined ? '原生壳切换内核失败' : '原生壳应用设置失败')))
@@ -3332,7 +3332,7 @@ function registerIpc(): void {
     const k = String(kind || '').toLowerCase().includes('sing') ? 'singbox' : 'mihomo'
     const r = await nativeControlRequest('/kernel', 'POST', { value: k === 'singbox' ? 'sing-box' : 'mihomo' }, 220000)
     if (r.status !== 200 || !r.json?.ok) throw new Error(String(r.json?.message || '切换内核失败'))
-    saveSettings({ ...loadSettings(), kernel: k })
+    updateSettings((cur) => ({ ...cur, kernel: k }))
     return { ok: true, kernel: k, message: r.json?.message || '' }
   })
   ipcMain.handle('settings:reset', async () => {
@@ -3525,7 +3525,7 @@ function registerIpc(): void {
       saveSettings(sanitizeRestoredSettings(checked.payload.data.settings) as any)
       const normalized = loadSettings()
       saveSettings(normalized)
-      saveSubContent(checked.payload.data.subscriptions as Subscription[])
+      replaceSubs(checked.payload.data.subscriptions as Subscription[])
       const profilesFile = path.join(userData, 'profiles.json')
       if (checked.payload.data.profiles) {
         saveProfileStore(profilesFile, fs, checked.payload.data.profiles as any)
@@ -3628,18 +3628,22 @@ function registerIpc(): void {
     }
   })
   ipcMain.handle('free:saveSources', (_e, payload: { sources?: any[]; maxDelayMs?: number }) => {
-    const st: any = loadSettings()
     // sources 未传 = 只改 maxDelayMs，不动源列表（否则会误把源清空）；传了才归一化保存
     const hasSources = !!payload && Array.isArray(payload.sources)
-    const next = hasSources ? normalizeFreeSources(payload!.sources) : resolveFreeSources(st)
-    st.freePool = { ...(st.freePool || {}), ...(hasSources ? { sources: next } : {}), ...(payload && payload.maxDelayMs !== undefined ? { maxDelayMs: Number(payload.maxDelayMs) || 0 } : {}) }
-    saveSettings(st)
+    let next: any[] = []
+    updateSettings((st: any) => {
+      next = hasSources ? normalizeFreeSources(payload!.sources) : resolveFreeSources(st)
+      st.freePool = { ...(st.freePool || {}), ...(hasSources ? { sources: next } : {}), ...(payload && payload.maxDelayMs !== undefined ? { maxDelayMs: Number(payload.maxDelayMs) || 0 } : {}) }
+      return st
+    })
     return { ok: true, sources: next }
   })
   ipcMain.handle('free:resetSources', () => {
-    const st: any = loadSettings()
-    if (st.freePool) delete st.freePool.sources
-    saveSettings(st)
+    const st = updateSettings((cur: any) => {
+      const next = { ...cur, freePool: { ...(cur.freePool || {}) } }
+      if (next.freePool) delete next.freePool.sources
+      return next
+    })
     return { ok: true, sources: resolveFreeSources(st) }
   })
   ipcMain.handle('free:testSource', async (_e, urlOrSource: any) => {
@@ -3665,17 +3669,23 @@ function registerIpc(): void {
       return { ok: false, error: sources.length ? '所有免费源都未取到可用节点（可能被墙或源已失效）' : '没有启用的免费源，请先在「管理免费源」里启用或添加', rawCount: r.rawCount, duplicateCount: r.duplicateCount, invalidCount: r.invalidCount, excludedCount: r.excludedCount, sources: r.sources, count: 0 }
     }
     const savePool = async (proxies: any[], probed: number): Promise<void> => {
-      const subs = loadSubs()
-      let s: any = subs.find((x) => x.id === FREE_POOL_SUB_ID)
       const now = new Date().toISOString()
-      if (!s) { s = { id: FREE_POOL_SUB_ID, name: FREE_POOL_SUB_NAME, nodeCount: 0 } as any; subs.push(s) }
-      s.name = FREE_POOL_SUB_NAME
-      s.content = buildFreeSubContent(proxies)
-      s.nodeCount = proxies.length
-      s.updatedAt = now
-      s.lastError = ''
-      s.pool = { rawCount: r.rawCount, duplicateCount: r.duplicateCount, invalidCount: r.invalidCount, excludedCount: r.excludedCount, sources: r.sources, probed, updatedAt: now, maxDelayMs: Number(opts?.maxDelayMs) || 0 }
-      saveSubContent(subs)
+      const content = buildFreeSubContent(proxies)
+      const poolMeta = {
+        rawCount: r.rawCount, duplicateCount: r.duplicateCount, invalidCount: r.invalidCount,
+        excludedCount: r.excludedCount, sources: r.sources, probed, updatedAt: now,
+        maxDelayMs: Number(opts?.maxDelayMs) || 0
+      }
+      updateSubs((subs) => {
+        let s: any = subs.find((x) => x.id === FREE_POOL_SUB_ID)
+        if (!s) { s = { id: FREE_POOL_SUB_ID, name: FREE_POOL_SUB_NAME, nodeCount: 0 } as any; subs.push(s) }
+        s.name = FREE_POOL_SUB_NAME
+        s.content = content
+        s.nodeCount = proxies.length
+        s.updatedAt = now
+        s.lastError = ''
+        s.pool = poolMeta
+      })
       await applyConfigHot()
       if (win && !win.isDestroyed()) win.webContents.send('evt:subs-updated')
     }
@@ -3701,22 +3711,26 @@ function registerIpc(): void {
   })
 
   ipcMain.handle('sub:remove', async (_e, id: string) => {
-    saveSubContent(loadSubs().filter((s) => s.id !== id))
+    updateSubs((subs) => {
+      const idx = subs.findIndex((s) => s.id === id)
+      if (idx >= 0) subs.splice(idx, 1)
+    })
     const count = await applyConfigHot()
     return { ok: true, proxyCount: count }
   })
   // 订阅拖拽排序：按前端给出的 id 顺序重排，未列出的订阅保持原相对顺序追加在后
   ipcMain.handle('sub:reorder', (_e, ids: string[]) => {
-    const subs = loadSubs()
     if (!Array.isArray(ids)) return { ok: false }
-    const byId = new Map(subs.map((s) => [s.id, s]))
-    const next: Subscription[] = []
-    for (const id of ids) {
-      const s = byId.get(String(id))
-      if (s) { next.push(s); byId.delete(String(id)) }
-    }
-    for (const s of subs) if (byId.has(s.id)) next.push(s)
-    saveSubContent(next)
+    updateSubs((subs) => {
+      const byId = new Map(subs.map((s) => [s.id, s]))
+      const next: Subscription[] = []
+      for (const id of ids) {
+        const s = byId.get(String(id))
+        if (s) { next.push(s); byId.delete(String(id)) }
+      }
+      for (const s of subs) if (byId.has(s.id)) next.push(s)
+      subs.splice(0, subs.length, ...next)
+    })
     return { ok: true }
   })
 
@@ -3727,19 +3741,20 @@ function registerIpc(): void {
 
   // 订阅节点筛选（Shadowrocket 首页 > 订阅 ⓘ > 过滤）
   ipcMain.handle('sub:setFilter', async (_e, payload: { id: string; filter?: string }) => {
-    const subs = loadSubs()
-    const s = subs.find((x) => x.id === payload?.id)
-    if (!s) throw new Error('订阅不存在')
     const filter = String(payload?.filter ?? '').trim()
-    // 先用当前订阅内容试跑一次，语法/脚本错误直接拦截，不落库
-    let count = 0
-    if (s.content) {
-      const parsed = parseSubscriptionText(s.content)
-      count = applySubFilter(parsed.proxies, filter).length
-    }
-    s.filter = filter || undefined
-    s.nodeCount = count
-    saveSubContent(subs)
+    const count = updateSubs((subs) => {
+      const s = subs.find((x) => x.id === payload?.id)
+      if (!s) throw new Error('订阅不存在')
+      // 先用当前订阅内容试跑一次，语法/脚本错误直接拦截，不落库
+      let nextCount = 0
+      if (s.content) {
+        const parsed = parseSubscriptionText(s.content)
+        nextCount = applySubFilter(parsed.proxies, filter).length
+      }
+      s.filter = filter || undefined
+      s.nodeCount = nextCount
+      return nextCount
+    })
     const proxyCount = await applyConfigHot()
     return { ok: true, nodeCount: count, proxyCount }
   })
@@ -4625,11 +4640,13 @@ function registerIpc(): void {
     return { ok: true, count: lines.length, path: r.filePath }
   })
   ipcMain.handle('nodes:deleteAll', async () => {
-    const subs = loadSubs()
-    for (const s of subs) { s.content = ''; s.nodeCount = 0 }
-    saveSubContent(subs)
-    const st = loadSettings()
-    if (Array.isArray(st.folders) && st.folders.length) { st.folders = []; saveSettings(st) }
+    updateSubs((subs) => {
+      for (const s of subs) { s.content = ''; s.nodeCount = 0 }
+    })
+    updateSettings((cur) => {
+      if (Array.isArray(cur.folders) && cur.folders.length) cur.folders = []
+      return cur
+    })
     const count = await applyConfigHot()
     return { ok: true, proxyCount: count }
   })
@@ -4655,15 +4672,10 @@ function registerIpc(): void {
     sub.content = yaml.dump({ proxies, 'proxy-groups': parsed.groups || [], rules: parsed.rules || [] }, { lineWidth: -1 })
     sub.nodeCount = proxies.length
   }
-  const applyNodeMutation = async (subs: any[]) => {
-    saveSubContent(subs)
-    const count = await applyConfigHot()
-    return { ok: true, proxyCount: count }
-  }
   // 复制配置：在同协议同参数基础上生成一份新节点（命名加“副本”）
   ipcMain.handle('nodes:duplicate', async (_e, name: string) => {
-    const subs = loadSubs()
-    const meta = proxyMeta(subs)
+    const pre = loadSubs()
+    const meta = proxyMeta(pre)
     const src = meta[name]
     if (!src) return { ok: false, message: '节点不存在：' + name }
     let newName = (src.name || name) + ' 副本'
@@ -4671,18 +4683,21 @@ function registerIpc(): void {
     while (meta[newName]) newName = (src.name || name) + ' 副本 ' + i++
     const copy = { ...src, name: newName }
     if (!toNodeUri(copy)) return { ok: false, message: '该协议不支持复制配置' }
-    let local = subs.find((s) => s.id === 'sub-local-nodes')
-    if (!local) {
-      local = { id: 'sub-local-nodes', name: '本地节点', url: '', content: '', nodeCount: 0, updatedAt: new Date().toISOString() }
-      subs.push(local)
-    }
-    let parsed: any = { proxies: [], rules: [], groups: [] }
-    if (local.content) { try { parsed = parseSubscriptionText(local.content) } catch { /* 空/损坏按空处理 */ } }
-    const proxies = [...parsed.proxies, copy]
-    dumpSubProxies(local, parsed, proxies)
-    local.updatedAt = new Date().toISOString()
-    await applyNodeMutation(subs)
-    return { ok: true, name: newName, proxyCount: proxies.length }
+    const result = updateSubs((subs) => {
+      let local = subs.find((s) => s.id === 'sub-local-nodes')
+      if (!local) {
+        local = { id: 'sub-local-nodes', name: '本地节点', url: '', content: '', nodeCount: 0, updatedAt: new Date().toISOString() }
+        subs.push(local)
+      }
+      let parsed: any = { proxies: [], rules: [], groups: [] }
+      if (local.content) { try { parsed = parseSubscriptionText(local.content) } catch { /* 空/损坏按空处理 */ } }
+      const proxies = [...parsed.proxies, copy]
+      dumpSubProxies(local, parsed, proxies)
+      local.updatedAt = new Date().toISOString()
+      return { ok: true, name: newName, proxyCount: proxies.length }
+    })
+    await applyConfigHot()
+    return result
   })
   // 读取节点完整配置（供编辑弹层回填协议凭据 / TLS 等字段，不暴露给列表）
   ipcMain.handle('nodes:detail', async (_e, name: string) => {
@@ -4718,19 +4733,30 @@ function registerIpc(): void {
       if (typeof patch[k] === 'boolean') cleanPatch[k] = patch[k]
     }
     if (typeof patch.uuid === 'string' && patch.uuid.trim() === '') return { ok: false, message: 'UUID 不能为空' }
-    const proxies = hit.parsed.proxies.map((p: any, i: number) => i === hit.index ? { ...p, ...cleanPatch } : p)
-    dumpSubProxies(hit.sub, hit.parsed, proxies)
-    hit.sub.updatedAt = new Date().toISOString()
-    if (newName !== oldName) {
-      // 不变量 I5：改名要同步所有引用（folders / 自定义组成员 / 代理链 / 订阅内 proxy-groups）
-      const st = loadSettings()
-      syncSettingsNodeRefs(st, { from: oldName, to: newName }, new Set<string>())
-      saveSettings(st)
-      syncSubGroupRefs(hit.parsed, { from: oldName, to: newName }, new Set<string>())
+    const result = updateSubs((subs) => {
+      const hit = findNodeTarget(subs, oldName)
+      if (!hit) return { ok: false, message: '节点不存在：' + oldName }
+      if (newName !== oldName && proxyMeta(subs)[newName]) return { ok: false, message: '节点名称已存在：' + newName }
+      const proxies = hit.parsed.proxies.map((p: any, i: number) => i === hit.index ? { ...p, ...cleanPatch } : p)
       dumpSubProxies(hit.sub, hit.parsed, proxies)
+      hit.sub.updatedAt = new Date().toISOString()
+      if (newName !== oldName) {
+        // 不变量 I5：改名要同步订阅内 proxy-groups 引用
+        syncSubGroupRefs(hit.parsed, { from: oldName, to: newName }, new Set<string>())
+        dumpSubProxies(hit.sub, hit.parsed, proxies)
+      }
+      return { ok: true, name: newName, oldName }
+    })
+    if (!result.ok) return result
+    if (newName !== oldName) {
+      // 跨文件引用更新走 settings 的事务入口，避免用旧快照覆盖原生壳刚写入的字段
+      updateSettings((fresh) => {
+        syncSettingsNodeRefs(fresh, { from: oldName, to: newName }, new Set<string>())
+        return fresh
+      })
     }
-    await applyNodeMutation(subs)
-    return { ok: true, name: newName, oldName }
+    await applyConfigHot()
+    return result
   })
   // 节点级代理通过/代理链（手册 §代理通过/代理链）：via='' 表示取消
   ipcMain.handle('nodes:setChain', async (_e, payload: { name: string; via?: string }) => {
@@ -4763,36 +4789,39 @@ function registerIpc(): void {
       try { total = Object.keys(proxyMeta(loadSubs())).length } catch { total = 0 }
       return { ok: true, removed: 0, proxyCount: total }
     }
-    const subs = loadSubs()
-    const seen = new Map<string, number>()
-    let removed = 0
-    for (const s of subs) {
-      if (!s.content) continue
-      let parsed: any
-      try { parsed = parseSubscriptionText(s.content) } catch { continue }
-      const kept: any[] = []
-      let changed = false
-      for (const p of parsed.proxies) {
-        let eff = p.name || ''
-        const n = seen.get(eff)
-        if (n !== undefined) { seen.set(eff, n + 1); eff = eff + '-' + (n + 1) } else seen.set(eff, 0)
-        if (del.has(eff)) { changed = true; removed++ } else kept.push(p)
+    const removed = updateSubs((subs) => {
+      const seen = new Map<string, number>()
+      let nRemoved = 0
+      for (const s of subs) {
+        if (!s.content) continue
+        let parsed: any
+        try { parsed = parseSubscriptionText(s.content) } catch { continue }
+        const kept: any[] = []
+        let changed = false
+        for (const p of parsed.proxies) {
+          let eff = p.name || ''
+          const n = seen.get(eff)
+          if (n !== undefined) { seen.set(eff, n + 1); eff = eff + '-' + (n + 1) } else seen.set(eff, 0)
+          if (del.has(eff)) { changed = true; nRemoved++ } else kept.push(p)
+        }
+        if (changed) {
+          // 订阅内 proxy-groups 的悬空引用也要清（I5）
+          syncSubGroupRefs(parsed, null, del)
+          dumpSubProxies(s, parsed, kept); s.updatedAt = new Date().toISOString()
+        }
       }
-      if (changed) {
-        // 订阅内 proxy-groups 的悬空引用也要清（I5）
-        syncSubGroupRefs(parsed, null, del)
-        dumpSubProxies(s, parsed, kept); s.updatedAt = new Date().toISOString()
-      }
-    }
+      return nRemoved
+    })
     if (removed) {
       // 不变量 I5：删除节点要清理所有引用，不许留悬空引用（红队 P1-1 实测反例）
-      const st = loadSettings()
-      syncSettingsNodeRefs(st, null, del)
-      st.folders = (st.folders || []).filter((f: any) => (f.names || []).length > 0)
-      saveSettings(st)
-      await applyNodeMutation(subs)
+      updateSettings((st) => {
+        syncSettingsNodeRefs(st, null, del)
+        st.folders = (st.folders || []).filter((f: any) => (f.names || []).length > 0)
+        return st
+      })
+      await applyConfigHot()
     }
-    return { ok: true, removed, proxyCount: rebuildAll(subs, loadSettings()).proxyCount }
+    return { ok: true, removed, proxyCount: rebuildAll(loadSubs(), loadSettings()).proxyCount }
   })
   ipcMain.handle('stats:get', () => ({ ...trafficState }))
   // 导入完整 Clash 配置：节点 + 规则 + 策略组 + DNS 一次到位
@@ -4843,23 +4872,25 @@ function registerIpc(): void {
       throw new Error('无法解析配置：' + (e.message || e))
     }
     if (!parsed.proxies.length) throw new Error('配置里没有可用节点')
-    const subs = loadSubs()
-    const st = loadSettings()
     const name = '导入配置 ' + new Date().toLocaleString('zh-CN', { hour12: false })
     const id = 'sub-' + Date.now()
-    // 节点入库（走同一个订阅存储路径，保证 SSOT）
-    subs.unshift({
-      id,
-      name,
-      url: '',
-      content,
-      nodeCount: parsed.proxies.length,
-      updatedAt: new Date().toISOString()
+    // 节点入库（走同一个订阅存储路径，保证 SSOT）；规则更新走 settings 事务入口
+    updateSubs((subs) => {
+      subs.unshift({
+        id,
+        name,
+        url: '',
+        content,
+        nodeCount: parsed.proxies.length,
+        updatedAt: new Date().toISOString()
+      })
     })
-    // 规则入库；订阅自带策略组由 rebuildAll 从订阅内容直接读取，不再复制进自定义分组（避免与自定义分组结构混淆）
-    if (parsed.rules.length) st.customRules = [...(st.customRules || []), ...parsed.rules]
-    saveSettings(st)
-    saveSubContent(subs)
+    if (parsed.rules.length) {
+      updateSettings((st) => {
+        st.customRules = [...(st.customRules || []), ...parsed.rules]
+        return st
+      })
+    }
     await applyConfigHot()
     return { ok: true, name, proxies: parsed.proxies.length, rules: parsed.rules.length, groups: parsed.groups.length }
   })
@@ -5729,34 +5760,45 @@ async function autoUpdatePass(): Promise<void> {
   try {
     const now = Date.now()
     const subs = loadSubs()
-    let changed = false
-    let updated = 0
     const st = loadSettings()
+    type Outcome =
+      | { kind: 'ok'; id: string; fresh: string; usage?: Subscription['usage']; proxies: any[] }
+      | { kind: 'fail'; id: string; error: string }
+    const outcomes: Outcome[] = []
     for (const s of subs) {
-      if (!isSubscriptionAutoDue(s, now, mins)) continue
+      if (!s.url || !isSubscriptionAutoDue(s, now, mins)) continue
       try {
         const req = resolveSubRequest(s, st)
-        const fetched = await fetchSubUrl(s.url || '', req.userAgent, 'auto', req.headers)
+        const fetched = await fetchSubUrl(s.url, req.userAgent, 'auto', req.headers)
         const fresh = fetched.text
         const bad = checkSubContent(fresh)
         if (bad) throw new Error(bad)
         const parsed = parseSubscriptionText(fresh)
-        const freshUsage = parseUserInfo(fetched.headers['subscription-userinfo'])
-        if (freshUsage) s.usage = freshUsage
-        s.content = fresh
-        s.nodeCount = (() => { try { return applySubFilter(parsed.proxies, s.filter).length } catch { return parsed.proxies.length } })()
-        markSubscriptionSuccess(s, now)
-        changed = true
-        updated++
+        const freshUsage = parseUserInfo(fetched.headers['subscription-userinfo']) || undefined
+        outcomes.push({ kind: 'ok', id: s.id, fresh, usage: freshUsage, proxies: parsed.proxies })
       } catch (e: any) {
         // 记录失败并指数退避，避免错误链接/服务端故障每分钟重试消耗网络和电量
-        markSubscriptionFailure(s, e, now)
-        changed = true
+        outcomes.push({ kind: 'fail', id: s.id, error: String((e && e.message) || e || '未知错误') })
         coreState.logs.push('[sub] 自动更新失败：' + safeSubName(s) + ' · ' + String((e && e.message) || e))
       }
     }
-    if (changed) {
-      saveSubContent(subs)
+    if (outcomes.length) {
+      let updated = 0
+      updateSubs((current) => {
+        for (const o of outcomes) {
+          const s = current.find((x) => x.id === o.id)
+          if (!s) continue
+          if (o.kind === 'fail') {
+            markSubscriptionFailure(s, o.error, now)
+            continue
+          }
+          if (o.usage) s.usage = o.usage
+          s.content = o.fresh
+          s.nodeCount = (() => { try { return applySubFilter(o.proxies, s.filter).length } catch { return o.proxies.length } })()
+          markSubscriptionSuccess(s, now)
+          updated++
+        }
+      })
       if (updated > 0) await applyConfigHot()
       if (win && !win.isDestroyed()) win.webContents.send('evt:subs-updated')
     }
