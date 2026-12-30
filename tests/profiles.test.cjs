@@ -12,7 +12,9 @@ function test(n, fn) { try { fn(); pass++; console.log('  PASS ' + n) } catch (e
 const req = createRequire(path.join(base, 'package.json'))
 const tsNode = req('typescript')
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xhj-prof-'))
-fs.writeFileSync(path.join(dir, 'profiles.js'), tsNode.transpileModule(fs.readFileSync(path.join(base, 'src/main/profiles.ts'), 'utf-8'), { compilerOptions: { module: tsNode.ModuleKind.CommonJS, target: tsNode.ScriptTarget.ES2020, esModuleInterop: true } }).outputText)
+const transpileTo = (rel, out) => fs.writeFileSync(path.join(dir, out), tsNode.transpileModule(fs.readFileSync(path.join(base, rel), 'utf-8'), { compilerOptions: { module: tsNode.ModuleKind.CommonJS, target: tsNode.ScriptTarget.ES2020, esModuleInterop: true } }).outputText)
+transpileTo('src/main/rule-audit.ts', 'rule-audit.js')
+transpileTo('src/main/profiles.ts', 'profiles.js')
 const P = require(path.join(dir, 'profiles.js'))
 
 test('解析 Shadowrocket .conf 全段落：General/Rule/Hosts/MITM', () => {

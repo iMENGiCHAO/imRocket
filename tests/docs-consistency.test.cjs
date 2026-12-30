@@ -26,5 +26,8 @@ for (const f of ['README.md', 'docs/FEATURE-MATRIX.md', 'docs/USER-GUIDE.md']) {
 const pkg = JSON.parse(read('package.json'))
 const fm = read('docs/FEATURE-MATRIX.md')
 ok(fm.includes(`v${pkg.version}`), '功能矩阵版本与 package.json 一致（v' + pkg.version + '）')
+const readme = read('README.md')
+const dlVersions = Array.from(readme.matchAll(/releases\/latest\/download\/iMrocket-([0-9.]+)-/g)).map(m => m[1])
+ok(dlVersions.length === 6 && dlVersions.every(v => v === pkg.version), 'README 三平台下载链接版本必须全部等于 package.json（' + pkg.version + '）')
 console.log(`\nPASS=${pass} FAIL=${fail}`)
 process.exit(fail ? 1 : 0)

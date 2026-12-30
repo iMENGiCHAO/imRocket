@@ -6,6 +6,8 @@
 - 主窗口在 Windows 下显式加载 `resources/icon.ico`，并设置固定的 AppUserModelID，避免任务栏与通知使用 Electron 默认身份。
 - Windows / Linux 托盘不再使用不随主题反色的黑色剪影，改为与窗口、安装包一致的彩色应用图标；macOS 菜单栏继续保留模板剪影与连接火焰。
 - 打包冒烟增加 Windows `icon.ico` 存在性与 ICO 多尺寸断言。
+- 修复 Windows / Linux 启动后未自动接管系统代理：TUN 占用探测此前在非 macOS 平台仍执行 `netstat/scutil/route` 并因探测失败整段拒绝；现按平台分流，非 macOS 不再被 macOS 命令阻断，自动接管系统代理回归正常（TUN 仍仅在 macOS 开放）。
+- 脚本引擎与出口 IP 探测适配 Windows `curl.exe`，不再写死 `/usr/bin/curl`，Windows / Linux 与 macOS 共用同一套启动与脚本能力。
 
 ## 2026-12-30 — v2.0.6 规则边界修正与发布前双视角审查
 

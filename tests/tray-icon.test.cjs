@@ -182,7 +182,7 @@ test('托盘状态判定与模板渲染：内核运行且有节点=connected(红
   ok(!traySrc.includes("return 'tun'"), '不再用 TUN 蓝色覆盖 LOGO 状态')
   ok(traySrc.includes('tray.setImage(trayIcon(st))'), '切换状态时设置整图')
   ok(traySrc.includes('nativeTheme.shouldUseDarkColors'), '已连接图标按菜单栏明暗选黑/白剪影')
-  ok(traySrc.includes("if (status === 'disconnected') img.setTemplateImage(true)"), '未连接使用系统模板渲染')
+  ok(traySrc.includes("if (process.platform === 'darwin' && status === 'disconnected') img.setTemplateImage(true)"), '未连接使用系统模板渲染（仅 macOS 模板图标，Windows/Linux 保持应用彩色图标）')
 })
 
 if (fail) { console.error('\nFAILURES:\n' + failures.join('\n')); process.exit(1) }

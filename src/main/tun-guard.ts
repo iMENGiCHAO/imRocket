@@ -128,6 +128,8 @@ export interface TunProbeDeps {
   attempts?: number
   /** 重试间隔毫秒（默认 120ms） */
   retryDelayMs?: number
+  /** 平台覆盖（测试注入；生产默认当前平台） */
+  platform?: NodeJS.Platform
 }
 
 function execText(cmd: string, args: string[], timeout = 2500): Promise<CmdResult> {
@@ -155,9 +157,15 @@ function readResolvText(): CmdResult {
 
 /**
  * 只读探测当前系统是否存在外部 TUN / 分流路由 / DNS 接管。
- * 关键探测（netstat / scutil|resolv / route）任一失败都标记 probeFailed，调用方必须按「无法确认安全」拒绝放行。
+ * macOS 走 netstat/scutil/route；Windows/Linux 桌面版不提供 TUN，系统代理接管不能被 macOS 命令的必然失败卡死，
+ * 因此返回“未探测到 TUN 占用”（TUN 开关本身仍由 assertTunSafe 在非 macOS 平台硬拒绝）。
+ * macOS 上关键探测任一失败都标记 probeFailed，调用方必须按「无法确认安全」拒绝放行。
  */
 export async function probeTunOccupancy(deps: TunProbeDeps = {}): Promise<TunOccupancy> {
+  const platform = deps.platform || process.platform
+  if (platform !== 'darwin') {
+    return { routes: [], dnsServers: [], dnsHijacked: false, iface: '', gateway: '', probeFailed: false }
+  }
   const exec = deps.execText || execText
   const readResolv = deps.readResolv || readResolvText
   const attempts = Math.max(1, Math.min(5, Math.round(Number(deps.attempts) || 3)))
@@ -255,8 +263,10 @@ function curlIp(url: string, proxyPort?: number): Promise<string> {
     const args = ['-q', '-s', '--connect-timeout', '1', '--max-time', '2']
     if (proxyPort && proxyPort > 0) args.push('-x', 'http://127.0.0.1:' + proxyPort)
     args.push(url)
+    // Windows System32 自带 curl.exe；Linux/macOS 走系统 /usr/bin/curl
+    const curlBin = process.platform === 'win32' ? 'curl.exe' : '/usr/bin/curl'
     try {
-      execFile('/usr/bin/curl', args, { timeout: 2600 }, (_err, stdout) => resolve(validIp(String(stdout || ''))))
+      execFile(curlBin, args, { timeout: 2600 }, (_err, stdout) => resolve(validIp(String(stdout || ''))))
     } catch { resolve('') }
   })
 }

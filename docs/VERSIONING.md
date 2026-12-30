@@ -11,7 +11,7 @@
 
 ## 当前版本与版本源
 - 唯一版本源：`package.json` 的 `version`。
-- 同步位置（由脚本一次更新，避免各处漂移）：`package-lock.json` 顶层版本、`native/shell/AppUI.swift` / `Engine.swift` 兜底版本、`resources/bin/imrocket-mcp.cjs`、`README.md` 徽章与 DMG 名、`docs/FEATURE-MATRIX.md`、`docs/USER-GUIDE.md`、`docs/ARCHITECTURE.md`、`docs/CROSS-PLATFORM.md`、本文件与 `.agents/skills/imrocket-iteration/SKILL.md`、`tests/hardening.test.cjs` 版本断言、发布工作流默认 tag。
+- 同步位置（由脚本一次更新，避免各处漂移）：`package-lock.json` 顶层版本、`native/shell/AppUI.swift` / `Engine.swift` 兜底版本、`resources/bin/imrocket-mcp.cjs`、`README.md` 徽章与三平台下载文件名、`docs/FEATURE-MATRIX.md`、`docs/USER-GUIDE.md`、`docs/ARCHITECTURE.md`、`docs/CROSS-PLATFORM.md`、本文件与 `.agents/skills/imrocket-iteration/SKILL.md`、`tests/hardening.test.cjs` 版本断言、发布工作流默认 tag。
 - 升级命令：`npm run version:bump patch`（或 `minor` / `major` / 明确版本号 `2.0.4`）。
 
 ## 一次发版的标准动作

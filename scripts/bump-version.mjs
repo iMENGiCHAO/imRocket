@@ -97,6 +97,11 @@ replaceExact('resources/bin/imrocket-mcp.cjs', new RegExp(`(const VERSION = ')${
 // 3) 文档与状态徽章
 replaceExact('README.md', new RegExp(`(release-v)${OLD}(-)`), 'Release badge')
 replaceExact('README.md', new RegExp(`(iMrocket-)${OLD}(-universal\\.dmg)`), 'DMG 文件名')
+replaceExact('README.md', new RegExp(`(iMrocket-)${OLD}(-win-x64-setup\\.exe)`), 'Windows 安装包文件名')
+replaceExact('README.md', new RegExp(`(iMrocket-)${OLD}(-win-x64\\.zip)`), 'Windows 便携包文件名')
+replaceExact('README.md', new RegExp(`(iMrocket-)${OLD}(-linux-x86_64\\.AppImage)`), 'Linux AppImage 文件名')
+replaceExact('README.md', new RegExp(`(iMrocket-)${OLD}(-linux-amd64\\.deb)`), 'Linux deb 文件名')
+replaceExact('README.md', new RegExp(`(iMrocket-)${OLD}(-linux-x64\\.tar\\.gz)`), 'Linux tar.gz 文件名')
 replaceExact('docs/FEATURE-MATRIX.md', new RegExp(`(对应版本：v)${OLD}(（)`), '功能矩阵版本')
 replaceExact('docs/USER-GUIDE.md', new RegExp(`(本文对应 \\*\\*v)${OLD}(\\*\\*)`), '用户指南版本')
 replaceExact('docs/ARCHITECTURE.md', new RegExp(`(对应版本 \\*\\*v)${OLD}(\\*\\*)`), '架构文档版本')

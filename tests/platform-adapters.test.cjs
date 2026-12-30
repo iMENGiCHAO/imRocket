@@ -308,6 +308,15 @@ function makeLinuxExec(initial) {
     ok(tray.includes('desktopAppTrayIcon') && tray.includes("process.platform !== 'darwin'"), 'Windows/Linux 托盘必须复用彩色应用图标')
   })
 
+  await test('启动自动接管：Windows/Linux 不受 macOS 专属命令阻断，跨平台命令路径适配', async () => {
+    const tgSrc = fs.readFileSync(path.join(base, 'src/main/tun-guard.ts'), 'utf8')
+    ok(tgSrc.includes("if (platform !== 'darwin')") && tgSrc.includes('probeFailed: false'), '非 macOS 的 TUN 占用探测必须直接返回可继续状态')
+    ok(tgSrc.includes("process.platform === 'win32' ? 'curl.exe' : '/usr/bin/curl'"), '出口 IP 探测必须适配 Windows curl.exe')
+    const scSrc = fs.readFileSync(path.join(base, 'src/main/script.ts'), 'utf8')
+    ok(scSrc.includes("const curlBin = process.platform === 'win32' ? 'curl.exe' : '/usr/bin/curl'"), '脚本引擎 Worker 内必须适配 Windows curl.exe')
+    ok(!scSrc.includes("spawnSync('/usr/bin/curl'"), '脚本引擎不得写死 /usr/bin/curl')
+  })
+
   try { fs.rmSync(tmp, { recursive: true, force: true }) } catch {}
   console.log('\nPASS=' + pass + ' FAIL=' + fail)
   if (fail) { console.log(failures.join('\n')); process.exit(1) }

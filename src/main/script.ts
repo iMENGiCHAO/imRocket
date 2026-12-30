@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { Worker } from 'node:worker_threads'
 
+
 /** 模块脚本信息（注入沙箱为只读 $module，仅当前模块脚本可见） */
 export interface ModuleScriptInfo {
   name: string
@@ -755,7 +756,8 @@ function scriptWorkerMain(): void {
     if (controllerSecret) args.push('-H', 'Authorization: Bearer ' + controllerSecret)
     if (body !== undefined && body !== null) args.push('-H', 'Content-Type: application/json', '--data-binary', typeof body === 'string' ? body : JSON.stringify(body))
     args.push('http://127.0.0.1:' + controllerPort + apiPath)
-    const r = cp.spawnSync('/usr/bin/curl', args, { encoding: 'utf8', timeout: 2500, maxBuffer: 8 * 1024 * 1024 })
+    const curlBin = process.platform === 'win32' ? 'curl.exe' : '/usr/bin/curl'
+    const r = cp.spawnSync(curlBin, args, { encoding: 'utf8', timeout: 2500, maxBuffer: 8 * 1024 * 1024 })
     const rawOut = String(r.stdout || '')
     const nl = rawOut.lastIndexOf('\n')
     const httpCode = Number(nl >= 0 ? rawOut.slice(nl + 1) : (rawOut ? 200 : 0)) || 0
@@ -770,7 +772,8 @@ function scriptWorkerMain(): void {
     const args = ['-sS', '-m', '3', '--unix-socket', controlSocket, '-X', method]
     for (const k of Object.keys(form)) args.push('--data-urlencode', k + '=' + form[k])
     args.push('http://localhost' + apiPath)
-    const r = cp.spawnSync('/usr/bin/curl', args, { encoding: 'utf8', timeout: 3500, maxBuffer: 2 * 1024 * 1024 })
+    const curlBin = process.platform === 'win32' ? 'curl.exe' : '/usr/bin/curl'
+    const r = cp.spawnSync(curlBin, args, { encoding: 'utf8', timeout: 3500, maxBuffer: 2 * 1024 * 1024 })
     if (r.status !== 0) return null
     const text = String(r.stdout || '')
     try { return text ? JSON.parse(text) : null } catch { return null }

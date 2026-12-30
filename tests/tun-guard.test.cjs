@@ -299,6 +299,20 @@ test('设置页：TUN 开关旁显示接管状态与出口 IP', () => {
   ok(/aria-label="TUN 模式开关"/.test(settingsVue), 'TUN 开关丢失')
 })
 
+test('非 macOS 平台：占用探测不调用 macOS 命令、不标记 probeFailed，避免启动自动系统代理被卡死', async () => {
+  for (const platform of ['win32', 'linux']) {
+    let calls = 0
+    const occ = await tg.probeTunOccupancy({ platform, execText: async () => { calls++; return { ok: false, text: '', error: 'should not run' } } })
+    ok(calls === 0, platform + ' 不应执行 netstat/scutil/route')
+    ok(occ && occ.probeFailed !== true, platform + ' 不应返回 probeFailed')
+    ok(Array.isArray(occ.routes) && occ.routes.length === 0 && occ.dnsHijacked === false, platform + ' 应返回无 TUN 占用')
+  }
+})
+test('macOS 探测失败仍保持 fail-closed（probeFailed=true）', async () => {
+  const occ = await tg.probeTunOccupancy({ platform: 'darwin', attempts: 1, retryDelayMs: 0, execText: async () => ({ ok: false, text: '', error: 'boom' }), readResolv: () => ({ ok: false, text: '' }) })
+  ok(occ && occ.probeFailed === true, 'macOS 关键探测失败必须标记 probeFailed')
+})
+
 ;(async () => {
   for (const [name, fn] of tests) {
     try { await fn(); pass++; console.log('  PASS ' + name) }

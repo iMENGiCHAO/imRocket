@@ -5517,6 +5517,13 @@ app.whenReady().then(async () => {
       ]
       const checks: Record<string, boolean> = {}
       for (const f of must) checks[path.basename(f)] = fs.existsSync(f) && fs.statSync(f).size > 100
+      // 非 macOS 启动自动系统代理依赖占用探测可正常返回；在打包产物里实测，防止平台分支再次被 macOS 命令卡死
+      if (process.platform !== 'darwin') {
+        try {
+          const occ = await readTunOccupancy()
+          checks['autoProxyProbe'] = occ.probeFailed !== true && Array.isArray(occ.routes)
+        } catch { checks['autoProxyProbe'] = false }
+      }
       const ok = Object.values(checks).every(Boolean)
       const line = 'IMROCKET_SMOKE_TEST ' + JSON.stringify({ ok, platform: process.platform, arch: process.arch, version: app.getVersion(), executable: process.execPath, checks })
       console.log(line)
