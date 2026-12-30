@@ -11,7 +11,7 @@ struct NodeItem: Identifiable {
     var isCurrent: Bool
 }
 
-/// 节点页的分组：来自内核 /proxies 的真实策略组，不把 PROXY/GLOBAL/AUTO 这类聚合层平铺成重复列表
+/// 节点页的分组：按订阅链接来源分组，组内节点名与配置/内核保持一致
 struct NodeGroupData: Identifiable {
     let id: String
     let name: String
@@ -2742,7 +2742,6 @@ final class NativeEngine: NSObject, ObservableObject {
                     let dict = p["proxies"] as? [String: Any] ?? [:]
                     let groupTypes: Set<String> = ["Selector", "URLTest", "Fallback", "LoadBalance", "Relay"]
                     let specialNames: Set<String> = ["DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"]
-                    let metaGroups: Set<String> = ["GLOBAL", "PROXY", "AUTO"]
                     groupName = self.selectorGroupName(proxies: dict)
                     let primary = dict[groupName] as? [String: Any] ?? [:]
                     let primaryNow = (primary["now"] as? String) ?? current
@@ -2759,24 +2758,10 @@ final class NativeEngine: NSObject, ObservableObject {
                         }
                     }
 
-                    var order: [String] = []
-                    let primaryAll = (primary["all"] as? [String]) ?? []
-                    for n in primaryAll {
-                        guard !metaGroups.contains(n), !order.contains(n) else { continue }
-                        if let g = dict[n] as? [String: Any], let t = g["type"] as? String, groupTypes.contains(t), !leafNames(n).isEmpty {
-                            order.append(n)
-                        }
-                    }
-                    for (k, v) in dict {
-                        guard !metaGroups.contains(k), !order.contains(k),
-                              let g = v as? [String: Any], let t = g["type"] as? String,
-                              groupTypes.contains(t), !leafNames(k).isEmpty else { continue }
-                        order.append(k)
-                    }
-
+                    let primaryLeaves = leafNames(groupName)
+                    let leafSet = Set(primaryLeaves)
                     var itemMap: [String: NodeItem] = [:]
                     var itemOrder: [String] = []
-                    var groupedNames = Set<String>()
                     func ensureItem(_ n: String) {
                         guard itemMap[n] == nil else { return }
                         let obj = dict[n] as? [String: Any] ?? [:]
@@ -2786,23 +2771,25 @@ final class NativeEngine: NSObject, ObservableObject {
                         itemMap[n] = NodeItem(id: n, name: n, type: t, delay: (lastDelay ?? 0) > 0 ? lastDelay : nil, isCurrent: n == current)
                         itemOrder.append(n)
                     }
-                    for name in order {
-                        let names = leafNames(name)
-                        let g = dict[name] as? [String: Any] ?? [:]
-                        let now = (g["now"] as? String) ?? ""
-                        let leaf = self.resolveNodeChain(dict, group: name, now: now).leaf
-                        groups.append(NodeGroupData(id: name, name: name, type: (g["type"] as? String) ?? "", nowLeaf: leaf, nodeNames: names))
-                        for n in names { groupedNames.insert(n); ensureItem(n) }
+                    // 节点页按订阅链接来源分组：直接使用订阅解析后的节点名单，与配置构建/订阅页口径一致
+                    let subRes = self.fastWorkerQueue.sync { self.callPersistentWorker(["node-groups"], timeout: 12) }
+                    let subGroups = (subRes?.obj?["groups"] as? [[String: Any]]) ?? []
+                    var used = Set<String>()
+                    for (idx, g) in subGroups.enumerated() {
+                        let names = ((g["nodes"] as? [String]) ?? []).filter { leafSet.contains($0) && used.insert($0).inserted }
+                        if names.isEmpty { continue }
+                        let gid = (g["id"] as? String) ?? ("sub-\(idx)")
+                        let gname = (g["name"] as? String) ?? "订阅 \(idx + 1)"
+                        groups.append(NodeGroupData(id: gid, name: gname, type: "Subscription", nowLeaf: names.contains(current) ? current : "", nodeNames: names))
+                        for n in names { ensureItem(n) }
                     }
-                    // 只在 PROXY 聚合层出现、未归入任何业务分组的节点单独成组，保证锁定/预选节点仍可见可选
-                    let primaryLeaves = leafNames(groupName)
-                    let rest = primaryLeaves.filter { !groupedNames.contains($0) }
-                    if !rest.isEmpty {
-                        groups.append(NodeGroupData(id: "__other__", name: "其他节点", type: "Selector", nowLeaf: current, nodeNames: rest))
-                        for n in rest { ensureItem(n) }
+                    let unassigned = primaryLeaves.filter { !used.contains($0) }
+                    if !unassigned.isEmpty {
+                        groups.append(NodeGroupData(id: "__other__", name: "其他节点", type: "Subscription", nowLeaf: unassigned.contains(current) ? current : "", nodeNames: unassigned))
+                        for n in unassigned { ensureItem(n) }
                     }
                     if groups.isEmpty && !primaryLeaves.isEmpty {
-                        groups.append(NodeGroupData(id: groupName, name: groupName, type: (primary["type"] as? String) ?? "", nowLeaf: current, nodeNames: primaryLeaves))
+                        groups.append(NodeGroupData(id: "__all__", name: "全部节点", type: (primary["type"] as? String) ?? "", nowLeaf: current, nodeNames: primaryLeaves))
                         for n in primaryLeaves { ensureItem(n) }
                     }
                     items = itemOrder.compactMap { itemMap[$0] }
@@ -2812,19 +2799,22 @@ final class NativeEngine: NSObject, ObservableObject {
             return
         }
         // 离线也能浏览与预选订阅节点：走常驻快速 worker 读取已落盘订阅，不再冷启动一次性 Electron
-        self.runFastWorker(["list-nodes"], timeout: 15) { [weak self] ok, obj in
+        self.runFastWorker(["node-groups"], timeout: 15) { [weak self] ok, obj in
+            var groups: [NodeGroupData] = []
             var items: [NodeItem] = []
+            var seen = Set<String>()
             let current = self?.currentNodeNameSnapshot() ?? ""
-            if ok, let arr = obj?["nodes"] as? [[String: Any]] {
-                var seen = Set<String>()
-                items = arr.compactMap { n in
-                    guard let name = n["name"] as? String, !name.isEmpty, seen.insert(name).inserted else { return nil }
-                    let t = (n["type"] as? String) ?? ""
-                    return NodeItem(id: name, name: name, type: t, delay: nil, isCurrent: name == current)
+            if ok, let arr = obj?["groups"] as? [[String: Any]] {
+                for (idx, g) in arr.enumerated() {
+                    let names = (g["nodes"] as? [String] ?? []).filter { !$0.isEmpty && seen.insert($0).inserted }
+                    guard !names.isEmpty else { continue }
+                    let gid = (g["id"] as? String) ?? ("sub-\(idx)")
+                    let gname = (g["name"] as? String) ?? "订阅 \(idx + 1)"
+                    groups.append(NodeGroupData(id: gid, name: gname, type: "Subscription", nowLeaf: names.contains(current) ? current : "", nodeNames: names))
+                    for n in names { items.append(NodeItem(id: n, name: n, type: "", delay: nil, isCurrent: n == current)) }
                 }
             }
             let groupName = self?.groupNowName() ?? "PROXY"
-            let groups = items.isEmpty ? [] : [NodeGroupData(id: "all", name: "全部节点", type: "", nowLeaf: current, nodeNames: items.map { $0.name })]
             completion(groups, items, groupName, current)
         }
     }

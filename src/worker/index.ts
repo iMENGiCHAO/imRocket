@@ -5,7 +5,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { loadSettings, updateSettings } from '../main/store'
-import { loadSubs, updateSubs, proxyMeta, parseSubscriptionText } from '../main/subscription'
+import { loadSubs, updateSubs, proxyMeta, parseSubscriptionText, applySubFilter } from '../main/subscription'
 import { applyNodePatch, findNodeTarget, getNodeDetail } from '../main/node-edit'
 import { syncSettingsNodeRefs } from '../main/node-refs'
 import { writeConfigValidated } from '../main/config-build'
@@ -180,6 +180,32 @@ async function runCommand(args: string[]): Promise<any> {
     }
   }
 
+  if (cmd === 'node-groups') {
+    const groups: any[] = []
+    const seen = new Map<string, number>()
+    const autoRename = loadSettings().autoRename !== false
+    for (const sub of loadSubs()) {
+      if (!sub || !sub.content) continue
+      let proxies: any[] = []
+      try {
+        const parsed = parseSubscriptionText(sub.content)
+        try { proxies = applySubFilter(parsed.proxies, sub.filter) } catch { proxies = parsed.proxies }
+      } catch { proxies = [] }
+      const names: string[] = []
+      for (const p of proxies) {
+        let name = String((p && p.name) || '')
+        if (!name) continue
+        const n = seen.get(name)
+        if (n !== undefined) {
+          seen.set(name, n + 1)
+          if (autoRename) name = name + '-' + (n + 1)
+        } else seen.set(name, 0)
+        names.push(name)
+      }
+      if (names.length) groups.push({ id: String(sub.id || ('sub-' + groups.length)), name: String(sub.name || ('订阅 ' + (groups.length + 1))), nodes: names })
+    }
+    return { ok: true, groups }
+  }
   if (cmd === 'list-nodes') {
     try {
       const meta = proxyMeta(loadSubs())

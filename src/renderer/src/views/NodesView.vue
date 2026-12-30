@@ -487,7 +487,11 @@ const filtered = computed(() => {
   return sortNodes(list)
 })
 
-async function refresh() { await loadProxies(); await loadSubs(); toast('节点列表已刷新') }
+async function refresh() {
+  await loadProxies(); await loadSubs()
+  try { subNodesMap.value = await window.api.subNodes() } catch { /* 保留上次分组 */ }
+  toast('节点列表已刷新')
+}
 
 // 按来源(provider)筛选：mihomo /providers/proxies
 const providers = ref<any[]>([])
@@ -511,10 +515,43 @@ const providerNodes = computed<Set<string> | null>(() => {
   return new Set(p.nodes || [])
 })
 
-// 窗口化：300 节点全渲染会吃内存，只先渲染前 50 个
+// 按订阅链接来源分组：与 Mac 主打版一致，节点名沿用 sub:nodes 的去重命名；未归属节点单独成组
+const subCollapsed = ref<Record<string, boolean>>({})
+function toggleSub(id: string) { subCollapsed.value = { ...subCollapsed.value, [id]: !subCollapsed.value[id] } }
+const subGroups = computed<any[]>(() => {
+  const byName = new Map<string, any>()
+  for (const n of filtered.value) byName.set(n.name, n)
+  const used = new Set<string>()
+  const groups: any[] = []
+  for (const sub of S.subs || []) {
+    const rows = subNodesMap.value[sub.id] || []
+    const items: any[] = []
+    for (const row of rows) {
+      const name = String((row && row.name) || '')
+      if (!name || used.has(name)) continue
+      const n = byName.get(name)
+      if (n) { used.add(name); items.push(n) }
+    }
+    if (items.length) groups.push({ id: String(sub.id || ('sub-' + groups.length)), name: String(sub.name || '订阅'), items })
+  }
+  const rest = filtered.value.filter((n: any) => !used.has(n.name))
+  if (rest.length) groups.push({ id: '__other__', name: '其他节点', items: rest })
+  return groups
+})
+// 窗口化：300 节点全渲染会吃内存，只先渲染前 50 个（按分组顺序共享预算）
 const NODE_PAGE = 50
 const shown = ref(NODE_PAGE)
-const visible = computed(() => filtered.value.slice(0, shown.value))
+const visibleGroups = computed<any[]>(() => {
+  let budget = shown.value
+  const out: any[] = []
+  for (const g of subGroups.value) {
+    if (budget <= 0) break
+    const items = subCollapsed.value[g.id] ? [] : g.items.slice(0, budget)
+    if (!subCollapsed.value[g.id]) budget -= items.length
+    out.push({ ...g, items })
+  }
+  return out
+})
 function loadMore() { shown.value = Math.min(shown.value + NODE_PAGE, filtered.value.length) }
 // provider 声明之后再建立 watch，避免 const 暂时性死区导致节点页白屏
 watch([q, provider, delayFilter], () => { shown.value = NODE_PAGE })
@@ -642,36 +679,45 @@ onMounted(async () => {
 
   <div class="section">
     <div class="section-header nodes-current-head">当前：{{ currentNode() || '未选择' }}<button v-if="pinName" type="button" class="node-pin-btn" @click="handleUnpin" aria-label="解除节点锁定" :title="'已锁定 ' + pinName + '，点击解除锁定'"><Icon name="shield" :size="12" />已锁定 · 解除</button></div>
-    <div class="group">
-      <div v-if="!filtered.length" class="empty">没有节点，请先到订阅页导入</div>
-      <div v-for="n in visible" :key="n.name" class="node-swipe-wrap" :class="{ open: swipeOpen === n.name }">
-        <div class="node-swipe-actions" aria-hidden="true">
-          <button type="button" class="node-swipe-btn test" @click.stop="swipeTest(n.name)" :aria-label="'测速 ' + n.name"><Icon name="gauge" :size="16" />测速</button>
-          <button type="button" class="node-swipe-btn copy" @click.stop="swipeCopy(n.name)" :aria-label="'复制链接 ' + n.name"><Icon name="link" :size="16" />链接</button>
+    <div v-if="!filtered.length" class="group"><div class="empty">没有节点，请先到订阅页导入</div></div>
+    <div v-for="g in visibleGroups" :key="g.id" class="group node-sub-group">
+      <div role="button" tabindex="0" v-kb class="node-row folder-row" @click="toggleSub(g.id)" :aria-label="'展开或折叠订阅分组 ' + g.name">
+        <span class="folder-chev" :style="{ transform: subCollapsed[g.id] ? 'none' : 'rotate(90deg)' }"><Icon name="chevron-right" :size="16" /></span>
+        <div class="node-main">
+          <div class="node-name" data-no-i18n>{{ g.name }}</div>
+          <div class="node-meta">{{ g.items.length }} 个节点 · 点击{{ subCollapsed[g.id] ? '展开' : '收起' }}</div>
         </div>
-        <div role="button" tabindex="0" type="button" class="node-row" :class="{ current: n.name === currentNode(), selected: selected.includes(n.name), swiping: swipeOpen === n.name }"
-          @click="onRowClick(n)" @keydown.enter.prevent="onRowClick(n)" @keydown.space.prevent="onRowClick(n)"
-          @contextmenu.prevent="openNodeMenu($event, n)" :aria-label="'节点 ' + n.name"
-          @pointerdown="onRowPointerDown($event, n.name)" @pointermove="onRowPointerMove($event, n.name)"
-          @pointerup="onRowPointerUp(n.name)" @pointercancel="onRowPointerCancel">
-          <span v-if="editMode" class="check-box" :class="{ on: selected.includes(n.name) }"><Icon v-if="selected.includes(n.name)" name="check" :size="14" /></span>
-          <div class="node-main">
-            <div class="node-name" data-no-i18n>{{ n.name }}<span v-if="pinName === n.name" class="node-pin-tag">已锁定</span></div>
-            <div class="node-meta">{{ String(n.type || '').toUpperCase() }}<template v-if="n.server"> · {{ n.server }}{{ n.port ? ':' + n.port : '' }}</template></div>
+      </div>
+      <template v-if="!subCollapsed[g.id]">
+        <div v-for="n in g.items" :key="n.name" class="node-swipe-wrap" :class="{ open: swipeOpen === n.name }">
+          <div class="node-swipe-actions" aria-hidden="true">
+            <button type="button" class="node-swipe-btn test" @click.stop="swipeTest(n.name)" :aria-label="'测速 ' + n.name"><Icon name="gauge" :size="16" />测速</button>
+            <button type="button" class="node-swipe-btn copy" @click.stop="swipeCopy(n.name)" :aria-label="'复制链接 ' + n.name"><Icon name="link" :size="16" />链接</button>
           </div>
-          <button v-if="!editMode" type="button" class="pill nd-pill-btn" :class="delayClass(n.name)" :disabled="S.testing"
-            @click.stop="onTestClick(n.name)"
-            @pointerdown.stop="startPress($event, n.name)"
-            @pointerup.stop="endPress" @pointerleave="endPress" @pointercancel="endPress"
-            title="点击测速该节点，长按切换测试方法" :aria-label="'测速节点 ' + n.name">{{ delayText(n.name) || '测速' }}</button>
-          <span v-else class="pill" :class="delayClass(n.name)">{{ delayText(n.name) || '--' }}</span>
-          <button v-if="!editMode" class="node-edit-btn" @click.stop="openNodeEdit(n)" :aria-label="'编辑节点 ' + n.name"><Icon name="edit" :size="15" /></button>
+          <div role="button" tabindex="0" type="button" class="node-row" :class="{ current: n.name === currentNode(), selected: selected.includes(n.name), swiping: swipeOpen === n.name }"
+            @click="onRowClick(n)" @keydown.enter.prevent="onRowClick(n)" @keydown.space.prevent="onRowClick(n)"
+            @contextmenu.prevent="openNodeMenu($event, n)" :aria-label="'节点 ' + n.name"
+            @pointerdown="onRowPointerDown($event, n.name)" @pointermove="onRowPointerMove($event, n.name)"
+            @pointerup="onRowPointerUp(n.name)" @pointercancel="onRowPointerCancel">
+            <span v-if="editMode" class="check-box" :class="{ on: selected.includes(n.name) }"><Icon v-if="selected.includes(n.name)" name="check" :size="14" /></span>
+            <div class="node-main">
+              <div class="node-name" data-no-i18n>{{ n.name }}<span v-if="pinName === n.name" class="node-pin-tag">已锁定</span></div>
+              <div class="node-meta">{{ String(n.type || '').toUpperCase() }}<template v-if="n.server"> · {{ n.server }}{{ n.port ? ':' + n.port : '' }}</template></div>
+            </div>
+            <button v-if="!editMode" type="button" class="pill nd-pill-btn" :class="delayClass(n.name)" :disabled="S.testing"
+              @click.stop="onTestClick(n.name)"
+              @pointerdown.stop="startPress($event, n.name)"
+              @pointerup.stop="endPress" @pointerleave="endPress" @pointercancel="endPress"
+              title="点击测速该节点，长按切换测试方法" :aria-label="'测速节点 ' + n.name">{{ delayText(n.name) || '测速' }}</button>
+            <span v-else class="pill" :class="delayClass(n.name)">{{ delayText(n.name) || '--' }}</span>
+            <button v-if="!editMode" class="node-edit-btn" @click.stop="openNodeEdit(n)" :aria-label="'编辑节点 ' + n.name"><Icon name="edit" :size="15" /></button>
+          </div>
         </div>
-      </div>
-      <div v-if="filtered.length > shown" role="button" tabindex="0" v-kb class="empty load-more-node" @click="loadMore" aria-label="显示更多节点">
-        显示更多（还有 {{ filtered.length - shown }} 个）
-      </div>
+      </template>
     </div>
+    <div v-if="filtered.length > shown" class="group"><div role="button" tabindex="0" v-kb class="empty load-more-node" @click="loadMore" aria-label="显示更多节点">
+      显示更多（还有 {{ filtered.length - shown }} 个）
+    </div></div>
   </div>
 
   <!-- 节点右键菜单：连接 / 测试延迟 / 拷贝链接 / 二维码 / 复制节点 / 编辑 / 删除 -->
