@@ -157,9 +157,9 @@ function readResolvText(): CmdResult {
 
 /**
  * 只读探测当前系统是否存在外部 TUN / 分流路由 / DNS 接管。
- * macOS 走 netstat/scutil/route；Windows/Linux 桌面版不提供 TUN，系统代理接管不能被 macOS 命令的必然失败卡死，
- * 因此返回“未探测到 TUN 占用”（TUN 开关本身仍由 assertTunSafe 在非 macOS 平台硬拒绝）。
- * macOS 上关键探测任一失败都标记 probeFailed，调用方必须按「无法确认安全」拒绝放行。
+ * macOS 走 netstat/scutil/route；Windows 暂时返回“未探测到 TUN 占用”，由提权后的内核创建与网卡校验兜底；
+ * Linux 桌面版暂不提供 TUN（由 assertTunSafe 拒绝）。macOS 上关键探测任一失败都标记 probeFailed，
+ * 调用方必须按「无法确认安全」拒绝放行。
  */
 export async function probeTunOccupancy(deps: TunProbeDeps = {}): Promise<TunOccupancy> {
   const platform = deps.platform || process.platform
@@ -239,9 +239,9 @@ export function statusGuardMessage(occ: TunOccupancy, ownTun: boolean): string {
 
 /** 开启 TUN 前的硬护栏：命中其他代理/TUN 接管则抛错拒绝 */
 export async function assertTunSafe(detect: () => Promise<TunOccupancy> = readTunOccupancy): Promise<void> {
-  // 当前非 macOS 桌面版只提供系统代理；TUN 需要各平台独立提权与路由探测实现，不能半吊子开启
-  if (process.platform !== 'darwin') {
-    throw new Error('TUN 模式当前仅支持 macOS；Windows / Linux 请使用系统代理模式。')
+  // Linux 桌面版暂只提供系统代理；Windows 走 UAC 提权内核 + wintun.dll 方案
+  if (process.platform !== 'darwin' && process.platform !== 'win32') {
+    throw new Error('TUN 模式当前支持 macOS / Windows；Linux 请使用系统代理模式。')
   }
   const occ = await detect()
   const msg = tunOccupancyMessage(occ)

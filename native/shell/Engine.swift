@@ -110,6 +110,7 @@ final class NativeEngine: NSObject, ObservableObject {
     @Published var uiCoreVersion = ""
     @Published var uiMode = "rule"
     @Published var uiCurrentNode = ""
+    @Published var uiPinnedNode = ""
     @Published var uiGroupNow = "PROXY"
     @Published var uiKernel = "mihomo"
     @Published var uiSysProxyOn = false
@@ -1000,6 +1001,7 @@ final class NativeEngine: NSObject, ObservableObject {
         let sp = sysProxyOn, sa = sysProxyActive, te = tunEnabled, ta = tunActive, er = lastError, la = lastAction, ex = exitIp
         lock.unlock()
         let k = kernelKind()
+        let pin = ((self.settings()["pinnedNode"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let stack = ((self.settings()["tun"] as? [String: Any])?["stack"] as? String) ?? "mixed"
         let mp = mixedPort()
         notifyUI { [weak self] in
@@ -1009,6 +1011,7 @@ final class NativeEngine: NSObject, ObservableObject {
             self.assignIfChanged(\.uiCoreVersion, cv)
             self.assignIfChanged(\.uiMode, m)
             self.assignIfChanged(\.uiCurrentNode, nd)
+            self.assignIfChanged(\.uiPinnedNode, pin)
             self.assignIfChanged(\.uiGroupNow, g)
             self.assignIfChanged(\.uiKernel, k)
             self.assignIfChanged(\.uiSysProxyOn, sp)
@@ -2819,6 +2822,25 @@ final class NativeEngine: NSObject, ObservableObject {
         }
     }
 
+    /// 解除节点锁定：重建配置恢复 simpleMode/智能选优；若智能选优开启则立即按策略选一次
+    func unpinCurrentNode() {
+        ioQueue.async { [weak self] in
+            guard let self = self else { return }
+            guard !self.pinnedNodeName().isEmpty else { return }
+            _ = self.updateSettings(["pinnedNode": ""])
+            let built = self.withWorkerWriteLock { self.runWorkerRaw(["rebuild"], timeout: 100) }
+            if built.ok, self.coreRunningSnapshot() {
+                _ = self.hotReloadOrRestart()
+                Thread.sleep(forTimeInterval: 0.4)
+                self.applyPinnedNodeIfNeeded()
+            }
+            if self.smartPickEnabled(), self.coreRunningSnapshot() {
+                _ = self.pickFastestSync()
+            }
+            self.refreshUIFlags()
+        }
+    }
+
     func pickFastest(completion: ((Bool, String, Int) -> Void)? = nil) {
         ioQueue.async { [weak self] in
             guard let self = self else { return }
@@ -4418,7 +4440,7 @@ final class NativeEngine: NSObject, ObservableObject {
     }
 
     func currentAppVersion() -> String {
-        let v = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.8"
+        let v = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.9"
         return AppUpdater.cleanVersion(v)
     }
 

@@ -462,12 +462,39 @@ export function groupDelayClass(name: string): string {
   return best <= 200 ? 'fast' : best <= 500 ? 'mid' : 'slow'
 }
 
+/** 已手动锁定的节点名（空串=未锁定，允许智能选优自动切换） */
+export function pinnedNode(): string {
+  const raw = (S.settings as any)?.pinnedNode
+  return typeof raw === 'string' ? raw.trim() : ''
+}
+
+/** 轻微刷新设置（仅更新 UI 所需字段，不触发额外弹窗） */
+export async function reloadSettingsQuiet(): Promise<void> {
+  try { S.settings = await window.api.getSettings() } catch { /* 保留上次设置 */ }
+}
+
+/** 手动选择节点：主进程自动写入 pinnedNode，成功后只更新状态与徽标，不再弹成功提示 */
 export async function selectNode(name: string): Promise<void> {
   try {
     await window.api.selectProxy('PROXY', name)
-    await loadProxies()
-    toast('已切换节点：' + name)
+    await Promise.all([loadProxies(), reloadSettingsQuiet()])
   } catch (e: any) { toast('切换失败：' + (e.message || e), true) }
+}
+
+/** 固定/锁定当前或指定节点，状态由主界面徽标展示，无弹窗 */
+export async function pinCurrentNode(name?: string): Promise<void> {
+  try {
+    await window.api.pinNode(name)
+    await Promise.all([loadProxies(), reloadSettingsQuiet()])
+  } catch (e: any) { toast('锁定失败：' + (e.message || e), true) }
+}
+
+/** 解除锁定，恢复按智能选优策略自动跳转；无成功弹窗 */
+export async function unpinNode(): Promise<void> {
+  try {
+    await window.api.unpinNode()
+    await Promise.all([loadProxies(), reloadSettingsQuiet()])
+  } catch (e: any) { toast('解除锁定失败：' + (e.message || e), true) }
 }
 
 export async function setMode(m: string): Promise<void> {

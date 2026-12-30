@@ -15,7 +15,7 @@ let menuDirty = false
 const trayIconCache: Record<string, Electron.NativeImage> = {}
 
 /** 菜单栏实时状态：连接状态 + 上下行速率 */
-let trayState: { running: boolean; hasNode: boolean; up: number; down: number; tun: boolean } = { running: false, hasNode: false, up: 0, down: 0, tun: false }
+let trayState: { running: boolean; hasNode: boolean; up: number; down: number; tun: boolean; pinned: boolean } = { running: false, hasNode: false, up: 0, down: 0, tun: false, pinned: false }
 let trafficMenuItem: Electron.MenuItem | null = null
 let statusMenuItem: Electron.MenuItem | null = null
 let trayEnglish = false
@@ -33,7 +33,7 @@ function fmtRate(v: number): string {
 export function setTrayState(st: Partial<typeof trayState>): void {
   const prev = trayState
   trayState = { ...trayState, ...st }
-  const structural = prev.running !== trayState.running || prev.hasNode !== trayState.hasNode || prev.tun !== trayState.tun
+  const structural = prev.running !== trayState.running || prev.hasNode !== trayState.hasNode || prev.tun !== trayState.tun || prev.pinned !== trayState.pinned
   const visual = structural || prev.up !== trayState.up || prev.down !== trayState.down
   if (visual) {
     applyTrayImage()
@@ -73,7 +73,7 @@ export function updateTrayTraffic(up: number, down: number): void {
   trayState.up = Math.max(0, Number(up) || 0)
   trayState.down = Math.max(0, Number(down) || 0)
   if (trafficMenuItem) trafficMenuItem.label = '↑ ' + fmtRate(trayState.up) + '   ↓ ' + fmtRate(trayState.down)
-  if (statusMenuItem) statusMenuItem.label = trayState.running && trayState.hasNode ? tr('状态：已连接', 'Status: Connected') : (trayState.running ? tr('状态：内核运行（无节点）', 'Status: Core running (no nodes)') : tr('状态：未连接', 'Status: Disconnected'))
+  if (statusMenuItem) statusMenuItem.label = trayState.running && trayState.hasNode ? tr('状态：已连接', 'Status: Connected') + (trayState.pinned ? tr(' · 节点已锁定', ' · Node pinned') : '') : (trayState.running ? tr('状态：内核运行（无节点）', 'Status: Core running (no nodes)') : tr('状态：未连接', 'Status: Disconnected'))
   applyTrayImage()
   applyTrayTitle()
 }
@@ -131,7 +131,8 @@ function applyTrayImage(): void {
     tun: trayState.tun,
     lang: trayEnglish ? 'en' : 'zh',
     up: trayState.up,
-    down: trayState.down
+    down: trayState.down,
+    pinned: trayState.pinned
   })
   if (tip !== lastTooltip) {
     lastTooltip = tip
@@ -226,7 +227,7 @@ export function refreshTrayMenu(getWin: () => BrowserWindow | null): void {
     { type: 'separator' },
     /* ── 状态区 ── */
     { label: '↑ ' + fmtRate(trayState.up) + '   ↓ ' + fmtRate(trayState.down), enabled: false },
-    { label: trayState.running && trayState.hasNode ? tr('状态：已连接', 'Status: Connected') : (trayState.running ? tr('状态：内核运行（无节点）', 'Status: Core running (no nodes)') : tr('状态：未连接', 'Status: Disconnected')), enabled: false },
+    { label: trayState.running && trayState.hasNode ? tr('状态：已连接', 'Status: Connected') + (trayState.pinned ? tr(' · 节点已锁定', ' · Node pinned') : '') : (trayState.running ? tr('状态：内核运行（无节点）', 'Status: Core running (no nodes)') : tr('状态：未连接', 'Status: Disconnected')), enabled: false },
     { type: 'separator' },
     /* ── 窗口区 ── */
     { label: tr('显示主窗口', 'Show Main Window'), click: () => { const w = getWin(); if (w) { w.show(); w.focus() } } },

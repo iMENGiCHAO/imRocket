@@ -1,6 +1,6 @@
 ---
 name: imrocket-iteration
-description: iMrocket 的功能修改、性能治理、架构重构与发布流程。凡是要改 native/shell、src/main、src/renderer、发版、回滚或核对 v2.0.8 基线时使用。
+description: iMrocket 的功能修改、性能治理、架构重构与发布流程。凡是要改 native/shell、src/main、src/renderer、发版、回滚或核对 v2.0.9 基线时使用。
 ---
 
 # iMrocket 迭代与版本管理
@@ -11,8 +11,8 @@ description: iMrocket 的功能修改、性能治理、架构重构与发布流�
 - 准备提交、打 tag、推送 GitHub、发版或回滚。
 
 ## 执行流程
-1. **先确认基线**：`git status`、`git log -3`、当前分支、版本号。当前基线为 `2.0.8`；面向用户的修复/功能批次按 SemVer 递增小版本（`npm run version:bump patch|minor`）并发布 GitHub Release，让客户端自动巡检提示更新，不再长期停留在同一版本手工覆盖安装。
-2. **先留退路**：高风险改动前打 checkpoint tag 或切独立分支（`fix/2.0.8-*`），不在脏的 main 上硬改。
+1. **先确认基线**：`git status`、`git log -3`、当前分支、版本号。当前基线为 `2.0.9`；面向用户的修复/功能批次按 SemVer 递增小版本（`npm run version:bump patch|minor`）并发布 GitHub Release，让客户端自动巡检提示更新，不再长期停留在同一版本手工覆盖安装。
+2. **先留退路**：高风险改动前打 checkpoint tag 或切独立分支（`fix/2.0.9-*`），不在脏的 main 上硬改。
 3. **先量后改**：性能问题必须给出真实测量（如 `sample`、AX 点击到标题变化耗时、接口耗时），改完用同一方法复测。
 4. **小步提交**：一个提交只解决一件事，提交信息写明 `why` 与验证证据；构建产物、截图、临时文件不进 Git。
 5. **真实验收**：至少跑 `npm run typecheck`、`npm run build`、相关测试；涉及原生壳需重编、签名、覆盖安装并实机验证；涉及代理后复查 `scutil --proxy` 三项为 0。

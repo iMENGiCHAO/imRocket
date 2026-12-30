@@ -16,6 +16,7 @@ iMrocket 本体以 `iMrocket Personal Use License 1.0` 发布（个人学习、�
 | jsQR | 1.4.x | Apache-2.0 | 二维码图片识别 |
 | qrcode-generator | 2.0.x | MIT | 节点二维码生成 |
 | ws | 8.x | MIT | 本地 WebSocket |
+| Wintun | 0.14.1 | WireGuard 预编译二进制许可 | Windows TUN 虚拟网卡驱动（`resources/bin/wintun-x64.dll`，随 Windows 包置于 `resources/bin/wintun.dll`，仅经 mihomo / sing-box 调用；许可原文见 `licenses/wintun-LICENSE.txt`） |
 
 ## 数据文件
 

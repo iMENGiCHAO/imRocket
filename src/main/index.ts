@@ -1159,6 +1159,7 @@ async function applyConfigHot(): Promise<number> {
   }
   // 新增首个订阅后自动接管系统代理；节点删空时自动释放（保持系统设置不被空配置占用）
   if (!loadSettings().tun?.enable) await ensureAutoSystemProxy()
+  await restorePinnedSelection()
   refreshTrayMenu(() => win)
   return count
 }
@@ -1169,7 +1170,7 @@ async function syncTrayState(): Promise<void> {
   const tunOn = !!loadSettings().tun?.enable
   if (!coreState.running) {
     setTrayProxies(null)
-    setTrayState({ running: false, hasNode: false, up: 0, down: 0, tun: tunOn })
+    setTrayState({ running: false, hasNode: false, up: 0, down: 0, tun: tunOn, pinned: false })
     return
   }
   try {
@@ -1184,7 +1185,8 @@ async function syncTrayState(): Promise<void> {
       hasNode: !!(r && r.all && r.all.length),
       up: trafficState.up || 0,
       down: trafficState.down || 0,
-      tun: tunOn
+      tun: tunOn,
+      pinned: !!pinnedNodeName()
     })
   } catch {
     setTrayProxies(null)
@@ -1193,7 +1195,8 @@ async function syncTrayState(): Promise<void> {
       hasNode: false,
       up: 0,
       down: 0,
-      tun: tunOn
+      tun: tunOn,
+      pinned: !!pinnedNodeName()
     })
   }
 }
@@ -1205,6 +1208,271 @@ async function syncProxiesAfterSwitch(broadcast: boolean, reason = '', group = '
   if (broadcast && win && !win.isDestroyed()) {
     win.webContents.send('evt:proxies-changed', { reason, group, name })
   }
+}
+
+
+/** 当前手动锁定的节点名（空串=未锁定，允许智能选优/自动切换） */
+function pinnedNodeName(): string {
+  const raw = (loadSettings() as any).pinnedNode
+  return typeof raw === 'string' ? raw.trim() : ''
+}
+
+/** 递归解析策略组最终叶子节点，跳过内置策略与组名 */
+function resolveProxyLeaf(dict: Record<string, any>, name: string): string {
+  let cur = name
+  const seen = new Set<string>()
+  while (cur && !seen.has(cur)) {
+    seen.add(cur)
+    const obj = dict[cur]
+    if (!obj || !Array.isArray(obj.all)) return cur
+    if (!obj.now) return cur
+    cur = String(obj.now)
+  }
+  return cur
+}
+
+const PROXY_SPECIAL_NAMES = new Set(['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'COMPATIBLE', 'GLOBAL'])
+
+/** 收集一组策略成员里的所有真实叶子节点 */
+function collectProxyLeaves(dict: Record<string, any>, names: string[], seen: Set<string>, out: string[]): void {
+  for (const n of names) {
+    if (!n || PROXY_SPECIAL_NAMES.has(n)) continue
+    const obj = dict[n]
+    if (!obj) continue
+    if (Array.isArray(obj.all)) {
+      if (seen.has(n)) continue
+      seen.add(n)
+      collectProxyLeaves(dict, obj.all.map(String), seen, out)
+    } else if (!out.includes(n)) {
+      out.push(n)
+    }
+  }
+}
+
+/** 把主组重新切回已锁定节点；启动、热重载、订阅重建后都调用 */
+async function restorePinnedSelection(): Promise<boolean> {
+  const pin = pinnedNodeName()
+  if (!pin || !coreState.running) return false
+  try {
+    const r = await apiGet('/proxies')
+    const dict = (r && r.proxies) || {}
+    const g = dict['PROXY']
+    if (!g || g.type !== 'Selector' || !Array.isArray(g.all) || !g.all.includes(pin)) return false
+    if (String(g.now || '') === pin) return true
+    await apiRequest('PUT', '/proxies/PROXY', { name: pin })
+    await syncProxiesAfterSwitch(false)
+    return true
+  } catch { return false }
+}
+
+/** 设置变更后按需重建配置（内核未运行只落盘，绝不因为切换锁定状态意外拉起内核） */
+async function applyConfigIfRunning(): Promise<void> {
+  if (coreState.running) await applyConfigHot()
+  else writeConfig()
+  await restorePinnedSelection()
+}
+
+/** 按当前 pinnedNode 同步内核配置与选中项；解锁后按智能选优策略恢复自动 */
+async function syncPinnedNodeState(pinRaw: string): Promise<void> {
+  const pin = String(pinRaw || '').trim()
+  if (pin) {
+  let proxies: any = null
+  try { proxies = await apiGet('/proxies') } catch { proxies = null }
+  let g = proxies && proxies.proxies ? proxies.proxies['PROXY'] : null
+  if (!g || g.type !== 'Selector' || !Array.isArray(g.all) || !g.all.includes(pin)) {
+    if (coreState.running) {
+      try { await applyConfigHot() } catch { /* 配置热重载失败时保留磁盘设置，下次启动生效 */ }
+    } else {
+      writeConfig()
+    }
+    try {
+      const r = await apiGet('/proxies')
+      g = r && r.proxies ? r.proxies['PROXY'] : null
+    } catch { /* ignore */ }
+  }
+  if (g && g.type === 'Selector' && Array.isArray(g.all) && g.all.includes(pin)) {
+    try {
+      if (String(g.now || '') !== pin) await apiRequest('PUT', '/proxies/PROXY', { name: pin })
+    } catch { /* PUT 失败时保留设置，下次重建会恢复 */ }
+  }
+  await syncProxiesAfterSwitch(true, 'pin', 'PROXY', pin)
+    return
+  }
+  await applyConfigIfRunning()
+  const st: any = loadSettings()
+  if (coreState.running && (st.smartPickGroup || st.smartPickCross)) {
+    try { await smartPickNow(true) } catch { /* 选优失败不阻断解锁 */ }
+  }
+  await syncProxiesAfterSwitch(true, 'unpin', 'PROXY', '')
+}
+
+/** 把某个真实节点设为锁定节点 */
+async function lockNodeForUser(name: string): Promise<boolean> {
+  const pin = String(name || '').trim()
+  if (!pin) return false
+  updateSettings((cur: any) => ({ ...cur, pinnedNode: pin }))
+  await syncPinnedNodeState(pin)
+  return true
+}
+
+/** 解除锁定：恢复智能选优策略 */
+async function unlockNodeForUser(): Promise<void> {
+  if (!pinnedNodeName()) return
+  updateSettings((cur: any) => ({ ...cur, pinnedNode: '' }))
+  await syncPinnedNodeState('')
+}
+
+/** 统一处理主组手动选择：选到真实节点即锁定；选到 AUTO/分组则解除锁定，交给自动策略 */
+async function handleProxySelection(group: string, name: string): Promise<any> {
+  const g = String(group || 'PROXY')
+  const target = String(name || '').trim()
+  if (g === 'PROXY' && target) {
+    let isLeaf = false
+    try {
+      const all = await apiGet('/proxies')
+      const p = all && all.proxies ? all.proxies[target] : null
+      isLeaf = !!p && !Array.isArray(p.all) && !PROXY_SPECIAL_NAMES.has(target)
+    } catch { /* ignore */ }
+    if (isLeaf) {
+      updateSettings((cur: any) => ({ ...cur, pinnedNode: target }))
+      await syncPinnedNodeState(target)
+      return { ok: true, pinnedNode: target }
+    }
+    if (pinnedNodeName()) {
+      updateSettings((cur: any) => ({ ...cur, pinnedNode: '' }))
+    }
+  }
+  const r = await apiRequest('PUT', '/proxies/' + encodeURIComponent(g), { name: target })
+  await syncProxiesAfterSwitch(false)
+  return r
+}
+
+let smartPickPendingName = ''
+let smartPickPendingAt = 0
+let lastAutoSmartPickAt = 0
+
+/** 在 Electron 桌面端补上智能选优执行：组内 / 跨组 / 同时开启按 Mac 原生策略执行 */
+async function smartPickNow(manual = false): Promise<{ ok: boolean; name?: string; delay?: number; message?: string }> {
+  if (!coreState.running) return { ok: false, message: '内核未运行' }
+  if (!manual && pinnedNodeName()) return { ok: false, message: '节点已锁定' }
+  const st: any = loadSettings()
+  const groupMode = !!st.smartPickGroup || manual
+  const crossMode = !!st.smartPickCross || manual
+  if (!groupMode && !crossMode) return { ok: false, message: '未开启智能选优' }
+  let all: any
+  try { all = await apiGet('/proxies') } catch (e: any) { return { ok: false, message: String(e && e.message || e) } }
+  const dict = (all && all.proxies) || {}
+  const proxy = dict['PROXY']
+  if (!proxy || !Array.isArray(proxy.all)) return { ok: false, message: '没有可选策略组' }
+  if (proxy.type !== 'Selector' && !manual) return { ok: false, message: '自动组由内核自行选优' }
+  const curLeaf = resolveProxyLeaf(dict, String(proxy.now || ''))
+  const groupLeaves: Array<[string, string[]]> = []
+  for (const n of proxy.all.map(String)) {
+    const obj = dict[n]
+    if (!obj || !Array.isArray(obj.all)) continue
+    const leaves: string[] = []
+    collectProxyLeaves(dict, obj.all.map(String), new Set([n]), leaves)
+    if (leaves.length) groupLeaves.push([n, leaves])
+  }
+  const allLeaves: string[] = []
+  collectProxyLeaves(dict, proxy.all.map(String), new Set(), allLeaves)
+  let candidates: string[]
+  if (crossMode && !groupMode) candidates = allLeaves
+  else if (groupMode && !crossMode) {
+    const hit = groupLeaves.find(([gn, leaves]) => gn === String(proxy.now || '') || leaves.includes(curLeaf))
+    candidates = hit ? hit[1] : allLeaves
+  } else {
+    candidates = allLeaves
+  }
+  candidates = Array.from(new Set(candidates.filter((n) => n && n !== curLeaf)))
+  if (!candidates.length) return { ok: false, message: '没有可测速候选节点' }
+  const limit = manual ? 32 : 12
+  if (candidates.length > limit) {
+    const ordered = curLeaf ? [curLeaf, ...candidates.filter((n) => n !== curLeaf)] : candidates
+    candidates = ordered.slice(1, limit + 1)
+  }
+  const u = st.delayTestUrl || DEFAULT_DELAY_TEST_URL
+  const tmo = Math.max(1, Number(st.delayTestTimeout) || 5) * 1000
+  const measure = async (name: string): Promise<number> => {
+    try {
+      const d = await apiGet('/proxies/' + encodeURIComponent(name) + '/delay?timeout=' + tmo + '&url=' + encodeURIComponent(u), Math.max(8000, tmo + 3000))
+      return d && typeof d.delay === 'number' && d.delay > 0 ? d.delay : -1
+    } catch { return -1 }
+  }
+  const delays = new Map<string, number>()
+  for (let i = 0; i < candidates.length; i += 6) {
+    const batch = candidates.slice(i, i + 6)
+    const vals = await Promise.all(batch.map((n) => measure(n)))
+    batch.forEach((n, idx) => { if (vals[idx] > 0) delays.set(n, vals[idx]) })
+  }
+  if (!delays.size) return { ok: false, message: '没有可用节点' }
+  let bestName = ''
+  let bestDelay = Infinity
+  for (const [n, d] of delays) if (d < bestDelay) { bestName = n; bestDelay = d }
+  if (!bestName) return { ok: false, message: '没有可用节点' }
+  if (!manual) {
+    const curDelay = delays.get(curLeaf) ?? (curLeaf ? await measure(curLeaf) : -1)
+    if (curDelay > 0 && !(bestDelay <= curDelay * 0.78)) {
+      smartPickPendingName = ''
+      smartPickPendingAt = 0
+      return { ok: true, name: curLeaf || bestName, delay: curDelay }
+    }
+    const now = Date.now()
+    if (smartPickPendingName !== bestName || now - smartPickPendingAt > 15 * 60 * 1000) {
+      smartPickPendingName = bestName
+      smartPickPendingAt = now
+      return { ok: true, name: curLeaf || bestName, delay: curDelay > 0 ? curDelay : bestDelay }
+    }
+    smartPickPendingName = ''
+    smartPickPendingAt = 0
+  }
+  if (proxy.type === 'Selector') {
+    await apiRequest('PUT', '/proxies/PROXY', { name: bestName })
+    await syncProxiesAfterSwitch(false)
+  }
+  // 组内 + 跨组同时开启：各一级分组也切到组内最快
+  if (groupMode && crossMode && !manual) {
+    for (const [gn, leaves] of groupLeaves) {
+      const obj = dict[gn]
+      if (!obj || obj.type !== 'Selector') continue
+      let subBest = ''
+      let subDelay = Infinity
+      for (const n of leaves) {
+        const d = delays.get(n)
+        if (typeof d === 'number' && d < subDelay) { subBest = n; subDelay = d }
+      }
+      if (subBest && String(obj.now || '') !== subBest) {
+        try { await apiRequest('PUT', '/proxies/' + encodeURIComponent(gn), { name: subBest }) } catch { /* ignore */ }
+      }
+    }
+  }
+  return { ok: true, name: bestName, delay: bestDelay }
+}
+
+/** 后台智能选优巡检：节点锁定或未开启时完全跳过，避免改到用户固定 IP */
+function startSmartPickTimer(): void {
+  let timer: NodeJS.Timeout | null = null
+  const tick = async () => {
+    try {
+      if (!coreState.running || pinnedNodeName()) return
+      const st: any = loadSettings()
+      if (!(st.smartPickGroup || st.smartPickCross)) return
+      const now = Date.now()
+      if (!smartPickPendingName && now - lastAutoSmartPickAt < 10 * 60 * 1000) return
+      if (now - lastAutoSmartPickAt < 60 * 1000) return
+      lastAutoSmartPickAt = now
+      const r = await smartPickNow(false)
+      if (r.ok && r.name) coreState.logs.push('[smart-pick] 当前节点：' + r.name + (r.delay ? '（' + r.delay + ' ms）' : ''))
+    } catch { /* 后台选优失败不打断主流程 */ }
+  }
+  timer = setInterval(() => { void tick() }, 60 * 1000)
+  timer.unref?.()
+  smartPickTimer = timer
+  setTimeout(() => { void tick() }, 2500).unref?.()
+}
+let smartPickTimer: NodeJS.Timeout | null = null
+function stopSmartPickTimer(): void {
+  if (smartPickTimer) { try { clearInterval(smartPickTimer) } catch { /* ignore */ } smartPickTimer = null }
 }
 
 async function rebuildAndRestart(): Promise<number> {
@@ -1920,6 +2188,7 @@ async function cleanupStudioBeforeQuit(): Promise<void> {
   hardTimer.unref?.()
   stopStreams()
   try { stopHealthGuard() } catch { /* ignore */ }
+  stopSmartPickTimer()
   try { stopNetSceneWatcher() } catch { /* ignore */ }
   try { stopSoakMonitor() } catch { /* ignore */ }
   stopRuleProviderTimer()
@@ -1946,6 +2215,8 @@ async function startKernel(): Promise<void> {
   if (isStudio) { await startStudioCoreViaNative(); return }
   traceStartup('start-kernel-begin')
   await startCoreBySettings()
+  await restorePinnedSelection()
+  startSmartPickTimer()
   traceStartup('start-core-by-settings-done')
   applyDnsLogConfig()
   // 网络自愈看门狗：先于流量流启动，任何一条 WebSocket 流初始化异常都不能导致看门狗漏启
@@ -2015,6 +2286,8 @@ async function setCoreRunning(on: boolean): Promise<boolean> {
       const s = loadSettings()
       if (!coreState.running) {
         await startCoreBySettings()
+        await restorePinnedSelection()
+        startSmartPickTimer()
         setDnsLogConfig(!!s.dnsLog, [...(s.dns?.nameserver || []), ...(s.dns?.fallback || [])])
         try { startStreams() } catch (e: any) {
           coreState.logs.push('[streams] 流量流启动失败：' + String((e && e.message) || e))
@@ -2244,6 +2517,7 @@ function startAppHealthGuard(): void {
     // v1.4 修复：TUN 模式下 sysProxyOn 恒为 false，之前全节点死亡时看门狗以为“没接管”而不还原网络
     isProxyOn: () => !!loadSettings().sysProxyOn || !!loadSettings().tun?.enable,
     killSwitchBlocksRestore: () => killSwitchBlocking(),
+    isNodePinned: () => !!pinnedNodeName(),
     restoreProxy: async () => {
       // v0.7.0 断网保护：不还原系统代理，改为重新占住混合端口保持 fail-closed
       if (killSwitchBlocking()) {
@@ -2339,10 +2613,15 @@ export async function buildControlStatus(): Promise<Record<string, any>> {
   const ps = await inspectSystemProxyState().catch(() => null)
   let tunActive = false
   if (coreState.running && s.tun?.enable && isElevatedRunning()) {
-    try {
-      const occ = await readTunOccupancy()
-      tunActive = !occ.probeFailed && (occ.routes.length > 0 || occ.dnsHijacked)
-    } catch { /* ignore */ }
+    if (process.platform === 'win32') {
+      // Windows TUN 启动时已校验真实虚拟网卡出现；非 macOS 的 netstat/scutil 探测为空，这里按提权内核状态判定
+      tunActive = true
+    } else {
+      try {
+        const occ = await readTunOccupancy()
+        tunActive = !occ.probeFailed && (occ.routes.length > 0 || occ.dnsHijacked)
+      } catch { /* ignore */ }
+    }
   }
   const port = coreState.running ? proxyPort() : undefined
   let exit = peekExitIp(port)
@@ -3346,6 +3625,15 @@ function registerIpc(): void {
         throw new Error(String(r.json?.message || r.json?.error || (patch.kernel !== undefined ? '原生壳切换内核失败' : '原生壳应用设置失败')))
       }
     }
+    if (!isStudio && patch.pinnedNode !== undefined) {
+      try { await syncPinnedNodeState(String(next.pinnedNode || '')) } catch { /* 锁定状态已落盘，内核同步失败不回滚设置 */ }
+    }
+    if (!isStudio && (patch.smartPickGroup !== undefined || patch.smartPickCross !== undefined)) {
+      try {
+        await applyConfigIfRunning()
+        if ((next.smartPickGroup || next.smartPickCross) && !pinnedNodeName()) await smartPickNow(true)
+      } catch { /* 智能选优应用失败不阻断设置保存 */ }
+    }
     return next
   })
   ipcMain.handle('kernel:select', async (_e, kind: string) => {
@@ -3790,10 +4078,19 @@ function registerIpc(): void {
     return r
   })
   ipcMain.handle('proxy:select', async (_e, group: string, name: string) => {
-    const r = await apiRequest('PUT', '/proxies/' + encodeURIComponent(group), { name })
-    await syncProxiesAfterSwitch(false)
+    const r = await handleProxySelection(group, name)
     try { getTimeline().record('system', '切换节点：' + name, '策略组 ' + group, 'info', { group, node: name }) } catch { /* ignore */ }
     return r
+  })
+  ipcMain.handle('node:pin', async (_e, name?: string) => {
+    const target = String(name || pinnedNodeName() || '').trim()
+    if (!target) throw new Error('当前没有可锁定的节点')
+    await lockNodeForUser(target)
+    return loadSettings()
+  })
+  ipcMain.handle('node:unpin', async () => {
+    await unlockNodeForUser()
+    return loadSettings()
   })
   ipcMain.handle('proxy:delay', async (_e, name: string, method?: string) => {
     const st = loadSettings()
@@ -3829,8 +4126,7 @@ function registerIpc(): void {
     return s.groups
   })
   ipcMain.handle('groups:select', async (_e, group: string, name: string) => {
-    await apiRequest('PUT', '/proxies/' + encodeURIComponent(group), { name })
-    await syncProxiesAfterSwitch(false)
+    await handleProxySelection(group, name)
     return true
   })
   // 组测速并返回结果
@@ -3845,6 +4141,7 @@ function registerIpc(): void {
   // 立即对所有自动组做一次测速选优
   // 对所有自动组真正执行一次测速选优（并发受限，避免打满资源）
   ipcMain.handle('groups:autoBestAll', async () => {
+    if (pinnedNodeName()) return [{ ok: false, pinned: true, message: '节点已锁定，请先解除锁定' }]
     const st = loadSettings()
     // 开启组内/跨组合并智能选优时，交给原生引擎按合并池策略选出全局最快
     if ((st as any).smartPickGroup || (st as any).smartPickCross) {
@@ -3854,7 +4151,13 @@ function registerIpc(): void {
           await syncProxiesAfterSwitch(false)
           return [{ name: r.name, now: r.name, delay: Number(r.delay) || 0, type: 'smart', ok: true }]
         }
-      } catch { /* 原生引擎未运行时回退到下面的分组测速 */ }
+      } catch { /* 原生引擎不可用时由下面的桌面端选优执行 */ }
+      if (!isStudio) {
+        try {
+          const sp = await smartPickNow(true)
+          if (sp.ok && sp.name) return [{ name: sp.name, now: sp.name, delay: Number(sp.delay) || 0, type: 'smart', ok: true }]
+        } catch { /* 继续回退到自动组测速 */ }
+      }
     }
     const u = st.delayTestUrl || DEFAULT_DELAY_TEST_URL
     const tmo = Math.max(1, Number(st.delayTestTimeout) || 5) * 1000

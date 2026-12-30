@@ -1,6 +1,6 @@
 # iMrocket 功能矩阵
 
-> 对应版本：v2.0.8（2026-12-30）。只记录仓库里已有实现与可复跑验证的能力；“规划中”表示尚未实现，不当作已有功能宣传。
+> 对应版本：v2.0.9（2026-12-30）。只记录仓库里已有实现与可复跑验证的能力；“规划中”表示尚未实现，不当作已有功能宣传。
 
 ## 一、内核与网络
 
@@ -78,11 +78,11 @@
 | 系统级 VPN（Network Extension） | ⚠️ 未做 | TUN 通过管理员授权助手 + pf 实现，不是 NEPacketTunnelProvider |
 | 多内核并行 | 🚧 评估完成，未实施 | 见 `docs/MULTI-KERNEL-FEASIBILITY.md`（结论：短期不做，先做协议能力检测与一键切换） |
 | 72 小时真实长稳样本 | 🚧 进行中 | 采样器已接入原生常驻壳，真实 72h 样本随日常运行自动积累；目前尚无连续 72h 实测结论，见 `docs/SOAK-72H-STATUS.md` |
-| Windows / Linux TUN 模式 | ⚠️ 暂未开放 | 当前使用系统代理模式，界面明确提示；TUN 与 pf 断网保护仅 macOS 提供 |
+| Windows / Linux TUN 模式 | ⚠️ Windows 已接入待真机复核；Linux 暂未开放 | Windows 通过 UAC 提权隐藏包装器 + wintun.dll 托管 mihomo / sing-box，启动校验真实 TUN 虚拟网卡，退出/崩溃清理内核；Linux 仍使用系统代理。pf 断网保护仅 macOS 提供 |
 | 自定义外观配色 | ✅ 已收口 | 产品固定跟随系统浅/深色，不提供自定义配色；旧配色入口返回明确不支持提示，文档不再宣传 |
 | WebDAV 加密备份 | ✅ | `src/main/webdav.ts` + 设置页「WebDAV 加密备份」：用户自带 WebDAV 地址/账号/应用密码，强制至少 6 位备份口令，本机加密后 PUT 上传、GET 下载并复用备份恢复确认流程；`tests/webdav.test.cjs` 实测 Basic Auth / MKCOL / PUT / GET / 超限 / 加解密 |
 | 端到端加密云同步（iCloud / CloudKit） | 🚧 需 Apple 账号 | 当前不做自有云同步宣传；可用 WebDAV 加密备份自行同步 |
-| Windows / Linux 桌面版 | ✅ 已交付 | NSIS 安装包 / 便携 zip、AppImage / tar.gz / deb；系统代理接管与还原、应用内更新已接通，TUN 暂未开放 |
+| Windows / Linux 桌面版 | ✅ 已交付 | NSIS 安装包 / 便携 zip、AppImage / tar.gz / deb；系统代理接管与还原、应用内更新已接通；Windows TUN（UAC + wintun.dll）已接入待真机复核，Linux TUN 暂未开放 |
 | Android / HarmonyOS 版 | ⛔ 未开始 | 需要独立原生工程与系统 VPN 能力，见 `docs/CROSS-PLATFORM.md` |
 | 长尾协议（Juicity / Brook 等） | ⛔ 随包内核无出站 | ZeroTier / Mieru 已接入（订阅识别、校验、mihomo 配置实测、节点编辑）；Juicity / Brook 当前随包 mihomo / sing-box 无对应出站，导入时明确提示并跳过，不伪造支持 |
 
@@ -92,3 +92,7 @@
 - 隔离真机 E2E（临时 userData + 动态端口，不碰正在运行的代理）：`tests/e2e-flow-ledger.cjs`（流账本 / 体检 / MCP 闭环）、`tests/e2e-quit-cleanup.cjs`、`tests/e2e-kernel-update.cjs` 等。
 - 原生层 Swift 离线单测：`tests/native-shell-tests.swift`（76 项，含应用自更新与 release 清单/本机代理回退 19 项）；原生壳静态与集成约束：`tests/v150-native.test.cjs`。
 - 前端国际化：`tests/i18n-full.test.cjs`（中英切换不残留未翻译文案）。
+
+## v2.0.9 节点锁定
+
+- 手动选择具体节点即锁定固定 IP，锁定状态在主界面/原生界面/托盘可见，支持一键解除恢复智能选优。

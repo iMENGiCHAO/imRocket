@@ -30,6 +30,11 @@ module.exports = async function afterPackPlatform(context) {
     if (platform !== 'win32') fs.chmodSync(file, 0o755)
   }
 
+  if (platform === 'win32') {
+    const wintun = path.join(binDir, 'wintun.dll')
+    if (!fs.existsSync(wintun) || fs.statSync(wintun).size < 100 * 1024) throw new Error('[afterPack] 缺少 Windows TUN 依赖：wintun.dll')
+  }
+
   for (const name of ['imrocket-worker.cjs', 'imrocket-worker-preload.cjs', 'imrocket-mcp.cjs']) {
     const f = path.join(binDir, name)
     if (!fs.existsSync(f) || fs.statSync(f).size < 500) throw new Error(`[afterPack] 缺少或损坏资源：${name}`)

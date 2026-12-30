@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
-import { S, toast, loadProxies, loadSubs, toggleSortByPing, runGroupTest, delayRank } from '../state'
+import { S, toast, loadProxies, loadSubs, toggleSortByPing, runGroupTest, delayRank, pinnedNode, unpinNode, reloadSettingsQuiet } from '../state'
 import Icon from '../components/Icon.vue'
 import NavBar from '../components/NavBar.vue'
 import IosSelect from '../components/IosSelect.vue'
 
+const pinName = computed(() => pinnedNode())
 const hiddenGroups = computed<string[]>(() => Array.isArray((S.settings as any)?.hiddenGroups) ? (S.settings as any).hiddenGroups : [])
 const allGroups = computed(() => {
   const all = S.proxies?.proxies || {}
@@ -55,9 +56,7 @@ async function toggleSmartPick(key: 'smartPickGroup' | 'smartPickCross') {
   const next = !(S.settings as any)?.[key]
   try {
     S.settings = await window.api.setSettings({ [key]: next })
-    toast(key === 'smartPickGroup'
-      ? (next ? '已开启组内自动选优' : '已关闭组内自动选优')
-      : (next ? '已开启跨组合并选优' : '已关闭跨组合并选优'))
+    await loadProxies()
   } catch { toast('保存失败', true) }
 }
 
@@ -110,9 +109,12 @@ async function testGroup(name: string) {
 async function selectInGroup(group: string, name: string) {
   try {
     await window.api.selectGroup(group, name)
-    await loadProxies()
-    toast('已选择 ' + name)
+    await Promise.all([loadProxies(), reloadSettingsQuiet()])
   } catch { toast('切换失败', true) }
+}
+
+async function handleUnpin() {
+  await unpinNode()
 }
 
 async function addGroup() {
@@ -142,7 +144,9 @@ async function autoBestAllGroups() {
     const r = await window.api.autoBestAll()
     const okN = (r || []).filter((x: any) => x.ok).length
     await loadProxies()
-    toast(okN ? '已选优 ' + okN + ' 个分组' : '没有可用节点', !okN)
+    const pinnedMsg = (r || []).find((x: any) => x && x.pinned)?.message
+    if (pinnedMsg) toast(pinnedMsg, true)
+    else toast(okN ? '已选优 ' + okN + ' 个分组' : '没有可用节点', !okN)
   } catch (e: any) { toast('选优失败：' + (e.message || e), true) }
   testing.value = ''
 }
@@ -210,6 +214,14 @@ async function removeGroup(id: string) {
   <div class="section">
     <div class="section-header">智能选优</div>
     <div class="group smart-pick-card">
+      <div v-if="pinName" class="row smart-pick-pin">
+        <div class="icon" style="background:rgba(255,159,10,.16);color:#c26a00"><Icon name="shield" :size="18" /></div>
+        <div class="row-main">
+          <div class="row-title">已锁定节点：{{ pinName }}</div>
+          <div class="row-sub">锁定期间固定该 IP，不随组内/跨组网速自动跳转；解除后恢复智能选优</div>
+        </div>
+        <button class="btn btn-sm" @click="handleUnpin" aria-label="解除锁定">解除锁定</button>
+      </div>
       <div class="row">
         <div class="icon blue"><Icon name="bolt" :size="18" /></div>
         <div class="row-main">
@@ -238,8 +250,8 @@ async function removeGroup(id: string) {
         <button class="ios-switch" :class="{ on: !!S.settings?.sortByPing }" @click="toggleSortByPing" aria-label="根据 Ping 排序"></button>
       </div>
       <div class="row smart-pick-action">
-        <div class="row-main"><div class="row-sub">{{ (S.settings as any)?.smartPickGroup && (S.settings as any)?.smartPickCross ? '当前：组内 + 跨组同时开启，各组先选最快，主组再选全局最快' : ((S.settings as any)?.smartPickGroup ? '当前：仅组内选优' : ((S.settings as any)?.smartPickCross ? '当前：仅跨组合并选优' : '当前：未开启自动切换，可先手动选优一次')) }}</div></div>
-        <button class="btn btn-sm primary" :disabled="testing === '__all__'" @click="autoBestAllGroups" aria-label="立即智能选优">{{ testing === '__all__' ? '选优中…' : '立即智能选优' }}</button>
+        <div class="row-main"><div class="row-sub">{{ pinName ? '节点已锁定，解除锁定后才能自动选优' : ((S.settings as any)?.smartPickGroup && (S.settings as any)?.smartPickCross ? '当前：组内 + 跨组同时开启，各组先选最快，主组再选全局最快' : ((S.settings as any)?.smartPickGroup ? '当前：仅组内选优' : ((S.settings as any)?.smartPickCross ? '当前：仅跨组合并选优' : '当前：未开启自动切换，可先手动选优一次'))) }}</div></div>
+        <button class="btn btn-sm primary" :disabled="testing === '__all__' || !!pinName" @click="autoBestAllGroups" aria-label="立即智能选优">{{ testing === '__all__' ? '选优中…' : '立即智能选优' }}</button>
       </div>
     </div>
   </div>

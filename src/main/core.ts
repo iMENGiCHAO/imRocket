@@ -6,6 +6,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import { execFile, execFileSync, spawnSync } from 'node:child_process'
 import net from 'node:net'
+import os from 'node:os'
 import { notify } from './notify'
 import { assertTunSafe } from './tun-guard'
 import { guardScript } from './lifecycle-guard'
@@ -183,12 +184,12 @@ function startLifecycleGuard(corePid: number): void {
 }
 
 /** 提权内核的停止信号文件：普通用户可写，root 包装器只读检查，用于免管理员授权停止 TUN 内核 */
-export function stopFlagPath(): string {
+function stopFlagPath(): string {
   return path.join(coreHome(), 'core.stop')
 }
 
 /** 提权内核的 PID 文件（包装器以 root 写入，普通用户可读） */
-export function elevatedPidPath(): string {
+function elevatedPidPath(): string {
   return path.join(coreHome(), 'core-elevated.pid')
 }
 
@@ -197,28 +198,212 @@ export function elevatedLogPath(): string {
   return path.join(coreHome(), 'core-elevated.log')
 }
 
-export function readElevatedLogTail(max = 360): string {
-  try {
-    const text = fs.readFileSync(elevatedLogPath(), 'utf-8').trim()
-    if (!text) return ''
-    const line = text.split('\n').filter(Boolean).slice(-6).join(' | ')
-    return line.slice(-max)
-  } catch { return '' }
+/** 读取提权内核日志文本：macOS 合并写入 core-elevated.log；Windows 分别落 wrapper / stderr / stdout 三个文件 */
+function readElevatedLogText(): string {
+  const files = process.platform === 'win32'
+    ? [elevatedLogPath(), path.join(coreHome(), 'core-elevated.err.log'), path.join(coreHome(), 'core-elevated.out.log')]
+    : [elevatedLogPath()]
+  const parts: string[] = []
+  for (const f of files) {
+    try {
+      const text = fs.readFileSync(f, 'utf-8').trim()
+      if (text) parts.push(text)
+    } catch { /* 文件不存在或不可读 */ }
+  }
+  return parts.join('\n')
+}
+
+function readElevatedLogTail(max = 360): string {
+  const text = readElevatedLogText().trim()
+  if (!text) return ''
+  const line = text.split('\n').filter(Boolean).slice(-6).join(' | ')
+  return line.slice(-max)
 }
 
 /** 把提权内核原始日志归档到 coreState.logs（供日志页/诊断包查看），不拼接进 toast 文案 */
 function archiveElevatedLog(reason: string): string {
   let tail = ''
-  try {
-    const text = fs.readFileSync(elevatedLogPath(), 'utf-8').trim()
-    if (text) {
-      const lines = text.split('\n').filter(Boolean).slice(-30)
-      tail = lines.slice(-4).join(' | ')
-      pushLog('[tun] ' + reason)
-      for (const line of lines) pushLog('[tun-log] ' + line.slice(0, 600))
-    }
-  } catch { /* 无日志 */ }
+  const text = readElevatedLogText().trim()
+  if (text) {
+    const lines = text.split('\n').filter(Boolean).slice(-30)
+    tail = lines.slice(-4).join(' | ')
+    pushLog('[tun] ' + reason)
+    for (const line of lines) pushLog('[tun-log] ' + line.slice(0, 600))
+  }
   return tail
+}
+
+/** Windows 提权内核依赖 wintun.dll：随包放在 resources/bin，内核被更新到用户目录时自动拷贝一份到同目录 */
+function ensureWintunDll(bin: string): void {
+  if (process.platform !== 'win32') return
+  const targetDir = path.dirname(bin)
+  const target = path.join(targetDir, 'wintun.dll')
+  if (fs.existsSync(target)) return
+  const candidates = [
+    path.join(process.resourcesPath || '', 'bin', 'wintun.dll'),
+    path.join(coreHome(), 'wintun.dll'),
+    path.join(process.cwd(), 'resources', 'bin', 'wintun-x64.dll'),
+    path.resolve(__dirname, '../../resources/bin/wintun-x64.dll')
+  ].filter(Boolean)
+  const src = candidates.find((p) => !!(p && p !== target && fs.existsSync(p)))
+  if (!src) throw new Error('缺少 wintun.dll（Windows TUN 虚拟网卡组件），请重新安装 iMrocket 后再试')
+  try {
+    fs.mkdirSync(targetDir, { recursive: true })
+    fs.copyFileSync(src, target)
+  } catch (e: any) {
+    throw new Error('准备 wintun.dll 失败：' + String((e && e.message) || e))
+  }
+}
+
+/** 列出当前系统上处于启用状态的 TUN 虚拟网卡（用于确认 Windows TUN 真正创建成功，而不是仅配置字段为 true） */
+function listWindowsTunIfaces(): string[] {
+  if (process.platform !== 'win32') return []
+  const names = new Set<string>()
+  try {
+    for (const [name, addrs] of Object.entries(os.networkInterfaces())) {
+      if (/mihomo|sing-box|wintun/i.test(name)) names.add(name)
+      if ((addrs || []).some((a) => /^(198\.(18|19)\.|172\.19\.)/.test(String(a.address || '')))) names.add(name)
+    }
+  } catch { /* 无网络接口信息时继续用 PowerShell 探测 */ }
+  try {
+    // PowerShell 输出统一走 UTF-8 Base64，避开中文 Windows 默认代码页导致网卡名乱码
+    const script = "Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' -and ($_.InterfaceDescription -match 'Wintun' -or $_.Name -match 'Mihomo|sing-box') } | ForEach-Object { [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$_.Name)) }"
+    const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf-8', timeout: 3500, windowsHide: true })
+    for (const raw of String(out || '').split(/\r?\n/).map((x) => x.trim()).filter(Boolean)) {
+      try { names.add(Buffer.from(raw, 'base64').toString('utf-8')) } catch { /* 忽略单行解码失败 */ }
+    }
+  } catch { /* PowerShell 不可用时由 os.networkInterfaces 兜底 */ }
+  return Array.from(names)
+}
+
+function psSingleQuote(s: string): string {
+  return "'" + String(s).replace(/'/g, "''") + "'"
+}
+
+export interface WindowsElevatedWrapperOpts {
+  bin: string
+  home: string
+  config: string
+  appPid: number
+  stopFile: string
+  pidFile: string
+  wrapperPidFile: string
+  exitFile: string
+  logFile: string
+  errLog: string
+  outLog: string
+  kernel: KernelKind
+  killPids?: number[]
+}
+
+/** 生成 Windows 提权包装脚本：管理员会话内启动内核、写 PID、监听停止文件/主进程退出并清理 */
+export function buildWindowsElevatedWrapperScript(opts: WindowsElevatedWrapperOpts): string {
+  const q = psSingleQuote
+  const rawArgs = kernelRunArgs(opts.kernel, opts.home, opts.config)
+  const argLine = rawArgs.map((a) => (a.startsWith('-') || !/[\\/\s]/.test(a) ? a : '"' + a.replace(/"/g, '\\"') + '"')).join(' ')
+  const kill = (opts.killPids || []).filter((n) => Number.isInteger(n) && n > 0)
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    "$ProgressPreference = 'SilentlyContinue'",
+    `$bin = ${q(opts.bin)}`,
+    `$coreHome = ${q(opts.home)}`,
+    `$appPid = ${Number(opts.appPid) || 0}`,
+    `$stop = ${q(opts.stopFile)}`,
+    `$pidfile = ${q(opts.pidFile)}`,
+    `$wrapperPid = ${q(opts.wrapperPidFile)}`,
+    `$exitFile = ${q(opts.exitFile)}`,
+    `$log = ${q(opts.logFile)}`,
+    `$errLog = ${q(opts.errLog)}`,
+    `$outLog = ${q(opts.outLog)}`,
+    `$argLine = ${q(argLine)}`,
+    "$id = [Security.Principal.WindowsIdentity]::GetCurrent()",
+    "$pr = New-Object Security.Principal.WindowsPrincipal -ArgumentList $id",
+    "if (-not $pr.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { try { Add-Content -LiteralPath $log -Value '[wrapper] not elevated, abort' -Encoding UTF8 } catch {}; exit 97 }",
+    "function Write-WLog([string]$m) { try { Add-Content -LiteralPath $log -Value ('[' + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + '] ' + $m) -Encoding UTF8 } catch {} }",
+    'Write-WLog "[wrapper] elevated pid=$PID launching $bin"',
+    "try { Set-Content -LiteralPath $wrapperPid -Value $PID -Encoding ASCII } catch {}",
+    "if (Test-Path -LiteralPath $stop) { Remove-Item -LiteralPath $stop -Force -ErrorAction SilentlyContinue; Remove-Item -LiteralPath $pidfile -Force -ErrorAction SilentlyContinue; Write-WLog '[wrapper] stop requested before start'; exit 0 }",
+    `$killIds = @(${kill.join(',')})`,
+    "foreach ($oldPid in $killIds) { if ($oldPid -gt 0 -and $oldPid -ne $PID) { try { Stop-Process -Id $oldPid -Force -ErrorAction SilentlyContinue } catch {} } }",
+    "try { Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { ($_.Name -like 'mihomo*' -or $_.Name -like 'sing-box*') -and $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.ToLower().Contains($coreHome.ToLower()) } | ForEach-Object { try { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } catch {} } } catch {}",
+    "Start-Sleep -Milliseconds 350",
+    "if (Test-Path -LiteralPath $stop) { Remove-Item -LiteralPath $stop -Force -ErrorAction SilentlyContinue; Remove-Item -LiteralPath $pidfile -Force -ErrorAction SilentlyContinue; Write-WLog '[wrapper] stop requested before start'; exit 0 }",
+    "Remove-Item -LiteralPath $pidfile -Force -ErrorAction SilentlyContinue",
+    "Remove-Item -LiteralPath $outLog -Force -ErrorAction SilentlyContinue",
+    "Remove-Item -LiteralPath $errLog -Force -ErrorAction SilentlyContinue",
+    "try {",
+    "  $p = Start-Process -FilePath $bin -ArgumentList $argLine -WorkingDirectory (Split-Path -Parent $bin) -RedirectStandardOutput $outLog -RedirectStandardError $errLog -PassThru -WindowStyle Hidden",
+    "} catch {",
+    "  Write-WLog ('[wrapper] start failed: ' + $_.Exception.Message)",
+    "  try { Set-Content -LiteralPath $exitFile -Value 'start-failed' -Encoding ASCII } catch {}",
+    "  exit 1",
+    "}",
+    "try { Set-Content -LiteralPath $pidfile -Value $p.Id -Encoding ASCII } catch {}",
+    'Write-WLog "[wrapper] kernel started pid=$($p.Id)"',
+    "while (-not $p.HasExited) {",
+    "  Start-Sleep -Milliseconds 300",
+    "  if (Test-Path -LiteralPath $stop) { break }",
+    "  if ($appPid -gt 0 -and -not (Get-Process -Id $appPid -ErrorAction SilentlyContinue)) { break }",
+    "}",
+    "if (-not $p.HasExited) { try { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } catch {} }",
+    "try { [void]$p.WaitForExit(3000) } catch {}",
+    "Remove-Item -LiteralPath $stop -Force -ErrorAction SilentlyContinue",
+    "Remove-Item -LiteralPath $pidfile -Force -ErrorAction SilentlyContinue",
+    "try { Set-Content -LiteralPath $exitFile -Value 'exited' -Encoding ASCII } catch {}",
+    "Write-WLog '[wrapper] kernel stopped'",
+    "exit 0"
+  ].join('\r\n')
+}
+
+/** 通过 Windows UAC 拉起隐藏的管理员 PowerShell（用 EncodedCommand 传脚本，避免落地可被篡改的提权脚本） */
+function runWindowsElevation(script: string, timeoutMs = 120000): Promise<string> {
+  const b64 = Buffer.from(script, 'utf16le').toString('base64')
+  const launcher = [
+    "$ErrorActionPreference = 'Stop'",
+    "try {",
+    `  $p = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-NonInteractive','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-EncodedCommand','${b64}') -Verb RunAs -WindowStyle Hidden -PassThru`,
+    "  [Console]::Out.WriteLine('IMROCKET_UAC_OK:' + $p.Id)",
+    "} catch {",
+    "  [Console]::Out.WriteLine('IMROCKET_UAC_ERR:' + $_.Exception.Message)",
+    "  exit 1",
+    "}"
+  ].join('\r\n')
+  return new Promise((resolve, reject) => {
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', launcher], { timeout: timeoutMs, windowsHide: true, maxBuffer: 1024 * 1024 }, (err, stdout, stderr) => {
+      const out = String(stdout || '').trim()
+      const detail = (out + ' ' + String(stderr || '')).trim()
+      if (!err && /IMROCKET_UAC_OK:/.test(out)) { resolve(out); return }
+      if (/cancel|canceled|cancelled|取消|拒绝|declined|denied/i.test(detail)) {
+        reject(new Error('已取消管理员授权（Windows UAC 确认框）'))
+        return
+      }
+      reject(new Error('请求 Windows 管理员授权失败：' + (detail || String((err && err.message) || err || '未知错误'))))
+    })
+  })
+}
+
+async function launchWindowsElevatedCore(bin: string, home: string, config: string, killPids: number[]): Promise<void> {
+  ensureWintunDll(bin)
+  elevatedJobSubmitted = true
+  const wrapperPidFile = path.join(home, 'core-elevated-wrapper.pid')
+  const exitFile = path.join(home, 'core-elevated.exit')
+  for (const f of [stopFlagPath(), elevatedPidPath(), wrapperPidFile, exitFile, path.join(home, 'core-elevated.out.log'), path.join(home, 'core-elevated.err.log')]) {
+    try { fs.rmSync(f, { force: true }) } catch { /* 忽略 */ }
+  }
+  const script = buildWindowsElevatedWrapperScript({
+    bin, home, config, appPid: process.pid,
+    stopFile: stopFlagPath(), pidFile: elevatedPidPath(), wrapperPidFile, exitFile,
+    logFile: elevatedLogPath(), errLog: path.join(home, 'core-elevated.err.log'), outLog: path.join(home, 'core-elevated.out.log'),
+    kernel: kernelKind, killPids
+  })
+  pushLog('[tun] 请求 Windows 管理员授权（UAC）启动 TUN 内核')
+  try {
+    await runWindowsElevation(script)
+  } catch (e) {
+    try { fs.mkdirSync(home, { recursive: true }); fs.writeFileSync(stopFlagPath(), String(Date.now())) } catch { /* 忽略 */ }
+    try { await stopCoreElevated({ allowPrompt: false, waitMs: 1800 }) } catch { /* 忽略 */ }
+    throw e
+  }
 }
 
 /** 读取进程真实 uid（用于确认提权内核确实是 root，而不是落在用户域的假提权） */
@@ -390,11 +575,14 @@ export function isMihomoCoreCommand(cmd: string): boolean {
 function windowsCoreProcesses(): Array<{ pid: number; cmd: string }> {
   if (process.platform !== 'win32') return []
   try {
-    const script = 'Get-CimInstance Win32_Process | Where-Object { $_.Name -like "mihomo*" -or $_.Name -like "sing-box*" } | ForEach-Object { "$($_.ProcessId)|$($_.CommandLine)" }'
+    // 每行用 UTF-8 Base64 回传：中文用户名/路径在 PowerShell 5.1 默认代码页下也不会乱码
+    const script = 'Get-CimInstance Win32_Process | Where-Object { ($_.Name -like "mihomo*" -or $_.Name -like "sing-box*") -and $_.CommandLine } | ForEach-Object { [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$_.ProcessId + "|" + [string]$_.CommandLine)) }'
     const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf-8', timeout: 8000, windowsHide: true })
     const list: Array<{ pid: number; cmd: string }> = []
-    for (const raw of String(out || '').split(/\r?\n/)) {
-      const m = raw.trim().match(/^(\d+)\|(.+)$/)
+    for (const raw of String(out || '').split(/\r?\n/).map((x) => x.trim()).filter(Boolean)) {
+      let line = ''
+      try { line = Buffer.from(raw, 'base64').toString('utf-8') } catch { continue }
+      const m = line.match(/^(\d+)\|(.+)$/)
       if (m) list.push({ pid: Number(m[1]), cmd: m[2] })
     }
     return list
@@ -456,6 +644,11 @@ function waitPidsGone(pids: number[], timeoutMs = 1500): Promise<boolean> {
 /** 清理本应用遗留内核：同用户进程直接结束；旧版以管理员身份运行的内核才请求一次管理员授权。
  * deferRoot=true 时只返回 root 进程 PID，由调用方合并进同一次管理员授权命令里清理（避免连弹两次密码框）。 */
 async function reclaimStaleCores(stale: StaleCoreProc[], deferRoot = false): Promise<number[]> {
+  if (process.platform === 'win32') {
+    const pids = stale.map((p) => p.pid).filter((n) => Number.isInteger(n) && n > 0)
+    // Windows 旧内核可能以管理员身份运行：交给即将拉起的 UAC 包装器一并结束，避免普通权限杀不掉
+    if (deferRoot) return pids
+  }
   const sameUser = stale.filter((p) => p.uid !== 0)
   if (sameUser.length) {
     pushLog('[core] 清理同用户遗留内核 PID: ' + sameUser.map((p) => p.pid).join(' '))
@@ -866,7 +1059,7 @@ export async function startCoreElevated(opts?: { skipGuard?: boolean }): Promise
 }
 
 async function doStartCoreElevated(opts?: { skipGuard?: boolean }): Promise<void> {
-  if (process.platform !== 'darwin') throw new Error('TUN 模式当前仅支持 macOS；Windows / Linux 请使用系统代理模式。')
+  if (process.platform !== 'darwin' && process.platform !== 'win32') throw new Error('TUN 模式当前支持 macOS / Windows；Linux 请使用系统代理模式。')
   if (child) return
   if (coreState.running && !child) return
   const bin = coreBin()
@@ -891,7 +1084,12 @@ async function doStartCoreElevated(opts?: { skipGuard?: boolean }): Promise<void
   coreState.pid = 0
   elevatedJobSubmitted = false
   const utunsBefore = process.platform === 'darwin' ? listUtunDevices() : []
+  const winTunBefore = process.platform === 'win32' ? new Set(listWindowsTunIfaces()) : new Set<string>()
   for (const f of [stopFlagPath(), elevatedPidPath(), elevatedLogPath()]) { try { fs.rmSync(f, { force: true }) } catch { /* 忽略 */ } }
+  if (process.platform === 'win32') {
+    // Windows：UAC 拉起隐藏管理员 PowerShell 包装器，由它启动内核并监听 stop 文件/主程序退出
+    await launchWindowsElevatedCore(bin, coreHome(), configPath(), deferredRoot)
+  } else {
   // v1.0：优先走持久化特权助手（首次安装弹一次管理员授权，之后免密）；未打包/无助手/助手不可用时回退旧 wrapper
   let helper = false
   try {
@@ -934,23 +1132,36 @@ async function doStartCoreElevated(opts?: { skipGuard?: boolean }): Promise<void
       throw e
     }
   }
+  }
   // 只认包装器写出的 root 内核 PID 文件，避免把同目录的普通内核误当提权内核；
   // 高负载宿主上 fork/exec mihomo 可能要 5–10 秒：轮询 30 秒，期间不反复同步 ps，超时才扫一次兜底
   const t0 = Date.now()
+  const winExitFile = path.join(coreHome(), 'core-elevated.exit')
   while (Date.now() - t0 < ELEVATED_PID_WAIT_MS) {
     coreState.pid = readElevatedPid()
     if (coreState.pid > 0) break
+    if (process.platform === 'win32' && fs.existsSync(winExitFile)) break
     await new Promise((r) => setTimeout(r, 200))
   }
   if (coreState.pid <= 0) coreState.pid = findCorePid(bin, coreHome(), true)
-  // 双保险：即使 launchd 作业意外落到用户域，也绝不把它当提权内核继续跑
+  if (coreState.pid <= 0 && process.platform === 'win32') coreState.pid = findCorePid(bin, coreHome(), false)
+  // 双保险：macOS 校验 uid=0；Windows 校验命令行确实指向本应用内核与数据目录
   if (coreState.pid > 0) {
+    if (process.platform === 'win32') {
+      if (!pidIsElevatedCore(coreState.pid)) {
+        archiveElevatedLog('提权内核 PID 校验失败 pid=' + coreState.pid)
+        coreState.lastError = conciseTunError('内核未以管理员权限运行 pid=' + coreState.pid)
+        await stopCoreElevated({ allowPrompt: false, waitMs: 1500 })
+        throw new Error(coreState.lastError)
+      }
+    } else {
     const uid = pidUid(coreState.pid)
     if (uid > 0) {
       archiveElevatedLog('提权内核实际 uid=' + uid + '，不是 root，已中止')
       coreState.lastError = conciseTunError('内核未以管理员权限运行 uid=' + uid)
       await stopCoreElevated({ allowPrompt: false, waitMs: 1500 })
       throw new Error(coreState.lastError)
+    }
     }
   }
   const alive = (): boolean => coreState.pid > 0 && isPidAlive(coreState.pid)
@@ -972,24 +1183,30 @@ async function doStartCoreElevated(opts?: { skipGuard?: boolean }): Promise<void
     while (true) {
       if (kernelKind === 'singbox') {
         // sing-box 的 clash_api /configs 不返回 tun 与 mixed 端口（实测恒为 tun=null、mixed-port=0），
-        // 改为校验：进程存活 + 混合端口真实监听 + 新 utun 设备出现（TUN 入站启动失败时进程会直接退出）。
+        // 改为校验：进程存活 + 混合端口真实监听 + 新 TUN 网卡出现（TUN 入站启动失败时进程会直接退出）。
         if (!alive()) {
           verifyErr = 'sing-box 进程已退出'
         } else {
           const portOk = await portListening(mixedPortValue)
-          const utunsNow = process.platform === 'darwin' ? listUtunDevices() : []
-          const newUtun = utunsNow.find((x) => !utunsBefore.includes(x)) || ''
-          if (portOk && newUtun) { verifyErr = ''; break }
+          const newIface = process.platform === 'win32'
+            ? (listWindowsTunIfaces().find((x) => !winTunBefore.has(x)) || '')
+            : (process.platform === 'darwin' ? (listUtunDevices().find((x) => !utunsBefore.includes(x)) || '') : '')
+          const tunUp = !!newIface
+          if (portOk && tunUp) { verifyErr = ''; break }
           if (!portOk) verifyErr = 'sing-box 已启动但混合代理端口未监听（期望 ' + mixedPortValue + '）'
-          else verifyErr = 'sing-box 已启动但尚未创建 utun 设备（TUN 未真正生效）'
+          else verifyErr = process.platform === 'win32'
+            ? 'sing-box 已启动但尚未创建 Windows TUN 虚拟网卡（TUN 未真正生效）'
+            : 'sing-box 已启动但尚未创建 utun 设备（TUN 未真正生效）'
         }
       } else {
         try {
           const live = await apiGet('/configs', 2500)
           const tunOn = !!(live && live.tun && live.tun.enable === true)
           const mp = Number(live && (live['mixed-port'] ?? live.mixedPort ?? 0))
-          if (tunOn && mp === mixedPortValue) { verifyErr = ''; break }
+          const winTunUp = process.platform !== 'win32' || listWindowsTunIfaces().some((x) => !winTunBefore.has(x))
+          if (tunOn && mp === mixedPortValue && winTunUp) { verifyErr = ''; break }
           if (!tunOn) verifyErr = 'mihomo 已启动但 TUN 未真正启用（tun.enable=false）'
+          else if (!winTunUp) verifyErr = 'mihomo 已启动但尚未创建 Windows TUN 虚拟网卡（TUN 未真正生效，请检查 wintun.dll 与管理员权限）'
           else verifyErr = '代理端口未按预期监听（期望 ' + mixedPortValue + '，实际 ' + mp + '）'
         } catch (e: any) {
           verifyErr = '读取运行配置失败：' + String((e && e.message) || e)
@@ -1021,6 +1238,16 @@ async function doStartCoreElevated(opts?: { skipGuard?: boolean }): Promise<void
 export function pidIsElevatedCore(pid: number): boolean {
   if (!(Number.isFinite(pid) && pid > 0)) return false
   if (!isPidAlive(pid)) return false
+  if (process.platform === 'win32') {
+    try {
+      const hit = windowsCoreProcesses().find((p) => p.pid === pid)
+      if (!hit) return false
+      const cmd = normalizeWinCmd(hit.cmd).toLowerCase()
+      const bin = normalizeWinCmd(coreBin()).toLowerCase()
+      const home = normalizeWinCmd(coreHome()).replace(/[\\/]+$/, '').toLowerCase()
+      return cmd.startsWith(bin + ' ') && (!home || cmd.includes(home))
+    } catch { return false }
+  }
   if (pidUid(pid) !== 0) return false
   try {
     const cmd = execFileSync('/bin/ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf-8' }).trim()
@@ -1040,7 +1267,10 @@ export function pidIsElevatedCore(pid: number): boolean {
 function readElevatedPid(): number {
   try {
     const pid = Number(fs.readFileSync(elevatedPidPath(), 'utf-8').trim())
-    return Number.isFinite(pid) && pid > 0 && pidIsElevatedCore(pid) ? pid : 0
+    if (!Number.isFinite(pid) || pid <= 0) return 0
+    // Windows 轮询阶段先用轻量存活判断，避免每 200ms 启动一次 PowerShell 查命令行；拿到 PID 后再统一校验
+    if (process.platform === 'win32') return isPidAlive(pid) ? pid : 0
+    return pidIsElevatedCore(pid) ? pid : 0
   } catch { return 0 }
 }
 
@@ -1079,12 +1309,12 @@ function findCorePid(bin: string, home?: string, rootOnly = false): number {
 function findCorePidWindows(bin: string, home?: string, rootOnly = false): number {
   if (rootOnly) return 0
   const wantBin = normalizeWinCmd(bin).toLowerCase()
+  const homeKey = home ? normalizeWinCmd(home).replace(/[\\/]+$/, '').toLowerCase() : ''
   for (const p of windowsCoreProcesses()) {
-    const cmd = normalizeWinCmd(p.cmd)
-    if (!cmd.toLowerCase().startsWith(wantBin + ' ')) continue
-    const m = cmd.match(/\s-d\s+(?:"([^"]+)"|(\S+))/i)
-    const found = m ? (m[1] || m[2] || '') : ''
-    if (found && home && found.trim().replace(/[\\/]+$/, '').toLowerCase() !== home.replace(/[\\/]+$/, '').toLowerCase()) continue
+    // normalizeWinCmd 已去掉引号：路径即使带空格也能整段匹配（mihomo 用 -d / sing-box 用 -D）
+    const cmd = normalizeWinCmd(p.cmd).toLowerCase()
+    if (!cmd.startsWith(wantBin + ' ')) continue
+    if (homeKey && !cmd.includes(' -d ' + homeKey)) continue
     if (p.pid > 0) return p.pid
   }
   return 0
@@ -1114,9 +1344,10 @@ export async function setTunLive(enable: boolean, stack?: string): Promise<boole
 /** 停止提权内核：优先写 core.stop 信号让 root 包装器免授权收尾；只有包装器失联且允许时才回退到管理员 kill。
  * 退出流程（before-quit）应传 allowPrompt:false —— 主程序退出后包装器也会凭 APP PID 消失自动清理。 */
 export async function stopCoreElevated(opts?: { allowPrompt?: boolean; waitMs?: number }): Promise<void> {
-  if (process.platform !== 'darwin') return
+  if (process.platform !== 'darwin' && process.platform !== 'win32') return
   // 普通内核模式（未提权）且没有提权启动记录时直接返回：不能清 child/状态，否则随后 stopCore() 会丢掉子进程句柄造成残留
   if (!isElevatedRunning() && !elevatedStarted && !elevatedJobSubmitted && !helperBackend) return
+  if (process.platform === 'win32') { await stopCoreElevatedWindows(opts); return }
   // 持久化助手优先：通过 socket 收尾内核并解除 pf 断网保护，0 弹窗
   if (helperBackend) {
     try {
@@ -1155,6 +1386,40 @@ export async function stopCoreElevated(opts?: { allowPrompt?: boolean; waitMs?: 
       await adminRun(stopCmd, ADMIN_PROMPTS.cleanup)
       gone = await waitPidsGone([pid], 1500)
     } catch { /* 用户拒绝授权，由调用方决定是否提示 */ }
+  }
+  elevatedStarted = false
+  elevatedJobSubmitted = false
+  coreState.running = false
+  coreState.pid = 0
+  child = null
+  stopLifecycleGuard()
+}
+
+async function stopCoreElevatedWindows(opts?: { allowPrompt?: boolean; waitMs?: number }): Promise<void> {
+  const candidate = readElevatedPid() || (coreState.pid > 0 && coreState.pid !== (child && child.pid) ? coreState.pid : 0)
+  const pid = candidate > 0 && pidIsElevatedCore(candidate) ? candidate : 0
+  intentionalStop = true
+  try { fs.writeFileSync(stopFlagPath(), String(Date.now())) } catch { /* 忽略 */ }
+  let gone = pid > 0 ? await waitPidsGone([pid], opts?.waitMs ?? 4000) : true
+  if (pid <= 0) {
+    // 包装器刚提交还没写出 PID：等它看到 stop 文件后自行退出并清理
+    const t0 = Date.now()
+    const wait = Math.min(opts?.waitMs ?? 1500, 2000)
+    while (fs.existsSync(stopFlagPath()) && Date.now() - t0 < wait) await new Promise((r) => setTimeout(r, 100))
+    gone = !fs.existsSync(stopFlagPath())
+  }
+  if (!gone && opts?.allowPrompt !== false && pid > 0) {
+    // 兜底：包装器异常时通过一次 UAC 强制结束内核
+    try {
+      await runWindowsElevation(`try { Stop-Process -Id ${pid} -Force -ErrorAction SilentlyContinue } catch {}`)
+      gone = await waitPidsGone([pid], 1500)
+    } catch { /* 用户拒绝授权，由调用方决定是否提示 */ }
+  }
+  if (gone) {
+    const home = coreHome()
+    for (const f of [stopFlagPath(), elevatedPidPath(), path.join(home, 'core-elevated-wrapper.pid'), path.join(home, 'core-elevated.exit'), path.join(home, 'core-elevated.out.log'), path.join(home, 'core-elevated.err.log')]) {
+      try { fs.rmSync(f, { force: true }) } catch { /* 忽略 */ }
+    }
   }
   elevatedStarted = false
   elevatedJobSubmitted = false
@@ -1262,7 +1527,7 @@ function runSingboxCheckIn(homeDir: string, cfgFile: string): string | null {
 }
 
 /** 用真实内核校验已生成配置（mihomo -t / sing-box check）；返回 null 表示可启动，否则返回错误文本 */
-export function validateConfig(kernel: KernelKind = kernelKind): string | null {
+function validateConfig(kernel: KernelKind = kernelKind): string | null {
   const bin = coreBin(kernel)
   if (!fs.existsSync(bin)) return kernel === 'singbox' ? 'sing-box 内核二进制不存在' : '内核二进制不存在'
   return kernel === 'singbox' ? runSingboxCheck(configPath(kernel)) : runMihomoTest(configPath(kernel))

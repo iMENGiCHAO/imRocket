@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://github.com/iMENGiCHAO/imRocket/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/iMENGiCHAO/imRocket/actions/workflows/ci.yml/badge.svg"></a>
-  <img alt="Release" src="https://img.shields.io/badge/release-v2.0.8-1D9BF0">
+  <img alt="Release" src="https://img.shields.io/badge/release-v2.0.9-1D9BF0">
   <img alt="macOS" src="https://img.shields.io/badge/macOS-13%2B-111111?logo=apple&logoColor=white">
   <img alt="Windows" src="https://img.shields.io/badge/Windows-10%2F11-0078D4?logo=windows&logoColor=white">
   <img alt="Linux" src="https://img.shields.io/badge/Linux-x64-FCC624?logo=linux&logoColor=black">
@@ -32,9 +32,9 @@
 
 | 平台 | 架构 | 安装包 |
 | --- | --- | --- |
-| **macOS 13+** | Universal（Intel + Apple Silicon） | [iMrocket-2.0.8-universal.dmg](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.8-universal.dmg) |
-| **Windows 10/11** | x64 | [安装包 setup.exe](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.8-win-x64-setup.exe) · [便携版 zip](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.8-win-x64.zip) |
-| **Linux** | x64 | [AppImage](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.8-linux-x86_64.AppImage) · [deb](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.8-linux-amd64.deb) · [tar.gz](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.8-linux-x64.tar.gz) |
+| **macOS 13+** | Universal（Intel + Apple Silicon） | [iMrocket-2.0.9-universal.dmg](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.9-universal.dmg) |
+| **Windows 10/11** | x64 | [安装包 setup.exe](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.9-win-x64-setup.exe) · [便携版 zip](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.9-win-x64.zip) |
+| **Linux** | x64 | [AppImage](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.9-linux-x86_64.AppImage) · [deb](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.9-linux-amd64.deb) · [tar.gz](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.9-linux-x64.tar.gz) |
 
 安装提示：
 
@@ -74,7 +74,7 @@
 - **启动即用，退出还原**：启动自动连接并按规则分流；临时接管系统代理前先快照原设置（macOS 各网络服务 / Windows 注册表 / Linux GNOME gsettings），退出、关闭窗口、崩溃或强杀后自动恢复，不把系统留在失效代理上。
 - **双内核可选**：默认 mihomo，可切换 sing-box；事务式切换失败自动回滚，旧内核端口彻底让出。
 - **原生效率**：macOS 原生「连接」页、⌘K 命令面板、全局快捷键；Windows / Linux 桌面端提供完整主窗口与高级工具箱。
-- **TUN 与断网保护**：macOS 支持持久化特权助手（一次授权免密启停）+ pf 断网保护 + 系统代理漂移自愈；Windows / Linux 当前使用系统代理模式（TUN 暂未开放，界面会明确提示）。
+- **TUN 与断网保护**：macOS 支持持久化特权助手（一次授权免密启停）+ pf 断网保护 + 系统代理漂移自愈；Windows 通过系统管理员授权（UAC）+ `wintun.dll` 接入 TUN，Linux 当前使用系统代理模式。
 - **应用与内核自动更新**：启动后自动巡检并在主窗口提示新版本；macOS 应用内下载 DMG 校验替换，Windows 下载 zip 由辅助脚本覆盖安装并重启，Linux AppImage 原位替换重启；内核更新安装到用户目录，免管理员授权，失败自动回滚。
 
 ### 节点、订阅与稳定出口
@@ -110,7 +110,7 @@
 | 智能节点优选与固定节点 | ✅ | ✅ | ✅ |
 | 应用内自动更新 | ✅ DMG | ✅ zip | ✅ AppImage |
 | 内核独立更新与回滚 | ✅ | ✅ | ✅ |
-| TUN 模式与 pf 断网保护 | ✅ | — | — |
+| TUN 模式与 pf 断网保护 | ✅ | Windows TUN 已接入（待真机复核）；pf 断网保护仅 macOS | — |
 
 ## 性能实测
 

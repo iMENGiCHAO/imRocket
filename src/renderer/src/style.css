@@ -136,8 +136,8 @@
   --hc-d-line: rgba(255, 255, 255, 0.35);
   --home-tool: #7F7F7F;
   --mac-ctl-safe: 76px;
-  --side-w: 228px;
-  --topbar-h: 52px;
+  --side-w: 208px;
+  --topbar-h: 46px;
 }
 
 :root[data-theme="light"] {
@@ -377,7 +377,7 @@ a { color: var(--blue); text-decoration: none; }
 .mac-topbar {
   position: relative;
   flex: none;
-  height: 52px;
+  height: 46px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -506,14 +506,14 @@ a { color: var(--blue); text-decoration: none; }
   border-right-color: transparent;
 }
 .ws-inner { width: var(--side-w); height: 100%; display: flex; flex-direction: column; }
-.ws-brand { display: flex; align-items: center; gap: 10px; padding: 14px 14px 8px; flex: none; }
-.ws-logo-img { width: 32px; height: 32px; border-radius: 8px; flex: none; display: block; object-fit: contain; }
+.ws-brand { display: flex; align-items: center; gap: 10px; padding: 12px 14px 8px; flex: none; }
+.ws-logo-img { width: 30px; height: 30px; border-radius: 8px; flex: none; display: block; object-fit: contain; }
 .sr-logo-img { width: 44px; height: 44px; border-radius: 10px; flex: none; display: block; object-fit: contain; }
 .sr-logo-hero { width: 32px; height: 32px; border-radius: 8px; flex: 0 0 32px; display: block; object-fit: contain; }
 .sr-logo-empty { width: 52px; height: 52px; border-radius: 12px; display: block; object-fit: contain; }
 .ws-brand-txt { display: flex; flex-direction: column; min-width: 0; gap: 1px; }
 .ws-name { font-size: 14px; font-weight: 700; letter-spacing: -0.01em; color: var(--label); line-height: 1.25; }
-.ws-sub { font-size: 11px; color: var(--secondary); line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 156px; }
+.ws-sub { font-size: 10.5px; color: var(--secondary); line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 128px; }
 .ws-scroll {
   flex: 1;
   min-height: 0;
@@ -1708,3 +1708,14 @@ textarea.field { max-width: 100%; width: 100%; box-sizing: border-box; }
 
 .section > .segmented { margin-left: 0; margin-right: 0; }
 
+/* 节点锁定状态：侧栏品牌区与顶栏连接按钮的轻量徽标 */
+.ws-sub-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.ws-sub-row .ws-sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-pin-badge {
+  display: inline-flex; align-items: center; gap: 3px; height: 19px; padding: 0 6px; border-radius: 999px;
+  border: 0.5px solid rgba(255, 159, 10, .45); background: rgba(255, 159, 10, .15); color: #c26a00;
+  font-size: 10px; font-weight: 700; cursor: pointer; flex-shrink: 0; line-height: 1;
+}
+.ws-pin-badge:active { transform: scale(.96); }
+.mt-connect.pinned { box-shadow: 0 0 0 2px rgba(255, 159, 10, .22); }
+html[data-theme="dark"] .ws-pin-badge { color: #ffb340; }

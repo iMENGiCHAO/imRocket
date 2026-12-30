@@ -437,10 +437,10 @@ struct ShellSidebarStatus: View {
                     .fill(engine.uiConnected ? Color.green : Color.secondary.opacity(0.5))
                     .frame(width: 8, height: 8)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(engine.uiConnected ? "已连接 · \(engine.uiKernel)" : "未连接")
+                    Text(engine.uiConnected ? (engine.uiPinnedNode.isEmpty ? "已连接 · \(engine.uiKernel)" : "已连接 · 已锁定") : "未连接")
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(.primary)
-                    Text(engine.uiConnected ? "↓ \(formatSpeed(rate.downRate))" : "点击回到首页开启")
+                    Text(engine.uiConnected ? ((engine.uiPinnedNode.isEmpty ? "" : "节点已锁定 · ") + "↓ \(formatSpeed(rate.downRate))") : "点击回到首页开启")
                         .font(.system(size: 10).monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
@@ -653,10 +653,23 @@ private struct WideSidebarHost: View {
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 VStack(alignment: .leading, spacing: 1) {
                     Text("iMrocket").font(.system(size: 14, weight: .bold))
-                    Text(engine.uiCurrentNode.isEmpty ? "梦火箭代理" : engine.uiCurrentNode)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    HStack(spacing: 5) {
+                        Text(engine.uiCurrentNode.isEmpty ? "iMrocket" : engine.uiCurrentNode)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        if !engine.uiPinnedNode.isEmpty {
+                            Button { engine.unpinCurrentNode() } label: {
+                                Label("已锁定", systemImage: "lock.fill")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(.orange)
+                                    .padding(.horizontal, 5).padding(.vertical, 1)
+                                    .background(Color.orange.opacity(0.14), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .help("已锁定 \(engine.uiPinnedNode)，不会随网速自动切换；点击解除锁定")
+                        }
+                    }
                 }
                 Spacer(minLength: 0)
             }
@@ -1481,10 +1494,23 @@ struct HomeTabView: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(statusTitle)
                                 .font(.system(size: 21, weight: .bold))
-                            Text(subtitleText)
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
+                            HStack(spacing: 6) {
+                                Text(subtitleText)
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                if !engine.uiPinnedNode.isEmpty && engine.uiConnected {
+                                    Button { engine.unpinCurrentNode() } label: {
+                                        Label("已锁定", systemImage: "lock.fill")
+                                            .font(.system(size: 9.5, weight: .bold))
+                                            .foregroundStyle(.orange)
+                                            .padding(.horizontal, 6).padding(.vertical, 2)
+                                            .background(Color.orange.opacity(0.14), in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("已锁定 \(engine.uiPinnedNode)，不会随网速自动切换；点击解除锁定")
+                                }
+                            }
                         }
                         Spacer(minLength: 8)
                         Toggle("连接", isOn: Binding(
@@ -1827,9 +1853,7 @@ struct HomeTabView: View {
 
     private func applyHomeChoice(_ item: NodeItem, revert: [NodeItem]) {
         engine.selectNode(item.name) { ok in
-            if ok {
-                toastMsg = "已切换到 \(item.name)（已固定）"
-            } else {
+            if !ok {
                 previewNodes = revert
                 toastMsg = "切换节点失败，请稍后重试"
             }
@@ -2074,6 +2098,13 @@ struct NodesTabView: View {
                                     .padding(.horizontal, 5).padding(.vertical, 1)
                                     .background(XTheme.blue.opacity(0.13), in: Capsule())
                             }
+                            if item.isCurrent && !engine.uiPinnedNode.isEmpty {
+                                Text("已锁定")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .foregroundStyle(.orange)
+                                    .padding(.horizontal, 5).padding(.vertical, 1)
+                                    .background(Color.orange.opacity(0.14), in: Capsule())
+                            }
                         }
                         Text(item.type.isEmpty ? "PROXY" : item.type.uppercased())
                             .font(.system(size: 10.5, weight: .medium)).foregroundStyle(.secondary)
@@ -2146,9 +2177,7 @@ struct NodesTabView: View {
 
     private func applyNodeChoice(_ item: NodeItem, revert: [NodeItem]) {
         engine.selectNode(item.name) { ok in
-            if ok {
-                toastMsg = "已切换到 \(item.name)"
-            } else {
+            if !ok {
                 items = revert
                 toastMsg = "切换节点失败，请稍后重试"
             }
@@ -3849,7 +3878,7 @@ struct SettingsTabView: View {
         return "正在更新内核…"
     }
 
-    private var appVersion: String { (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.8" }
+    private var appVersion: String { (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.9" }
     private var appUpdatePhase: String { String(describing: engine.appUpdateStatus["phase"] ?? "idle") }
     private var appUpdateBusy: Bool { ["checking", "downloading", "verifying", "installing", "relaunching"].contains(appUpdatePhase) }
     private var appUpdatePercent: Double {
@@ -4354,8 +4383,21 @@ struct MenuBarPopoverView: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 Text("当前节点").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.secondary)
-                Text(engine.uiCurrentNode.isEmpty ? "—" : engine.uiCurrentNode)
-                    .font(.system(size: 12.5, weight: .medium)).lineLimit(1).truncationMode(.middle)
+                HStack(spacing: 5) {
+                    Text(engine.uiCurrentNode.isEmpty ? "—" : engine.uiCurrentNode)
+                        .font(.system(size: 12.5, weight: .medium)).lineLimit(1).truncationMode(.middle)
+                    if !engine.uiPinnedNode.isEmpty {
+                        Button { engine.unpinCurrentNode() } label: {
+                            Label("已锁定", systemImage: "lock.fill")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(.orange)
+                                .padding(.horizontal, 5).padding(.vertical, 1)
+                                .background(Color.orange.opacity(0.14), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .help("点击解除节点锁定")
+                    }
+                }
             }
 
             if !model.items.isEmpty {
@@ -4564,7 +4606,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
             btn.image = img
             btn.image?.size = NSSize(width: 17, height: 17)
         }
-        btn.toolTip = connected ? "iMrocket · 已连接" : "iMrocket · 未连接"
+        let pin = engine.uiPinnedNode
+        btn.toolTip = connected ? (pin.isEmpty ? "iMrocket · 已连接" : "iMrocket · 已锁定：\(pin)") : "iMrocket · 未连接"
     }
 
     // MARK: - 离屏 UI 快照（仅 --snapshot-ui 使用：锁屏/无截图权限时导出真实原生界面）

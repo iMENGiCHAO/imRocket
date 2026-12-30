@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, onMounted, onBeforeUnmount, watch, nextTick, computed, defineAsyncComponent, defineComponent, h } from 'vue'
-import { S, loadSettings, loadCore, loadProxies, loadSubs, loadProxyStatus, switchTab, go, toast, testAll, setMode, recordTrafficHistory, toggleConnect, openLeakDrill, pauseToast, resumeToast, runToastAction } from './state'
+import { S, loadSettings, loadCore, loadProxies, loadSubs, loadProxyStatus, switchTab, go, toast, testAll, setMode, recordTrafficHistory, toggleConnect, openLeakDrill, pauseToast, resumeToast, runToastAction, pinnedNode, unpinNode } from './state'
 import Icon from './components/Icon.vue'
 import logoUrl from './assets/logo.png'
 import { installUiLifecycle } from './modal'
@@ -98,6 +98,8 @@ async function closeToolbox() {
 
 const isWide = computed(() => isToolbox || !!(S.settings as any)?.wideLayout)
 const sideRunning = computed(() => !!S.core?.running)
+const sidePinned = computed(() => pinnedNode())
+async function handleSideUnpin() { await unpinNode() }
 const sideCurrent = computed(() => {
   const p = S.proxies?.proxies || {}
   const g = p['PROXY']
@@ -183,8 +185,9 @@ function onSideKey(e: KeyboardEvent) {
 
 // 桌面宽屏侧边栏分组：主流程聚合，不堆砌低频入口
 const mainNavGroups = [
-  { cap: '概览', items: [tabs[0], quickLinks[0], quickLinks[1], quickLinks[2]] },
-  { cap: '网络', items: [quickLinks[3], quickLinks[4], quickLinks[6], quickLinks[5]] },
+  // 与 Mac 主打版侧栏一致：概览固定为 首页 / 节点 / 连接 / 订阅
+  { cap: '概览', items: [tabs[0], quickLinks[0], quickLinks[4], quickLinks[2]] },
+  { cap: '工具', items: [quickLinks[1], quickLinks[3], quickLinks[6], quickLinks[5]] },
   { cap: '系统', items: [tabs[1], tabs[2], tabs[3]] }
 ]
 function onMainNav(id: string) {
@@ -528,7 +531,7 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onSideKey); offs.f
         <button type="button" class="tb-iconbtn" aria-label="搜索" title="搜索" @click="S.searchOpen = true">
           <Icon name="search" :size="17" />
         </button>
-        <button type="button" class="mt-connect" :class="{ on: sideRunning }" :aria-label="sideRunning ? '断开连接' : '立即连接'" @click="toggleConnect">
+        <button type="button" class="mt-connect" :class="{ on: sideRunning, pinned: !!sidePinned }" :title="sidePinned ? '当前节点已锁定：' + sidePinned : (sideRunning ? '已连接' : '立即连接')" :aria-label="sideRunning ? '断开连接' : '立即连接'" @click="toggleConnect">
           <span class="mt-dot" aria-hidden="true"></span>
           <span>{{ sideRunning ? '已连接' : '未连接' }}</span>
         </button>
@@ -542,13 +545,13 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onSideKey); offs.f
             <img :src="logoUrl" alt="" class="ws-logo-img" />
             <div class="ws-brand-txt">
               <span class="ws-name">iMrocket</span>
-              <span class="ws-sub" data-no-i18n>{{ isToolbox ? '高级工具' : (sideCurrent || '尚未选择节点') }}</span>
+              <span class="ws-sub-row">
+                <span class="ws-sub" data-no-i18n>{{ isToolbox ? '高级工具' : (sideCurrent || '尚未选择节点') }}</span>
+                <button v-if="!isToolbox && sidePinned" type="button" class="ws-pin-badge" @click="handleSideUnpin" :aria-label="'已锁定节点，点击解除锁定'" :title="'已锁定 ' + sidePinned + '，不会随网速自动切换；点击解除锁定'"><Icon name="shield" :size="11" /><span>已锁定</span></button>
+              </span>
             </div>
           </div>
           <div class="ws-scroll">
-            <div class="side-search" role="button" tabindex="0" aria-label="搜索" @click="S.searchOpen = true" @keydown.enter="S.searchOpen = true">
-              <Icon name="search" :size="14" /><span>搜索</span><kbd>⌘K</kbd>
-            </div>
             <template v-if="!isToolbox">
               <div v-for="g in mainNavGroups" :key="g.cap" class="ws-group">
                 <div class="ws-cap">{{ g.cap }}</div>

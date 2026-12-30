@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
-import { S, nodeList, currentNode, delayClass, delayText, delayRank, testOne, testAll, selectNode, loadProxies, loadSubs, toast, sortNodes, setSortMode, runGroupTest, groupAvailable, groupDelayClass } from '../state'
+import { S, nodeList, currentNode, delayClass, delayText, delayRank, testOne, testAll, selectNode, loadProxies, loadSubs, toast, sortNodes, setSortMode, runGroupTest, groupAvailable, groupDelayClass, pinnedNode, unpinNode } from '../state'
 import Icon from '../components/Icon.vue'
 import NavBar from '../components/NavBar.vue'
 import AppSheet from '../components/AppSheet.vue'
@@ -9,6 +9,8 @@ import IosSelect from '../components/IosSelect.vue'
 import qrcode from 'qrcode-generator'
 
 const q = ref('')
+const pinName = computed(() => pinnedNode())
+async function handleUnpin() { await unpinNode() }
 
 // 策略组列表：简单模式下 PROXY 本身就是自动测速组；复杂模式下包含 PROXY 内嵌的策略组
 function isTestableGroup(g: any): boolean {
@@ -627,7 +629,7 @@ onMounted(async () => {
             @contextmenu.prevent="openNodeMenu($event, n)" aria-label="操作">
             <span v-if="editMode" class="check-box" :class="{ on: selected.includes(n.name) }"><Icon v-if="selected.includes(n.name)" name="check" :size="14" /></span>
             <div class="node-main">
-              <div class="node-name" data-no-i18n>{{ n.name }}</div>
+              <div class="node-name" data-no-i18n>{{ n.name }}<span v-if="pinName === n.name" class="node-pin-tag">已锁定</span></div>
               <div class="node-meta">{{ String(n.type || '').toUpperCase() }}<template v-if="n.server"> · {{ n.server }}{{ n.port ? ':' + n.port : '' }}</template></div>
             </div>
             <span class="pill" :class="delayClass(n.name)">{{ delayText(n.name) || '--' }}</span>
@@ -639,7 +641,7 @@ onMounted(async () => {
   </div>
 
   <div class="section">
-    <div class="section-header">当前：{{ currentNode() || '未选择' }}</div>
+    <div class="section-header nodes-current-head">当前：{{ currentNode() || '未选择' }}<button v-if="pinName" type="button" class="node-pin-btn" @click="handleUnpin" aria-label="解除节点锁定" :title="'已锁定 ' + pinName + '，点击解除锁定'"><Icon name="shield" :size="12" />已锁定 · 解除</button></div>
     <div class="group">
       <div v-if="!filtered.length" class="empty">没有节点，请先到订阅页导入</div>
       <div v-for="n in visible" :key="n.name" class="node-swipe-wrap" :class="{ open: swipeOpen === n.name }">
@@ -654,7 +656,7 @@ onMounted(async () => {
           @pointerup="onRowPointerUp(n.name)" @pointercancel="onRowPointerCancel">
           <span v-if="editMode" class="check-box" :class="{ on: selected.includes(n.name) }"><Icon v-if="selected.includes(n.name)" name="check" :size="14" /></span>
           <div class="node-main">
-            <div class="node-name" data-no-i18n>{{ n.name }}</div>
+            <div class="node-name" data-no-i18n>{{ n.name }}<span v-if="pinName === n.name" class="node-pin-tag">已锁定</span></div>
             <div class="node-meta">{{ String(n.type || '').toUpperCase() }}<template v-if="n.server"> · {{ n.server }}{{ n.port ? ':' + n.port : '' }}</template></div>
           </div>
           <button v-if="!editMode" type="button" class="pill nd-pill-btn" :class="delayClass(n.name)" :disabled="S.testing"
@@ -870,4 +872,15 @@ onMounted(async () => {
 }
 .load-more-node { color: var(--blue); font-weight: 500; cursor: pointer; }
 .load-more-node:active { background: var(--fill); }
+
+.node-pin-tag {
+  display: inline-flex; align-items: center; height: 18px; padding: 0 6px; margin-left: 6px; border-radius: 999px;
+  background: rgba(255, 159, 10, .16); color: #c26a00; font-size: 10px; font-weight: 700; vertical-align: middle;
+}
+.nodes-current-head { display: flex; align-items: center; gap: 8px; }
+.node-pin-btn {
+  display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px; border-radius: 999px;
+  border: 0.5px solid rgba(255, 159, 10, .45); background: rgba(255, 159, 10, .14); color: #c26a00;
+  font-size: 11px; font-weight: 700; cursor: pointer;
+}
 </style>

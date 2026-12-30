@@ -27,7 +27,7 @@ ok(!appVue.includes('railCompact') && !appVue.includes('ws-toggle') && !appVue.i
 
 ok(appVue.includes('class="mac-topbar"') && appVue.includes('mt-traffic-pad') && css.includes('.mt-traffic-pad { flex: 0 0 64px; width: 64px;'), '宽屏统一工具栏前导避让红绿灯 64px')
 ok(appVue.includes('sideCollapsed') && appVue.includes('imrocket.sidebar.collapsed') && appVue.includes("e.key === '\\\\'"), '侧栏可折叠、记忆状态并支持 ⌘\\ 快捷键')
-ok(/--side-w:\s*228px/.test(css) && /\.wide-side\s*\{[^}]*flex:\s*0 0 var\(--side-w\)/.test(css) && /\.app-shell\.wide\.side-collapsed \.wide-side\s*\{[^}]*flex-basis:\s*0/.test(css), '宽屏侧栏默认 228px、收起宽度归零')
+ok(/--side-w:\s*208px/.test(css) && /\.wide-side\s*\{[^}]*flex:\s*0 0 var\(--side-w\)/.test(css) && /\.app-shell\.wide\.side-collapsed \.wide-side\s*\{[^}]*flex-basis:\s*0/.test(css), '宽屏侧栏默认 208px（对齐 Mac 主打版）、收起宽度归零')
 ok(appVue.includes('mainNavGroups') && appVue.includes('onMainNav') && !appVue.includes('class="ws-back"') && appVue.includes('closeWindow'), '标准侧栏分组齐全且无冗余顶部返回按钮')
 ok(appVue.includes("label: '规则'") && appVue.includes("label: '全局'") && appVue.includes("label: '直连'"), '工具栏路由模式文案正确为 规则/全局/直连')
 ok(!appVue.includes("{ id: 'rule', label: '配置' }"), '路由模式不再误标为配置/代理')

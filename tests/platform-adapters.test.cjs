@@ -199,7 +199,7 @@ function makeLinuxExec(initial) {
     const auto = fs.readFileSync(path.join(base, 'src/main/autostart.ts'), 'utf-8')
     ok(auto.includes("'autostart'") && auto.includes('imrocket.desktop') && auto.includes('desktopExecQuote'), 'Linux autostart missing')
     const tun = fs.readFileSync(path.join(base, 'src/main/tun-guard.ts'), 'utf-8')
-    ok(tun.includes('TUN 模式当前仅支持 macOS'), 'TUN platform guard missing')
+    ok(tun.includes("process.platform !== 'darwin' && process.platform !== 'win32'") && tun.includes('TUN 模式当前支持 macOS / Windows'), 'TUN platform guard missing')
     const idx = fs.readFileSync(path.join(base, 'src/main/index.ts'), 'utf-8')
     ok(idx.includes("process.platform === 'darwin'") && idx.includes('autoHideMenuBar') && idx.includes("process.platform !== 'darwin'"), 'window platform switch missing')
     ok(idx.includes("winPing ? 'ping'") && idx.includes('time[=<]'), 'cross-platform ping missing')

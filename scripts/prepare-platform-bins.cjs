@@ -125,6 +125,13 @@ function main() {
   if (fs.statSync(sbOut).size < 10 * 1024 * 1024) throw new Error('sing-box 二进制体积异常')
   verifyBinary(sbOut, ['version'], 'sing-box')
 
+  // 2.5) Windows TUN 依赖 wintun.dll（与内核二进制同目录；macOS/Linux 不需要）
+  if (t.platform === 'win32') {
+    const wintunSrc = path.join(ROOT, 'resources', 'bin', 'wintun-x64.dll')
+    if (!fs.existsSync(wintunSrc) || fs.statSync(wintunSrc).size < 100 * 1024) throw new Error('缺少 Windows TUN 依赖: ' + wintunSrc)
+    fs.copyFileSync(wintunSrc, path.join(outDir, 'wintun.dll'))
+  }
+
   // 3) 通用脚本与授权文件（与 macOS 包共用同一份 worker / MCP / 技能说明）
   const common = ['imrocket-worker.cjs', 'imrocket-worker-preload.cjs', 'imrocket-mcp.cjs', 'imrocket-skill.md']
   for (const name of common) {

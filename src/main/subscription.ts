@@ -3654,7 +3654,10 @@ export function buildSingboxConfig(allProxies: any[], subRules: string[], settin
   const rawTolerance = Number.isFinite(Number(settings.delayTestTolerance)) ? Number(settings.delayTestTolerance) : 50
   const testTolerance = settings.gentlePolicy === false ? 0 : rawTolerance
   const smartPick = !!(settings.smartPickGroup || settings.smartPickCross)
-  const simpleMode = !!settings.simpleMode && !smartPick
+  const pinnedRaw = typeof (settings as any).pinnedNode === 'string' ? String((settings as any).pinnedNode).trim() : ''
+  const pinnedName = pinnedRaw && nodeNames.includes(pinnedRaw) ? pinnedRaw : ''
+  const manualPin = !!pinnedName
+  const simpleMode = !!settings.simpleMode && !smartPick && !manualPin
   const builtinNames = new Set(['PROXY', 'AUTO'])
   const reserved = new Set<string>([...builtinNames, 'direct', 'REJECT', ...nodeNameSet])
   const groupOutbounds: any[] = []
@@ -3718,6 +3721,11 @@ export function buildSingboxConfig(allProxies: any[], subRules: string[], settin
       finalFallback = 'PROXY'
     } else {
       const members = Array.from(new Set(['AUTO', ...customNames, ...extraNames, ...nodeNames]))
+      // 固定节点：把已锁定节点放到 selector 首位，内核启动时默认选中它；运行时仍会再次 PUT 锁定
+      if (pinnedName) {
+        const pi = members.indexOf(pinnedName)
+        if (pi > 0) { members.splice(pi, 1); members.unshift(pinnedName) }
+      }
       groupOutbounds.unshift(
         { type: 'selector', tag: 'PROXY', outbounds: members },
         { type: 'urltest', tag: 'AUTO', outbounds: nodeNames.slice(), url: testUrl, interval: intervalStr, tolerance: testTolerance }

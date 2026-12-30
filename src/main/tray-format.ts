@@ -41,11 +41,13 @@ export function formatTrayTooltip(state: {
   lang?: 'zh' | 'en'
   up?: number
   down?: number
+  pinned?: boolean
 }): string {
   const zh = state.lang !== 'en'
   let base: string
   if (state.connected) {
-    base = zh ? 'iMrocket · 已连接' : 'iMrocket · Connected'
+    const pin = state.pinned ? (zh ? ' · 节点已锁定' : ' · Node pinned') : ''
+    base = (zh ? 'iMrocket · 已连接' : 'iMrocket · Connected') + pin
   } else if (state.tun) {
     base = zh ? 'iMrocket · TUN 模式（未连接）' : 'iMrocket · TUN mode (disconnected)'
   } else {

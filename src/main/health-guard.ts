@@ -19,6 +19,8 @@ export interface GuardDeps {
   isCoreRunning: () => boolean
   /** 是否正在切换/启动（如等待 TUN 管理员授权）：期间跳过看门狗，避免重复拉起与重复弹窗 */
   isBusy?: () => boolean
+  /** 用户是否手动锁定节点：锁定期间只检查内核/系统代理由，不自动切节点、不回退直连 */
+  isNodePinned?: () => boolean
   /** 重启内核（内部已含提权与日志） */
   restartCore: () => Promise<void>
   /** 当前生效的代理组与选中的节点（读 mihomo API）；auto=true 表示当前组本身是 url-test/fallback 自动组 */
@@ -143,6 +145,14 @@ export async function guardTick(deps: GuardDeps): Promise<void> {
         stats.lastError = String((e && e.message) || e)
       }
     }
+    return
+  }
+
+  // 用户锁定节点：出口 IP 必须保持不变，即使探测失败也不自动换节点或回落直连
+  if (deps.isNodePinned?.()) {
+    consecutiveNodeFailures = 0
+    stats.lastAction = 'pinned-hold'
+    await ensureProxyActive(deps, log)
     return
   }
 

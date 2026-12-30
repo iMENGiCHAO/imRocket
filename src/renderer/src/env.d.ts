@@ -29,6 +29,8 @@ declare global {
       setSubFilter: (p: { id: string; filter?: string }) => Promise<any>
       listProxies: () => Promise<any>
       selectProxy: (group: string, name: string) => Promise<any>
+      pinNode: (name?: string) => Promise<any>
+      unpinNode: () => Promise<any>
       testDelay: (name: string, method?: 'CONNECT' | 'TCP' | 'ICMP') => Promise<any>
       proxyProviders: () => Promise<any>
       getCustomGroups: () => Promise<any[]>

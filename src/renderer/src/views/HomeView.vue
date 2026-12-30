@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
-import { S, toggleConnect, loadProxies, loadSubs, loadProxyStatus, takeoverSysProxy, toast, delayClass, delayText, testAll, go, sortNodes, setSortMode, fmtBytes, fmtSpeed, trafficHistory, TRAFFIC_HISTORY_POINTS, getProxyConflict } from '../state'
+import { S, toggleConnect, loadProxies, loadSubs, loadProxyStatus, takeoverSysProxy, toast, delayClass, delayText, testAll, go, sortNodes, setSortMode, fmtBytes, fmtSpeed, trafficHistory, TRAFFIC_HISTORY_POINTS, getProxyConflict, pinnedNode, selectNode, unpinNode } from '../state'
 import Icon from '../components/Icon.vue'
 import NavBar from '../components/NavBar.vue'
 import AppSheet from '../components/AppSheet.vue'
@@ -58,6 +58,7 @@ function hsRowClick(name: string) {
 }
 
 const running = computed(() => !!S.core?.running)
+const pinName = computed(() => pinnedNode())
 const currentGate = computed(() => {
   const p = S.proxies?.proxies || {}
   const g = p['PROXY']
@@ -413,11 +414,10 @@ async function removeSub(id: string) {
 }
 
 async function pickNode(name: string) {
-  try {
-    await window.api.selectProxy('PROXY', name)
-    await loadProxies()
-    toast('已连接节点：' + name)
-  } catch (e: any) { toast('切换失败', true) }
+  await selectNode(name)
+}
+async function handleUnpin() {
+  await unpinNode()
 }
 
 const shareUri = ref('')
@@ -489,6 +489,9 @@ async function toggleConnection() { await toggleConnect() }
           <img :src="logoUrl" alt="" class="sr-logo-hero" />
           <div class="sr-top-name">{{ running ? (S.subs.length ? '已连接' : '已就绪') : '未连接' }}</div>
           <span v-if="running && currentGate && currentGate !== '—'" class="sr-top-sub">{{ currentGate }}</span>
+          <button v-if="running && currentGate && currentGate !== '—' && pinName" type="button" class="sr-pin-badge" @click.stop="handleUnpin" :aria-label="'已锁定节点 IP，点击解除锁定'" :title="'已锁定 ' + pinName + '，不会随网速自动切换；点击解除锁定'">
+            <Icon name="shield" :size="12" /><span>已锁定</span>
+          </button>
           <button class="sr-switch" :class="{ on: running }" @click.stop="toggleConnection" :aria-label="running ? '断开连接' : '连接'" :title="running ? '点击断开连接' : '点击开始连接'"></button>
         </div>
         <div role="button" tabindex="0" v-kb class="sr-top-row" @click="go('route')" aria-label="全局路由">
@@ -569,7 +572,7 @@ async function toggleConnection() { await toggleConnect() }
                   <span v-if="currentGate === n.name" class="node-sel"></span>
                   <span class="node-item-flag">{{ flagOf(n.name) }}</span>
                   <div class="node-item-main">
-                    <div class="node-item-name" data-no-i18n>{{ n.name }}</div>
+                    <div class="node-item-name" data-no-i18n>{{ n.name }}<span v-if="pinName === n.name" class="node-pin-tag" title="节点已锁定，不会自动切换">已锁定</span></div>
                     <div class="node-item-proto">{{ protoLine(n) }}</div>
                   </div>
                   <span class="node-delay" :class="delayCls(n.name)" role="button" tabindex="0" v-kb @click.stop="singleTest(n.name)" aria-label="测试该节点延迟" title="测速：测试该节点延迟">{{ testingNode === n.name ? '…' : (delayOf(n.name) || '—') }}</span>
@@ -777,7 +780,8 @@ async function toggleConnection() { await toggleConnect() }
       <button class="sr-sheet-btn" @click="singleTest(detail.name); detailDelay = delayOf(detail.name)" aria-label="测速">测速</button>
       <button class="sr-sheet-btn" @click="copyDetail(detail.server + ':' + detail.port)" aria-label="复制地址">复制地址</button>
       <button class="sr-sheet-btn" @click="shareNode(detail.name)" aria-label="分享">分享</button>
-      <button class="sr-sheet-btn primary" @click="pickNode(detail.name); closeDetail()" aria-label="连接">连接</button>
+      <button v-if="pinName !== detail.name" class="sr-sheet-btn primary" @click="pickNode(detail.name); closeDetail()" aria-label="锁定并连接">锁定并连接</button>
+      <button v-else class="sr-sheet-btn primary" @click="handleUnpin(); closeDetail()" aria-label="解除锁定">解除锁定</button>
     </div>
   </AppSheet>
 </template>
@@ -946,4 +950,19 @@ async function toggleConnection() { await toggleConnect() }
 .home-empty-btn:active { transform: scale(.97); }
 .home-empty-btn.primary { background: var(--blue); color: #fff; box-shadow: 0 4px 12px rgba(0,122,255,.22); }
 .home-empty-note { margin-top: 10px; font-size: 11.5px; line-height: 1.5; color: var(--tertiary); }
+
+.sr-pin-badge {
+  display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px;
+  border-radius: 999px; border: 0.5px solid rgba(255, 159, 10, .45);
+  background: rgba(255, 159, 10, .14); color: #c26a00; font-size: 11px; font-weight: 700;
+  cursor: pointer; flex-shrink: 0;
+}
+.sr-pin-badge:active { transform: scale(.97); }
+.node-item-name { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.node-pin-tag {
+  display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 999px;
+  background: rgba(255, 159, 10, .16); color: #c26a00; font-size: 10px; font-weight: 700; flex-shrink: 0;
+}
+:global(html[data-theme="dark"]) .sr-pin-badge,
+:global(html[data-theme="dark"]) .node-pin-tag { color: #ffb340; }
 </style>

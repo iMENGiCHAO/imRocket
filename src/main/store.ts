@@ -134,6 +134,11 @@ export interface Settings {
   delayTestTimeout: number
   /** 手册 §913 测试并选择最快服务器（全局开关） */
   pickFastest: boolean
+  /** 手动锁定的节点名：非空时禁止组内/跨组自动切换，仅解锁后恢复智能选优 */
+  pinnedNode?: string
+  /** 智能选优策略（组内 / 跨组），桌面端由主进程按锁定状态执行 */
+  smartPickGroup?: boolean
+  smartPickCross?: boolean
   sortMode: 'default' | 'delay' | 'name'
   sortByPing: boolean
   folders: { id: string; name: string; names: string[]; source?: string }[]

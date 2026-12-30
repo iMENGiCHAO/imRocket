@@ -1,4 +1,4 @@
-# 跨平台路线与现状（v2.0.8 基线）
+# 跨平台路线与现状（v2.0.9 基线）
 
 > 本文区分三件事：仓库与 Release 已交付的代码、需要在目标平台真机复核的细节、尚未开始的移动端。没有经过目标平台真机验证的能力，不写成“已真机验证”。
 
@@ -7,7 +7,7 @@
 | 平台 | 形态 | 状态 | 说明 |
 | --- | --- | --- | --- |
 | macOS 13+ | 原生 SwiftUI 常驻壳 + 内嵌 Electron Studio | ✅ 已交付并真机验证 | 主窗口、菜单栏、系统代理、TUN 特权助手、应用与内核更新均已跑通 |
-| Windows 10/11 | Electron Studio + 平台适配 | ✅ 已发布安装包 | NSIS 安装包 + 便携 zip；WinINET 注册表系统代理（启动快照、退出还原）、开机自启、托盘/窗口/安装器统一图标、应用与内核更新；TUN 暂未开放 |
+| Windows 10/11 | Electron Studio + 平台适配 | ✅ 已发布安装包 | NSIS 安装包 + 便携 zip；WinINET 注册表系统代理（启动快照、退出还原）、开机自启、托盘/窗口/安装器统一图标、应用与内核更新；TUN 已接入（UAC 提权 + wintun.dll，待 Windows 真机复核） |
 | Linux x64 | Electron Studio + 平台适配 | ✅ 已发布安装包 | AppImage、deb、tar.gz；GNOME gsettings 系统代理（启动快照、退出还原）、托盘/窗口/更新适配；非 GNOME 桌面需在系统网络设置手动配置或安装 gsettings；TUN 暂未开放 |
 | Android | 原生 App + 内核库 | ⛔ 未开始 | 需要 VPNService、前台服务、移动端 UI 与安装包体系 |
 | HarmonyOS | 原生 ArkTS App + 内核库 | ⛔ 未开始 | 需要 VpnExtensionAbility、ArkUI 页面与分发签名流程 |
@@ -22,7 +22,7 @@ Windows / Linux 与 macOS 使用同一套 Electron Studio 界面、订阅/规则
 | 系统代理 | `networksetup` + 基线快照 + 退出/崩溃还原 | `HKCU\...\Internet Settings` + WinINet 刷新 + 快照还原 | GNOME `gsettings` 代理 + 快照还原 |
 | 启动自动接管 | 内核就绪后自动接管系统代理 | 同一启动链路；TUN 占用探测按平台返回，不再被 macOS 命令阻断 | 同一启动链路；不依赖 macOS `netstat/scutil/route` |
 | 外部代理冲突 | 检测到其他代理/TUN 占用时拒绝抢占并提示 | 检测系统代理占用时拒绝抢占，保留用户原有配置 | 检测 GNOME 代理占用时拒绝抢占，保留用户原有配置 |
-| TUN / 数据面 | 提权助手 + pf + utun | 暂未开放，界面明确提示使用系统代理 | 暂未开放，界面明确提示使用系统代理 |
+| TUN / 数据面 | 提权助手 + pf + utun | UAC 提权隐藏包装器 + wintun.dll（待 Windows 真机复核） | 暂未开放，界面明确提示使用系统代理 |
 | 开机自启 | LaunchAgent | 登录启动项 | XDG autostart |
 | 托盘与窗口 | AppKit + SwiftUI 壳 | Electron 托盘 + 应用彩色图标 + 固定 AppUserModelID | Electron 托盘 + 应用彩色图标 |
 | 内核与脚本 | mihomo / sing-box Mach-O | 官方 Windows PE；脚本引擎与出口 IP 探测适配 `curl.exe` | 官方 Linux ELF；沿用系统 `curl` |
@@ -30,9 +30,9 @@ Windows / Linux 与 macOS 使用同一套 Electron Studio 界面、订阅/规则
 
 ## 3. 仍需真机复核的项目
 
-- Windows 10/11：安装 v2.0.7 后确认启动即自动接管系统代理、退出后恢复原代理、断网/重启后仍可恢复；托盘与任务栏图标是否与安装器一致。
+- Windows 10/11：安装 v2.0.9 后确认启动即自动接管系统代理、退出后恢复原代理；重点真机复核 TUN：点击开关出现 UAC → 确认后 `Mihomo`/`sing-box` 虚拟网卡出现且可访问网络 → 关闭 TUN / 退出应用后内核与虚拟网卡无残留，并确认未破坏原系统代理。
 - Linux（Ubuntu GNOME 优先）：AppImage 与 deb 启动后确认 gsettings 接管/还原、托盘显示、AppImage 应用内更新；KDE 等非 GNOME 桌面的错误提示是否清晰。
-- Windows / Linux 的 TUN 需要各平台独立提权、路由/DNS 恢复与崩溃兜底，完成前不开启开关、不做半成品。
+- Windows TUN 已按独立提权（UAC 包装器）+ wintun.dll 接入，仍需在 Windows 10/11 真机复核驱动加载与退出无残留；Linux TUN 需要独立提权/路由恢复方案，完成前不开启开关。
 
 ## 4. 移动端规划
 
@@ -45,3 +45,4 @@ Windows / Linux 与 macOS 使用同一套 Electron Studio 界面、订阅/规则
 - 2026-12-30：`node tests/tun-guard.test.cjs` PASS=30 FAIL=0（含 Windows/Linux 占用探测不执行 macOS 命令、macOS 失败仍 fail-closed）。
 - 2026-12-30：`node tests/platform-adapters.test.cjs` PASS=15 FAIL=0（含 Windows/Linux 系统代理读写、图标一致性、启动自动接管平台适配、Windows 更新脚本）。
 - 2026-12-30：`node tests/ruletypes.test.cjs`、`node tests/v070-profiles-conf.test.cjs` 通过；完整门禁与构建结果见发布说明。
+- 2026-12-30：`node tests/win-tun.test.cjs` PASS=6 FAIL=0（Windows 平台放行、wintun.dll 随包与 PE 校验、UAC 包装脚本生成/停止监听/提前失败标记、sing-box 参数）。
