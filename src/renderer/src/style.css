@@ -72,6 +72,9 @@
   /* 状态浅底色 */
   --green-tint: rgba(40, 205, 65, 0.13);
   --orange-tint: rgba(255, 149, 0, 0.13);
+  --pin-badge-border: rgba(255, 149, 0, 0.42);
+  --pin-badge-text: #B25B00;
+  --pin-ring: rgba(255, 149, 0, 0.22);
   --red-tint: rgba(255, 59, 48, 0.11);
   --purple-tint: rgba(175, 82, 222, 0.12);
   --blue-tint: rgba(0, 122, 255, 0.11);
@@ -214,6 +217,9 @@
   --shadow-modal: 0 30px 72px rgba(0, 0, 0, 0.60);
   --green-tint: rgba(48, 209, 88, 0.15);
   --orange-tint: rgba(255, 159, 10, 0.15);
+  --pin-badge-border: rgba(255, 159, 10, 0.45);
+  --pin-badge-text: #FFB340;
+  --pin-ring: rgba(255, 159, 10, 0.22);
   --red-tint: rgba(255, 69, 58, 0.15);
   --purple-tint: rgba(191, 90, 242, 0.15);
   --blue-tint: rgba(10, 132, 255, 0.15);
@@ -283,6 +289,9 @@
   --shadow-modal: 0 30px 72px rgba(0, 0, 0, 0.60);
   --green-tint: rgba(48, 209, 88, 0.15);
   --orange-tint: rgba(255, 159, 10, 0.15);
+  --pin-badge-border: rgba(255, 159, 10, 0.45);
+  --pin-badge-text: #FFB340;
+  --pin-ring: rgba(255, 159, 10, 0.22);
   --red-tint: rgba(255, 69, 58, 0.15);
   --purple-tint: rgba(191, 90, 242, 0.15);
   --blue-tint: rgba(10, 132, 255, 0.15);
@@ -1713,9 +1722,8 @@ textarea.field { max-width: 100%; width: 100%; box-sizing: border-box; }
 .ws-sub-row .ws-sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ws-pin-badge {
   display: inline-flex; align-items: center; gap: 3px; height: 19px; padding: 0 6px; border-radius: 999px;
-  border: 0.5px solid rgba(255, 159, 10, .45); background: rgba(255, 159, 10, .15); color: #c26a00;
+  border: 0.5px solid var(--pin-badge-border); background: var(--orange-tint); color: var(--pin-badge-text);
   font-size: 10px; font-weight: 700; cursor: pointer; flex-shrink: 0; line-height: 1;
 }
 .ws-pin-badge:active { transform: scale(.96); }
-.mt-connect.pinned { box-shadow: 0 0 0 2px rgba(255, 159, 10, .22); }
-html[data-theme="dark"] .ws-pin-badge { color: #ffb340; }
+.mt-connect.pinned { box-shadow: 0 0 0 2px var(--pin-ring); }

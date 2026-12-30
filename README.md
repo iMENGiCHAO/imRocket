@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://github.com/iMENGiCHAO/imRocket/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/iMENGiCHAO/imRocket/actions/workflows/ci.yml/badge.svg"></a>
-  <img alt="Release" src="https://img.shields.io/badge/release-v2.0.11-1D9BF0">
+  <img alt="Release" src="https://img.shields.io/badge/release-v2.0.12-1D9BF0">
   <img alt="macOS" src="https://img.shields.io/badge/macOS-13%2B-111111?logo=apple&logoColor=white">
   <img alt="Windows" src="https://img.shields.io/badge/Windows-10%2F11-0078D4?logo=windows&logoColor=white">
   <img alt="Linux" src="https://img.shields.io/badge/Linux-x64-FCC624?logo=linux&logoColor=black">
@@ -32,9 +32,9 @@
 
 | 平台 | 架构 | 安装包 |
 | --- | --- | --- |
-| **macOS 13+** | Universal（Intel + Apple Silicon） | [iMrocket-2.0.11-universal.dmg](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.11-universal.dmg) |
-| **Windows 10/11** | x64 | [安装包 setup.exe](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.11-win-x64-setup.exe) · [便携版 zip](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.11-win-x64.zip) |
-| **Linux** | x64 | [AppImage](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.11-linux-x86_64.AppImage) · [deb](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.11-linux-amd64.deb) · [tar.gz](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.11-linux-x64.tar.gz) |
+| **macOS 13+** | Universal（Intel + Apple Silicon） | [iMrocket-2.0.12-universal.dmg](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.12-universal.dmg) |
+| **Windows 10/11** | x64 | [安装包 setup.exe](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.12-win-x64-setup.exe) · [便携版 zip](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.12-win-x64.zip) |
+| **Linux** | x64 | [AppImage](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.12-linux-x86_64.AppImage) · [deb](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.12-linux-amd64.deb) · [tar.gz](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.12-linux-x64.tar.gz) |
 
 安装提示：
 

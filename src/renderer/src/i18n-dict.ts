@@ -2295,6 +2295,8 @@ export const EN_DICT: Record<string, string> = {
   "规则推荐（流量账本驱动 ·": "Rule suggestions (flow-ledger driven ·",
   "已锁定": "Pinned",
   "解除锁定": "Unpin",
+  "解除节点锁定": "Unpin node",
+  "展开或折叠订阅分组": "Expand or collapse subscription group",
   "已锁定节点": "Pinned node",
   "锁定并连接": "Pin & Connect",
   "节点已锁定": "Node pinned",

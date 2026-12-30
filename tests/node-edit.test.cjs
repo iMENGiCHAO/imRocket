@@ -143,7 +143,7 @@ test('本地订阅不展示空的链接行与无意义的复制链接入口', ()
   assert(!card.includes('Text(item["url"] as? String ?? "")'), 'SubCard 仍渲染空白 URL 行')
 })
 test('详情形态适配边栏：宽屏居中卡片 / 收起边栏底部面板且尺寸随窗口变化', () => {
-  assert(appui.includes('NodesTabView(engine: engine, wideMode: wideMode)'), '节点页未获取 wideMode')
+  assert(appui.includes('NodesTabView(engine: engine, wideMode: wideMode,'), '节点页未获取 wideMode')
   const modal = appui.slice(appui.indexOf('struct XModalHost'), appui.indexOf('struct NodeDetailHost'))
   assert(modal.includes('private var compact: Bool { !wideMode }'), '未按边栏状态切换形态')
   assert(modal.includes('alignment: compact ? .bottom : .center'), '未按形态切换对齐方式')

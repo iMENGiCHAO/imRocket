@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-31 — v2.0.12 全量门禁修复与自治迭代流程落地
+
+- 修复全量测试门禁中的三组失败：主题规则区不再硬编码颜色值，节点锁定徽标改用 `--pin-badge-*` / `--pin-ring` token；英文界面补齐「解除节点锁定」「展开或折叠订阅分组」；节点详情形态回归断言同步当前 `NodesTabView` 调用签名。
+- 新增 `scripts/verify-live-mac.sh` 实机只读验收脚本：核对已安装应用版本、内置 helper 可执行性与双架构、控制接口与内核状态、TUN 生效、helper 协议、系统代理开关和 `generate_204` 返回码，把真实验收固化为可重复执行的命令。
+- 修正本机 `/Applications/iMrocket.app` 内置 helper 与仓库最新版不一致的问题，更新后只重签外层应用并通过 `codesign --verify --deep --strict`。
+- 借鉴 pstack 的工程方法新增 `.agents/skills/imrocket-agent-factory/SKILL.md`：把退出条件前置、复现优先、根因修复、小步验证、真实产物验收与重复错误固化写进项目级工作流，并在 `imrocket-iteration` 入口接入。
+
 ## 2026-12-30 — v2.0.11 流量账本采样迁入原生壳，常驻内存再省约 100MB
 
 - 把流量账本采样从常驻 Electron-as-Node worker 迁入原生 Swift 壳（新增 `native/shell/FlowSampler.swift`）：仍按活跃 3 秒/空闲 6 秒轮询 `/connections`，连接结束时按最终字节落盘 JSONL 并维护 `.ids` 幂等索引；保留 30 天滚动清理与 `.sampler.lock`，Studio 打开时不会重复记账。
