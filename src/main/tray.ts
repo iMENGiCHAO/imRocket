@@ -1,4 +1,6 @@
 import { app, Menu, Tray, nativeImage, nativeTheme, BrowserWindow } from 'electron'
+import fs from 'node:fs'
+import path from 'node:path'
 import { trayIconPng, type TrayStatus, type TrayTheme } from './tray-icon'
 import { loadSettings } from './store'
 import { formatTrayTitle, formatTrayTooltip, normalizeTraySpeed } from './tray-format'
@@ -83,7 +85,22 @@ function currentTrayTheme(): TrayTheme {
   try { return nativeTheme.shouldUseDarkColors ? 'dark' : 'light' } catch { return 'light' }
 }
 
+function desktopAppTrayIcon(): Electron.NativeImage | null {
+  try {
+    const iconPath = path.join(process.resourcesPath || '', 'icon.png')
+    if (!fs.existsSync(iconPath)) return null
+    const img = nativeImage.createFromPath(iconPath)
+    if (img.isEmpty()) return null
+    return img.resize({ width: 32, height: 32, quality: 'best' })
+  } catch { return null }
+}
+
 function trayIcon(status: TrayStatus): Electron.NativeImage {
+  // Windows / Linux 托盘使用与窗口、安装包一致的彩色应用图标；macOS 菜单栏继续用模板剪影
+  if (process.platform !== 'darwin') {
+    const appIcon = desktopAppTrayIcon()
+    if (appIcon) return appIcon
+  }
   // 32px 位图 + scaleFactor 2 → 16pt Retina 清晰；两种状态按主题各缓存一份（每秒刷新速率时不再重画 PNG）
   // 已连接：箭体剪影跟随菜单栏明暗（浅色黑 / 深色白），仅下方小火焰保持红色原色
   const theme: TrayTheme = status === 'connected' ? currentTrayTheme() : 'light'
@@ -91,7 +108,7 @@ function trayIcon(status: TrayStatus): Electron.NativeImage {
   if (!trayIconCache[key]) {
     const img = nativeImage.createFromBuffer(trayIconPng(status, 32, theme), { scaleFactor: 2 })
     // 未连接为模板剪影，跟随 macOS 菜单栏明暗自动反色；已连接保留火焰红色原色
-    if (status === 'disconnected') img.setTemplateImage(true)
+    if (process.platform === 'darwin' && status === 'disconnected') img.setTemplateImage(true)
     trayIconCache[key] = img
   }
   return trayIconCache[key] as Electron.NativeImage

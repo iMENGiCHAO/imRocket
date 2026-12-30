@@ -292,6 +292,22 @@ function makeLinuxExec(initial) {
     ok(bare.length === 0, 'core.ts 存在未防御的 process.getuid/geteuid: ' + bare.join(' | '))
   })
 
+  await test('Windows 图标一致性：ICO 多尺寸、安装器/窗口/托盘统一来源', async () => {
+    const ico = fs.readFileSync(path.join(base, 'build/icon.ico'))
+    ok(ico[0] === 0 && ico[1] === 0 && ico[2] === 1 && ico[3] === 0, 'icon.ico 必须是合法 ICO')
+    const count = ico.readUInt16LE(4)
+    ok(count >= 6, 'icon.ico 应包含多种尺寸，实际 ' + count)
+    const winCfg = fs.readFileSync(path.join(base, 'electron-builder.win.yml'), 'utf8')
+    ok(/win:\n\s+icon: build\/icon\.ico/.test(winCfg), 'Windows exe 必须显式使用 icon.ico')
+    ok(winCfg.includes('installerIcon: build/icon.ico') && winCfg.includes('uninstallerIcon: build/icon.ico'), 'NSIS 安装/卸载图标必须使用 icon.ico')
+    ok(winCfg.includes('to: icon.ico'), '安装包资源必须携带 icon.ico')
+    const idx = fs.readFileSync(path.join(base, 'src/main/index.ts'), 'utf8')
+    ok(idx.includes("process.platform === 'win32' ? 'icon.ico' : 'icon.png'"), 'Windows 主窗口必须加载 icon.ico')
+    ok(idx.includes("app.setAppUserModelId('com.imengichao.imrocket')"), 'Windows 必须设置固定 AppUserModelID')
+    const tray = fs.readFileSync(path.join(base, 'src/main/tray.ts'), 'utf8')
+    ok(tray.includes('desktopAppTrayIcon') && tray.includes("process.platform !== 'darwin'"), 'Windows/Linux 托盘必须复用彩色应用图标')
+  })
+
   try { fs.rmSync(tmp, { recursive: true, force: true }) } catch {}
   console.log('\nPASS=' + pass + ' FAIL=' + fail)
   if (fail) { console.log(failures.join('\n')); process.exit(1) }

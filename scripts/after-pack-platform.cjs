@@ -43,8 +43,10 @@ module.exports = async function afterPackPlatform(context) {
     const f = path.join(resources, 'licenses', name)
     if (!fs.existsSync(f) || fs.statSync(f).size < 100) throw new Error(`[afterPack] 缺少许可文件：${name}`)
   }
-  const icon = path.join(resources, 'icon.png')
-  if (!fs.existsSync(icon)) throw new Error('[afterPack] 缺少 icon.png')
+  for (const name of platform === 'win32' ? ['icon.png', 'icon.ico'] : ['icon.png']) {
+    const icon = path.join(resources, name)
+    if (!fs.existsSync(icon)) throw new Error(`[afterPack] 缺少 ${name}`)
+  }
 
   console.log(`[afterPack] ${platform} / ${context.arch} 资源校验通过：内核文件头、worker、geo、许可齐全`)
 }

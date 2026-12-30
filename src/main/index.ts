@@ -633,6 +633,8 @@ function createWindow(): void {
       studioFrame = { x: Math.round(raw[0]), y: Math.round(raw[1]), width: Math.round(raw[2]), height: Math.round(raw[3]) }
     }
   }
+  const desktopIconFile = process.platform === 'win32' ? 'icon.ico' : 'icon.png'
+  const desktopIconPath = path.join(process.resourcesPath || '', desktopIconFile)
   win = new BrowserWindow({
     // 标准模式：iPhone 18 逻辑尺寸 402×874 + 机身边框 11×2 = 424×896；
     // 宽屏桌面模式：液态玻璃侧栏 + 主内容区，默认 1220×840，可自由缩放/最大化
@@ -646,7 +648,7 @@ function createWindow(): void {
     title: isStudio ? 'iMrocket · 高级工具' : 'iMrocket',
     ...(process.platform === 'darwin'
       ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 14, y: 8 } }
-      : { frame: true, autoHideMenuBar: true, ...(process.platform === 'linux' && fs.existsSync(path.join(process.resourcesPath || '', 'icon.png')) ? { icon: path.join(process.resourcesPath || '', 'icon.png') } : {}) }),
+      : { frame: true, autoHideMenuBar: true, ...(fs.existsSync(desktopIconPath) ? { icon: desktopIconPath } : {}) }),
     transparent: false,
     show: false,
     backgroundColor: windowBgColor(),
@@ -5491,6 +5493,10 @@ app.commandLine.appendSwitch('js-flags', '--max-old-space-size=512 --max-semi-sp
 
 app.whenReady().then(async () => {
   traceStartup('whenReady')
+  // Windows 任务栏/通知/快捷方式按固定 AppUserModelID 归组，避免使用 Electron 默认身份导致图标与分组不一致
+  if (process.platform === 'win32') {
+    try { app.setAppUserModelId('com.imengichao.imrocket') } catch { /* ignore */ }
+  }
   // 打包冒烟自检：必须在真实主进程完成模块初始化、单实例锁与 app.whenReady 后再校验资源并退出，
   // 这样平台兼容性异常（如 Windows 缺失 process.getuid）会在打包门禁阶段暴露，而不是只在启动时弹错。
   if (process.argv.includes('--smoke-test')) {
@@ -5506,7 +5512,8 @@ app.whenReady().then(async () => {
         path.join(res, 'geo', 'geosite.dat'),
         path.join(res, 'geo', 'singbox', 'geosite-cn.srs'),
         path.join(res, 'licenses', 'THIRD-PARTY-NOTICES.md'),
-        path.join(res, 'icon.png')
+        path.join(res, 'icon.png'),
+        ...(process.platform === 'win32' ? [path.join(res, 'icon.ico')] : [])
       ]
       const checks: Record<string, boolean> = {}
       for (const f of must) checks[path.basename(f)] = fs.existsSync(f) && fs.statSync(f).size > 100

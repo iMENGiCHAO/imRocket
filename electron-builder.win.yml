@@ -40,6 +40,8 @@ extraResources:
     to: licenses/THIRD-PARTY-NOTICES.md
   - from: build/icon.png
     to: icon.png
+  - from: build/icon.ico
+    to: icon.ico
   - from: build/tray-normal.png
     to: tray-normal.png
   - from: build/tray-connected.png
@@ -51,7 +53,7 @@ extraResources:
 asar: true
 afterPack: scripts/after-pack-platform.cjs
 win:
-  icon: build/icon.png
+  icon: build/icon.ico
   target:
     - target: nsis
       arch: [x64]
@@ -65,5 +67,8 @@ nsis:
   createDesktopShortcut: true
   createStartMenuShortcut: true
   shortcutName: iMrocket
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  installerHeaderIcon: build/icon.ico
   artifactName: ${productName}-${version}-win-${arch}-setup.${ext}
 artifactName: ${productName}-${version}-win-${arch}.${ext}

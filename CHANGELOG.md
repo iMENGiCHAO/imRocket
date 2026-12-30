@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-30 — v2.0.7 Windows 图标统一
+
+- 新增多尺寸 `build/icon.ico`（16–256），由同一份 `build/icon.png` 生成；Windows exe、NSIS 安装/卸载器与头部图标、快捷方式统一使用该 ICO。
+- 主窗口在 Windows 下显式加载 `resources/icon.ico`，并设置固定的 AppUserModelID，避免任务栏与通知使用 Electron 默认身份。
+- Windows / Linux 托盘不再使用不随主题反色的黑色剪影，改为与窗口、安装包一致的彩色应用图标；macOS 菜单栏继续保留模板剪影与连接火焰。
+- 打包冒烟增加 Windows `icon.ico` 存在性与 ICO 多尺寸断言。
+
 ## 2026-12-30 — v2.0.6 规则边界修正与发布前双视角审查
 
 - `pre-matching` 语义收紧：只有 REJECT 类规则会前置，普通 PROXY / DIRECT 规则即使带该标记也保持原顺序，避免配置导入意外改变分流。
