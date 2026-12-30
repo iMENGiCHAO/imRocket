@@ -83,44 +83,6 @@ import { callNativeAction, nativeControlRequest } from './studio-bridge'
 import { DEFAULT_DELAY_TEST_URL, DEFAULT_SUB_USER_AGENT, DEFAULT_MIXED_PORT, DEFAULT_MITM_PORT } from './defaults'
 import { analyzeNodeTls } from './node-edit'
 
-// 打包冒烟自检（CI 跨平台构建用）：必须在 app.whenReady / 单实例锁 / 原生初始化之前执行。
-// Windows runner 无桌面会话时 whenReady 可能一直不返回，放在这里可同步校验资源后立即退出。
-if (process.argv.includes('--smoke-test')) {
-  let ok = false
-  let payload: Record<string, unknown> = {}
-  try {
-    const res = process.resourcesPath || ''
-    const ext = process.platform === 'win32' ? '.exe' : ''
-    const must = [
-      path.join(res, 'bin', 'mihomo-x64' + ext),
-      path.join(res, 'bin', 'sing-box-x64' + ext),
-      path.join(res, 'bin', 'imrocket-worker.cjs'),
-      path.join(res, 'bin', 'imrocket-worker-preload.cjs'),
-      path.join(res, 'geo', 'country.mmdb'),
-      path.join(res, 'geo', 'geosite.dat'),
-      path.join(res, 'geo', 'singbox', 'geosite-cn.srs'),
-      path.join(res, 'licenses', 'THIRD-PARTY-NOTICES.md'),
-      path.join(res, 'icon.png')
-    ]
-    const checks: Record<string, boolean> = {}
-    for (const f of must) checks[path.basename(f)] = fs.existsSync(f) && fs.statSync(f).size > 100
-    ok = Object.values(checks).every(Boolean)
-    payload = { ok, platform: process.platform, arch: process.arch, version: app.getVersion(), executable: process.execPath, checks }
-  } catch (e: any) {
-    payload = { ok: false, error: String((e && e.message) || e) }
-  }
-  const line = 'IMROCKET_SMOKE_TEST ' + JSON.stringify(payload)
-  try { fs.writeSync(1, line + '\n') } catch { /* ignore */ }
-  try {
-    const report = String(process.env.IMROCKET_SMOKE_REPORT || '').trim()
-    if (report) {
-      fs.mkdirSync(path.dirname(report), { recursive: true })
-      fs.writeFileSync(report, line, 'utf8')
-    }
-  } catch { /* ignore */ }
-  process.exit(ok ? 0 : 1)
-}
-
 /** v1.5 Studio 按需模式：由原生壳拉起，仅作为高级工具箱运行；内核与网络由原生壳独立掌管 */
 const isStudio = process.argv.includes('--studio') || process.env.IMROCKET_STUDIO === '1'
 if (isStudio) {
@@ -5285,9 +5247,12 @@ function registerIpc(): void {
 let studioIpcServer: net.Server | null = null
 const studioSockPath = path.join(app.getPath('userData'), 'studio.sock')
 // 全机原子单实例锁目录：mkdirSync 是内核原子操作，保证一台 Mac 上不会有两个进程同时成为 Studio 主实例
+const studioLockOwner = typeof process.getuid === 'function'
+  ? String(process.getuid())
+  : String(process.env.USERNAME || process.env.USER || 'win').replace(/[^A-Za-z0-9_.-]/g, '_')
 const globalStudioLockDir = process.env.IMROCKET_ALLOW_TEST_LOCK === '1'
   ? path.join(app.getPath('userData'), '.studio-lock.d')
-  : '/tmp/imrocket-global-studio-' + process.getuid!() + '.lock.d'
+  : path.join(os.tmpdir(), 'imrocket-global-studio-' + studioLockOwner + '.lock.d')
 function pidIsStudioMain(pid: number): boolean {
   if (!(pid > 1)) return false
   try {
@@ -5526,6 +5491,47 @@ app.commandLine.appendSwitch('js-flags', '--max-old-space-size=512 --max-semi-sp
 
 app.whenReady().then(async () => {
   traceStartup('whenReady')
+  // 打包冒烟自检：必须在真实主进程完成模块初始化、单实例锁与 app.whenReady 后再校验资源并退出，
+  // 这样平台兼容性异常（如 Windows 缺失 process.getuid）会在打包门禁阶段暴露，而不是只在启动时弹错。
+  if (process.argv.includes('--smoke-test')) {
+    try {
+      const res = process.resourcesPath || ''
+      const ext = process.platform === 'win32' ? '.exe' : ''
+      const must = [
+        path.join(res, 'bin', 'mihomo-x64' + ext),
+        path.join(res, 'bin', 'sing-box-x64' + ext),
+        path.join(res, 'bin', 'imrocket-worker.cjs'),
+        path.join(res, 'bin', 'imrocket-worker-preload.cjs'),
+        path.join(res, 'geo', 'country.mmdb'),
+        path.join(res, 'geo', 'geosite.dat'),
+        path.join(res, 'geo', 'singbox', 'geosite-cn.srs'),
+        path.join(res, 'licenses', 'THIRD-PARTY-NOTICES.md'),
+        path.join(res, 'icon.png')
+      ]
+      const checks: Record<string, boolean> = {}
+      for (const f of must) checks[path.basename(f)] = fs.existsSync(f) && fs.statSync(f).size > 100
+      const ok = Object.values(checks).every(Boolean)
+      const line = 'IMROCKET_SMOKE_TEST ' + JSON.stringify({ ok, platform: process.platform, arch: process.arch, version: app.getVersion(), executable: process.execPath, checks })
+      console.log(line)
+      try {
+        const report = String(process.env.IMROCKET_SMOKE_REPORT || '').trim()
+        if (report) {
+          fs.mkdirSync(path.dirname(report), { recursive: true })
+          fs.writeFileSync(report, line, 'utf8')
+        }
+      } catch { /* ignore */ }
+      app.exit(ok ? 0 : 1)
+    } catch (e: any) {
+      const line = 'IMROCKET_SMOKE_TEST ' + JSON.stringify({ ok: false, error: String((e && e.message) || e) })
+      console.error(line)
+      try {
+        const report = String(process.env.IMROCKET_SMOKE_REPORT || '').trim()
+        if (report) fs.writeFileSync(report, line, 'utf8')
+      } catch { /* ignore */ }
+      app.exit(1)
+    }
+    return
+  }
   // 第二实例已在 before-quit 走清理退出流程，不跑完整 whenReady 初始化（避免重复建窗/定时器与资源抖动）
   if (!gotLock) return
   // 先装兜底：后续任何初始化异常都要落盘，而不是静默退出

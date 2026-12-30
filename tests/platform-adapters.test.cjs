@@ -280,6 +280,18 @@ function makeLinuxExec(initial) {
     ok(!lr2.ok && lr2.reason.includes('AppImage'), 'non-AppImage runtime should get clear guidance')
   })
 
+  await test('Windows 兼容：process.getuid 防御与真实启动冒烟位置', async () => {
+    const idx = fs.readFileSync(path.join(base, 'src/main/index.ts'), 'utf8')
+    ok(!idx.includes('process.getuid!('), 'index.ts 不得直接调用 Windows 不存在的 process.getuid()')
+    ok(idx.includes("typeof process.getuid === 'function'") && idx.includes("path.join(os.tmpdir(), 'imrocket-global-studio-'"), 'Studio 全局锁路径必须跨平台安全')
+    const readyAt = idx.indexOf('app.whenReady().then')
+    const smokeAt = idx.indexOf("process.argv.includes('--smoke-test')")
+    ok(readyAt > 0 && smokeAt > readyAt, '打包冒烟必须在真实模块初始化与 whenReady 之后执行，不能提前退出掩盖启动异常')
+    const core = fs.readFileSync(path.join(base, 'src/main/core.ts'), 'utf8')
+    const bare = core.split('\n').filter((l) => /process\.get(uid|euid)\(\)/.test(l) && !l.includes('typeof process.getu'))
+    ok(bare.length === 0, 'core.ts 存在未防御的 process.getuid/geteuid: ' + bare.join(' | '))
+  })
+
   try { fs.rmSync(tmp, { recursive: true, force: true }) } catch {}
   console.log('\nPASS=' + pass + ' FAIL=' + fail)
   if (fail) { console.log(failures.join('\n')); process.exit(1) }
