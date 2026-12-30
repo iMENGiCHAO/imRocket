@@ -191,7 +191,7 @@ function v4ToInt(ip: string): number | null {
   return n >>> 0
 }
 
-function parseCidr(cidr: string): { base: number; mask: number; bits: number } | null {
+export function parseCidr(cidr: string): { base: number; mask: number; bits: number } | null {
   const [base, bitsRaw] = String(cidr || '').split('/')
   const bits = Number(bitsRaw)
   if (!Number.isInteger(bits) || bits < 0 || bits > 32) return null

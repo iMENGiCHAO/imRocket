@@ -127,25 +127,31 @@ export function translateNestedProtocol(payload: string): string {
 }
 
 /** 归一化写入内核的规则：FINAL→MATCH、逻辑子规则 PROTOCOL→NETWORK、剔除仅前端语义的标记 */
-export function normalizeRuleLine(line: string): string {
+function normalizeRule(line: string): { normalized: string; preMatching: boolean } {
   const parsed = parseRuleLine(line)
-  if (!parsed) return String(line || '').trim()
+  if (!parsed) return { normalized: String(line || '').trim(), preMatching: false }
   const raw = String(line || '').trim()
   const args = splitRuleArgs(raw)
-  const { preMatching, extendedMatching } = ruleTail(args, parsed.type === 'MATCH' ? 2 : 3)
-  if (parsed.type === 'MATCH') return 'MATCH,' + parsed.target
+  if (parsed.type === 'MATCH') return { normalized: 'MATCH,' + parsed.target, preMatching: false }
   const payload = translateNestedProtocol(parsed.payload)
   // mihomo 没有 REJECT-NO-DROP；逻辑规则里用 REJECT 等价阻断（如 QUIC 443）
   const target = (parsed.type === 'AND' || parsed.type === 'OR' || parsed.type === 'NOT') && parsed.target.toUpperCase() === 'REJECT-NO-DROP'
     ? 'REJECT'
     : parsed.target
-  const keptFlags = ruleTail(args, 3).flags.filter(f => {
+  const tail = ruleTail(args, 3)
+  const keptFlags = tail.flags.filter(f => {
     const k = f.toLowerCase()
     return k !== 'pre-matching' && k !== 'extended-matching'
   })
-  // 标记只影响排序/前端语义，不写入内核，避免 mihomo 报 unsupported rule flag
-  void preMatching; void extendedMatching
-  return [parsed.type, payload, target, ...keptFlags].join(',')
+  // 只有 REJECT 规则的 pre-matching 才有优先阻断语义，其他策略即使带标记也按原顺序执行
+  return {
+    normalized: [parsed.type, payload, target, ...keptFlags].join(','),
+    preMatching: tail.preMatching && /^REJECT/i.test(target)
+  }
+}
+
+export function normalizeRuleLine(line: string): string {
+  return normalizeRule(line).normalized
 }
 
 /**
@@ -202,7 +208,8 @@ export function analyzeRule(line: string): RuleAnalysis {
     if (type === 'MATCH') return { line: raw, kind: 'native' }
     if (type === 'AND' || type === 'OR' || type === 'NOT') {
       if (!/^\(.*\)$/.test(payload)) return { line: raw, kind: 'invalid', reason: `${type} 规则的子规则需写成 ((类型,内容),(类型,内容)) 形式` }
-      if (/PROTOCOL\s*,/i.test(payload) && !/\(PROTOCOL\s*,\s*(UDP|TCP)\s*\)/i.test(payload)) {
+      const remainingProtocol = payload.replace(/\(PROTOCOL\s*,\s*(UDP|TCP)\s*\)/gi, '')
+      if (/\bPROTOCOL\s*,/i.test(remainingProtocol)) {
         return { line: raw, kind: 'invalid', reason: 'PROTOCOL 子规则只支持 UDP 或 TCP' }
       }
     }
@@ -232,11 +239,9 @@ export function splitRulesForMihomo(rules: string[]): SplitResult {
     seen.add(raw)
     const a = analyzeRule(raw)
     if (a.kind === 'native') {
-      const args = splitRuleArgs(raw)
-      const tail = ruleTail(args, a.line.toUpperCase().startsWith('MATCH') || a.line.toUpperCase().startsWith('FINAL') ? 2 : 3)
       // FINAL 是 Shadowrocket 写法，等价 mihomo 的 MATCH；PROTOCOL 子规则转 NETWORK；标记不写入内核
-      const normalized = normalizeRuleLine(raw)
-      if (tail.preMatching) preNative.push(normalized)
+      const { normalized, preMatching } = normalizeRule(raw)
+      if (preMatching) preNative.push(normalized)
       else native.push(normalized)
     } else if (a.kind === 'mitm' && a.mitmRule) {
       const mr = { ...a.mitmRule, id: 'mitm-' + mitm.length + '-' + a.mitmRule.kind }

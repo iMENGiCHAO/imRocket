@@ -3,6 +3,7 @@
  * 纯逻辑模块：不依赖 electron，便于单测直接 transpile。
  */
 import path from 'node:path'
+import { parseCidr } from './rule-audit'
 export type ProfileSource = 'local' | 'remote'
 
 export interface Profile {
@@ -317,7 +318,7 @@ export function applyConfToSettings(settings: any, conf: ParsedConf): any {
     s.dns = { ...(s.dns || {}), proxyServerNameserver: splitList(g['proxy-dns-server']) }
   }
   if (g['tun-included-routes'] !== undefined) {
-    const cidrs = splitList(g['tun-included-routes']).filter((x) => /^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/.test(x))
+    const cidrs = splitList(g['tun-included-routes']).filter((x) => parseCidr(x) !== null)
     if (cidrs.length) s.tun = { ...(s.tun || {}), inet4RouteAddress: cidrs }
   }
   if (conf.mitmHostnames.length) {

@@ -4418,7 +4418,7 @@ final class NativeEngine: NSObject, ObservableObject {
     }
 
     func currentAppVersion() -> String {
-        let v = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.5"
+        let v = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.6"
         return AppUpdater.cleanVersion(v)
     }
 
