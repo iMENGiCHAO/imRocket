@@ -410,10 +410,9 @@ export class FlowLedger {
   /** 按天懒加载的 id 集合：只用于幂等去重，不常驻历史记录对象，避免 30 天账本吃数百 MB */
   private dayIds = new Map<string, Set<string>>()
 
-  constructor(dir: string, opts: { retentionDays?: number; writeOnly?: boolean } = {}) {
+  constructor(dir: string, opts: { retentionDays?: number } = {}) {
     this.dir = dir
     this.retentionDays = normalizeFlowConfig({ retentionDays: opts.retentionDays }).retentionDays
-    void opts.writeOnly
   }
 
   setRetentionDays(days: number): void {

@@ -4,7 +4,7 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
-import { rebuildAll, rebuildAllSingbox, loadSubs } from './subscription'
+import { rebuildAll, rebuildAllSingbox, loadSubs, parseSubscriptionText, applySubFilter } from './subscription'
 import { setKernel, setControllerPort, setMixedPort, getControllerSecret, validateConfigText, configPath, coreBin } from './core'
 import { execFileSync } from 'node:child_process'
 import crypto from 'node:crypto'
@@ -51,6 +51,36 @@ export function buildConfigText(settings: any, subs: any[] = loadSubs(), netCtx?
   return { text: built.config, proxyCount: built.proxyCount, kernel, report: null }
 }
 
+
+/** 把「订阅节点名 -> 订阅 id/名称」写成原生流量账本采样器可读的小缓存；订阅/配置变化时同步刷新 */
+export function writeNodeSubMapCache(subs: any[], settings: any, dir: string): void {
+  const map: Record<string, { id: string; name: string }> = {}
+  const seen = new Map<string, number>()
+  const autoRename = !settings || settings.autoRename !== false
+  for (const sub of Array.isArray(subs) ? subs : []) {
+    if (!sub || !sub.content) continue
+    let proxies: any[] = []
+    try {
+      const parsed = parseSubscriptionText(String(sub.content))
+      try { proxies = applySubFilter(parsed.proxies, sub.filter) } catch { proxies = parsed.proxies }
+    } catch { proxies = [] }
+    for (const p of proxies) {
+      let name = String((p && p.name) || '')
+      if (!name) continue
+      const n = seen.get(name)
+      if (n !== undefined) {
+        seen.set(name, n + 1)
+        if (autoRename) name = name + '-' + (n + 1)
+      } else seen.set(name, 0)
+      if (!map[name]) map[name] = { id: String(sub.id || ''), name: String(sub.name || '') }
+    }
+  }
+  try {
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'node-sub-map.json'), JSON.stringify({ at: Date.now(), map }), { encoding: 'utf-8', mode: 0o600 })
+  } catch { /* 缓存失败不影响主流程 */ }
+}
+
 /**
  * 事务式写配置：先在临时文件用真实内核校验，校验通过且内容有变化才原子备份落盘。
  * 返回 changed=false 表示与现盘完全一致（热重载可跳过或照常 reload）。
@@ -78,5 +108,6 @@ export function writeConfigValidated(settings: any, subs: any[] = loadSubs(), ne
   try { old = fs.readFileSync(target, 'utf-8') } catch { /* 首次 */ }
   const changed = old !== built.text
   if (changed) writeWithBackup(target, built.text)
+  writeNodeSubMapCache(subs, settings, path.dirname(target))
   return { ...built, path: target, changed }
 }

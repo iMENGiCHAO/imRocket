@@ -35,7 +35,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define HELPER_PROTOCOL 1
+#define HELPER_PROTOCOL 3
 #define DEFAULT_CONFIG "/Library/Application Support/iMrocket/helper.conf"
 #define DEFAULT_SOCKET "/var/run/imrocket-helper.sock"
 #define DEFAULT_PF_CONF "/etc/pf.conf"
@@ -295,7 +295,8 @@ static void write_state(void) {
       off += (size_t)w;
     }
   }
-  (void)fsync(fd);
+  /* 运行态状态文件只用于崩溃后恢复 app_pid/ks_enabled，绝不能 fsync：
+     磁盘繁忙时 fsync 会卡死特权助手主线程，导致所有 TUN 启停请求超时无响应。 */
   close(fd);
   if (geteuid() == 0) (void)chown(tmp, 0, 0);
   chmod(tmp, 0600);
@@ -320,8 +321,31 @@ static int run_fixed(char *const argv[], int quiet) {
     _exit(127);
   }
   int status = 0;
-  while (waitpid(pid, &status, 0) < 0) {
-    if (errno != EINTR) return -1;
+  /* 关键修复：pfctl 在异常 pf 状态下可能永久阻塞，绝不能让特权助手卡在启动清理里听不到 socket。
+     最多等 2 秒，超时强制结束子进程并按失败处理，保证 helper 仍能及时进入事件循环提供 TUN 启动服务。 */
+  struct timespec t0, tn;
+  clock_gettime(CLOCK_MONOTONIC, &t0);
+  for (;;) {
+    pid_t r = waitpid(pid, &status, WNOHANG);
+    if (r == pid) break;
+    if (r < 0) {
+      if (errno == EINTR) continue;
+      return -1;
+    }
+    clock_gettime(CLOCK_MONOTONIC, &tn);
+    long elapsed_ms = (tn.tv_sec - t0.tv_sec) * 1000L + (tn.tv_nsec - t0.tv_nsec) / 1000000L;
+    if (elapsed_ms >= 2000) {
+      helper_log("command timeout: %s", argv[0]);
+      kill(pid, SIGKILL);
+      /* 回收也设上限：极端情况下子进程卡在内核态时不能把助手主线程拖死 */
+      int reap;
+      for (reap = 0; reap < 100; reap++) {
+        if (waitpid(pid, &status, WNOHANG) == pid) break;
+        usleep(10000);
+      }
+      return 124;
+    }
+    usleep(20000);
   }
   if (WIFEXITED(status)) return WEXITSTATUS(status);
   if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);

@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-30 — v2.0.11 流量账本采样迁入原生壳，常驻内存再省约 100MB
+
+- 把流量账本采样从常驻 Electron-as-Node worker 迁入原生 Swift 壳（新增 `native/shell/FlowSampler.swift`）：仍按活跃 3 秒/空闲 6 秒轮询 `/connections`，连接结束时按最终字节落盘 JSONL 并维护 `.ids` 幂等索引；保留 30 天滚动清理与 `.sampler.lock`，Studio 打开时不会重复记账。
+- 订阅节点映射改由配置构建/节点分组写出 `node-sub-map.json` 小缓存，原生采样器直接读取，流量账本按订阅聚合不丢失；删除 `src/worker/native-flow-sampler.ts` 冗余实现，同时移除 `FlowLedger` 已失效的 `writeOnly` 参数。
+- 常驻快速 worker 空闲 120 秒无请求自动退出，需要时按需冷启动；后台常驻时不再长期占用约 100MB 内存，启动/退出路径均先结算在表连接再清理锁文件。
+- 修复 TUN 模式无法启动：特权助手启动清理残留 pf/killswitch 时，`pfctl` 在异常状态下会无限阻塞，而 `run_fixed()` 的 `waitpid` 没有超时，导致助手卡死在监听 socket 之前、所有 TUN 请求都只能报「特权助手未就绪」。现在所有 `pfctl` 子进程最多等待 2 秒，超时强制结束并继续进入事件循环；安装命令在重启前额外清理残留 helper 进程与旧 socket；helper 协议号升级，安装命令会清理残留旧助手与 socket。
+- 修复 TUN 启停在高负载机器上误判超时：内核启动需要加载完整 GeoSite 规则，CPU 繁忙时可能超过 22 秒，原先等待超时会主动停掉已启动的 TUN 内核并回退，造成 `tunActive`/`tunEnabled` 状态错乱。现已把 TUN 启动等待放宽到 75 秒、关闭 TUN 后恢复普通内核等待放宽到 60 秒、helper 拉起内核等待放宽到 30 秒，慢机器上也能稳定完成切换。
+- 修复特权助手在磁盘繁忙时整体卡死：助手每次保存运行态都会对 `/Library/Application Support/iMrocket/helper.state` 调用 `fsync()`，该调用落在主线程，磁盘 I/O 繁忙时可无限阻塞，之后所有 TUN 启停请求都收不到响应。现已去掉运行态文件的 `fsync`（仅用于崩溃后恢复，写入仍走临时文件+原子重命名），并将 helper 协议号升到 3 强制替换旧助手；helper 的命令等待超时改用单调时钟并在超时后限时回收子进程，避免高负载下 `usleep` 漂移把主线程长期卡住；安装 plist 移除 `ProcessType Background`，防止 launchd 在 CPU 繁忙时无限节流后台守护进程（实测启动从数分钟降到约 5 秒）。
+- 验证：`npm run typecheck` 通过；worker 重新构建并实测 `node-groups` 生成 195 条节点订阅映射；原生采样器用桩 `/connections` 做端到端落盘验证，JSONL 字段、`.ids`、订阅 id/名称、起止时间与上下行字节均正确；核心回归 `hardening` 21、`source-invariants` 77、`flow-ledger` 24、`p0-stability` 11、`docs-consistency` 9 等通过。
+
 ## 2026-12-30 — v2.0.10 修复进入设置页误解锁固定节点
 
 - 修复 Mac 原生版进入「设置」页就解除节点锁定并弹出“已解除固定”提示的问题：根因是设置页回填 `smartPickGroup` / `smartPickCross` 时触发了 SwiftUI `onChange`，被误当成用户开启智能选优并写入清空 `pinnedNode`。

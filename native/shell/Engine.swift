@@ -84,6 +84,9 @@ final class NativeEngine: NSObject, ObservableObject {
     private var pWorkerPendingId = 0
     private var pWorkerPendingSem: DispatchSemaphore?
     private var pWorkerPendingResult: (ok: Bool, obj: [String: Any]?)?
+    private var pWorkerLastUse = Date()
+    private var workerIdleTimer: DispatchSourceTimer?
+    private var flowSampler: NativeFlowSampler?
     private let rlControlQueue = DispatchQueue(label: "imrocket.rl.control", qos: .userInitiated)
     private let healthCacheLock = NSLock()
     private var healthCache: (limit: Int, at: Date, result: [String: Any])?
@@ -188,6 +191,8 @@ final class NativeEngine: NSObject, ObservableObject {
         ratesTimer?.cancel()
         soakTimer?.cancel()
         updateCheckTimer?.cancel()
+        workerIdleTimer?.cancel()
+        flowSampler?.stop()
         stopPersistentWorker()
         controlServer?.stop()
         if lockFD >= 0 { close(lockFD) }
@@ -583,6 +588,27 @@ final class NativeEngine: NSObject, ObservableObject {
         ut.setEventHandler { [weak self] in self?.autoCheckUpdates() }
         ut.resume()
         lock.lock(); updateCheckTimer = ut; lock.unlock()
+
+        // 流量账本采样迁入原生壳：不依赖常驻 Electron worker，后台常驻内存省约 100MB
+        let sampler = NativeFlowSampler(userData: userData)
+        flowSampler = sampler
+        sampler.start()
+
+        // 常驻快速 worker 空闲 120 秒无请求自动退出；需要时按需冷启动，不再全天常驻占内存
+        let wt = DispatchSource.makeTimerSource(queue: queue)
+        wt.schedule(deadline: .now() + 60, repeating: 30, leeway: .seconds(5))
+        wt.setEventHandler { [weak self] in self?.stopIdlePersistentWorkerIfNeeded() }
+        wt.resume()
+        lock.lock(); workerIdleTimer = wt; lock.unlock()
+    }
+
+    private func stopIdlePersistentWorkerIfNeeded() {
+        pWorkerStateLock.lock()
+        let shouldStop = pWorkerProc != nil && pWorkerPendingId == 0 && Date().timeIntervalSince(pWorkerLastUse) > 120
+        pWorkerStateLock.unlock()
+        guard shouldStop else { return }
+        resetPersistentWorker()
+        AppLog.log("worker: idle 120s -> stopped")
     }
 
     private func autoCheckUpdates() {
@@ -640,6 +666,7 @@ final class NativeEngine: NSObject, ObservableObject {
     func forceQuitCleanup() {
         AppLog.log("forceQuitCleanup: begin")
         lock.lock(); terminating = true; wantConnected = false; guardRunning = false; lock.unlock()
+        flowSampler?.stop()
         stopPersistentWorker()
         // 1) 最优先：停内核 + 退 Studio（必须快，绝不能被 networksetup 的 15 秒超时拖死）
         _ = HelperBridge.command("STOP", timeout: 4)
@@ -681,6 +708,7 @@ final class NativeEngine: NSObject, ObservableObject {
         guardTimer = nil
         lock.unlock()
         gt?.cancel()
+        flowSampler?.stop()
         stopPersistentWorker()
         AppLog.log("shutdownForQuit: begin")
         let s = settings()
@@ -1198,8 +1226,8 @@ final class NativeEngine: NSObject, ObservableObject {
             publishFlags(lastErr: lastErrorSnapshot())
             return false
         }
-        // 等 helper 拉起 core 子进程
-        let deadline = Date().addingTimeInterval(12)
+        // 等 helper 拉起 core 子进程（系统高负载时内核完成初始化和规则加载可能较慢）
+        let deadline = Date().addingTimeInterval(30)
         while Date() < deadline {
             let st = HelperBridge.status()
             if st.coreAlive && st.corePid > 0 {
@@ -1983,7 +2011,7 @@ final class NativeEngine: NSObject, ObservableObject {
     private func ensurePersistentWorker() -> Bool {
         pWorkerStateLock.lock()
         defer { pWorkerStateLock.unlock() }
-        if let p = pWorkerProc, p.isRunning { return true }
+        if let p = pWorkerProc, p.isRunning { pWorkerLastUse = Date(); return true }
         pWorkerProc = nil
         pWorkerInput = nil
         pWorkerBuffer = Data()
@@ -2041,6 +2069,7 @@ final class NativeEngine: NSObject, ObservableObject {
             try p.run()
             pWorkerProc = p
             pWorkerInput = inPipe.fileHandleForWriting
+            pWorkerLastUse = Date()
             return true
         } catch {
             lock.lock(); lastError = "后台 worker 启动失败：" + error.localizedDescription; lock.unlock()
@@ -2109,6 +2138,7 @@ final class NativeEngine: NSObject, ObservableObject {
     private func callPersistentWorker(_ args: [String], timeout: Double) -> (ok: Bool, obj: [String: Any]?)? {
         guard ensurePersistentWorker() else { return nil }
         pWorkerStateLock.lock()
+        pWorkerLastUse = Date()
         let rid = pWorkerNextId
         pWorkerNextId += 1
         let sem = DispatchSemaphore(value: 0)
@@ -2137,6 +2167,7 @@ final class NativeEngine: NSObject, ObservableObject {
             pWorkerPendingId = 0
             pWorkerPendingSem = nil
             pWorkerPendingResult = nil
+            pWorkerLastUse = Date()
             pWorkerStateLock.unlock()
             // 进程在请求途中退出且无结果时，视作失败（不自动重放写操作，避免重复落盘）
             if let res { return res }
@@ -2469,7 +2500,7 @@ final class NativeEngine: NSObject, ObservableObject {
             }
             _ = restoreSysProxy()
             lock.lock(); corePid = 0; self.sysProxyActive = false; self.sysProxyOn = false; lock.unlock()
-            let started = startCoreViaHelper() && waitForCore(timeout: 22)
+            let started = startCoreViaHelper() && waitForCore(timeout: 75)
             if started {
                 corePid = helperCorePid()
                 savePid(corePid)
@@ -2491,7 +2522,7 @@ final class NativeEngine: NSObject, ObservableObject {
             _ = self.updateSettings(["tun": tunDict, "sysProxyOn": false, "nativeConnected": true])
             lock.lock(); tunEnabled = false; wantConnected = true; sysProxyOn = false; lock.unlock()
             let rebuildBack = runWorker(["rebuild"], timeout: 60)
-            let restoredCore = rebuildBack && (startCoreDirect() && waitForCore(timeout: 15))
+            let restoredCore = rebuildBack && (startCoreDirect() && waitForCore(timeout: 60))
             if restoredCore {
                 corePid = findCorePid()
                 savePid(corePid)
@@ -2538,7 +2569,7 @@ final class NativeEngine: NSObject, ObservableObject {
         }
         // 确保非提权内核在跑（root 内核退出后普通直连内核接管系统代理）
         if !coreRunning || corePid <= 0 || !pidAlive(corePid) {
-            if startCoreDirect() && waitForCore(timeout: 12) {
+            if startCoreDirect() && waitForCore(timeout: 60) {
                 corePid = findCorePid() > 0 ? findCorePid() : corePid
                 savePid(corePid)
                 lock.lock(); coreRunning = true; lock.unlock()
@@ -2549,7 +2580,7 @@ final class NativeEngine: NSObject, ObservableObject {
             // 进程还在但控制器没响应：清掉卡死内核后重启一次，避免关闭 TUN 直接失败
             stopDirectChild()
             lock.lock(); coreRunning = false; corePid = 0; lock.unlock()
-            if startCoreDirect() && waitForCore(timeout: 12) {
+            if startCoreDirect() && waitForCore(timeout: 60) {
                 corePid = findCorePid() > 0 ? findCorePid() : 0
                 savePid(corePid)
                 lock.lock(); coreRunning = true; lock.unlock()
@@ -4539,7 +4570,7 @@ final class NativeEngine: NSObject, ObservableObject {
     }
 
     func currentAppVersion() -> String {
-        let v = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.10"
+        let v = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.11"
         return AppUpdater.cleanVersion(v)
     }
 

@@ -124,11 +124,14 @@ async function main() {
     ok(share.PROTO_URI_RE.test('mieru://u:p@host:443'), 'PROTO_URI_RE 识别 mieru')
   })
 
-  await test('源码接线：原生 worker 流量账本采样 + Studio 锁去重 + 原生 TUN kill switch 同步', () => {
+  await test('源码接线：原生壳流量账本采样 + Studio 锁去重 + 原生 TUN kill switch 同步', () => {
     const worker = read('src/worker/index.ts')
     const streams = read('src/main/streams.ts')
     const eng = read('native/shell/Engine.swift')
-    ok(worker.includes('startNativeFlowSampler') && streams.includes('nativeFlowSamplerActive'), 'worker 采样与 Studio 锁去重')
+    const sampler = read('native/shell/FlowSampler.swift')
+    ok(!worker.includes('startNativeFlowSampler') && sampler.includes('.sampler.lock') && sampler.includes('flow-ledger'), '账本采样迁入原生壳，不再常驻 worker')
+    ok(eng.includes('NativeFlowSampler') && eng.includes('flowSampler?.stop()'), '原生壳启动并退出结算采样器')
+    ok(streams.includes('nativeFlowSamplerActive'), 'Studio 仍按锁文件去重')
     ok(eng.includes('syncTunKillSwitch') && eng.includes('KILLSWITCH 1') && eng.includes('KILLSWITCH 0'), '原生壳同步 pf 级 TUN kill switch')
     ok(eng.includes('uiKillswitchActive'), '原生 UI 断网保护徽标更新')
   })
@@ -185,7 +188,8 @@ async function main() {
     const worker = read('src/worker/index.ts')
     ok(eng.includes('acquireSettingsFileLock') && eng.includes('O_CREAT | O_EXCL') && eng.includes('invalidateSettingsCache'), '原生壳共享 settings.lock 并清缓存')
     ok(eng.includes('reload: Bool = true') && eng.includes('if !reload {') && eng.includes('let reload = !(rv == "0"'), '原生壳支持 reload=0 快路径')
-    ok(worker.includes('updateSettings((fresh') && worker.includes('restoreSubRecords(') && worker.includes('sampler?.stop()'), 'worker 使用锁内合并/按记录补偿/退出结算采样')
+    const sampler = read('native/shell/FlowSampler.swift')
+    ok(worker.includes('updateSettings((fresh') && worker.includes('restoreSubRecords(') && sampler.includes('func stop()') && eng.includes('flowSampler?.stop()'), 'worker 使用锁内合并/按记录补偿/原生壳退出结算采样')
   })
 
   console.log(`\nPASS=${pass} FAIL=${fail}${fail ? '\n' + failures.join('\n') : ''}`)

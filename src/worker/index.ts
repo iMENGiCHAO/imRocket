@@ -13,7 +13,6 @@ import { addSubscriptionCore, refreshSubscriptionCore, updateSubscriptionsCore, 
 import { ensureGeoData, ensurePersistentHelperForCurrentSettings, apiRequestRaw, configPath, getControllerPort, getControllerSecret, setControllerPort, setKernel, setMixedPort } from '../main/core'
 import { fetchFreePool, buildFreeSubContent, filterByDelay, resolveFreeSources, normalizeFreeSources, isAllowedFreeSourceUrl, probeDelaysStrict, FREE_NODE_SOURCES, FREE_POOL_SUB_ID, FREE_POOL_SUB_NAME } from '../main/free-nodes'
 import { DEFAULT_MIXED_PORT, DEFAULT_DELAY_TEST_URL } from '../main/defaults'
-import { startNativeFlowSampler } from './native-flow-sampler'
 
 function argVal(args: string[], key: string, def = ''): string {
   const i = args.indexOf(key)
@@ -204,6 +203,11 @@ async function runCommand(args: string[]): Promise<any> {
       }
       if (names.length) groups.push({ id: String(sub.id || ('sub-' + groups.length)), name: String(sub.name || ('订阅 ' + (groups.length + 1))), nodes: names })
     }
+    try {
+      const map: Record<string, { id: string; name: string }> = {}
+      for (const g of groups) for (const n of g.nodes) if (!map[n]) map[n] = { id: g.id, name: g.name }
+      fs.writeFileSync(path.join(userData, 'node-sub-map.json'), JSON.stringify({ at: Date.now(), map }), { encoding: 'utf-8', mode: 0o600 })
+    } catch { /* 缓存失败不影响节点分组 */ }
     return { ok: true, groups }
   }
   if (cmd === 'list-nodes') {
@@ -501,9 +505,6 @@ async function runCommand(args: string[]): Promise<any> {
 /** 常驻快速 worker（原生壳内置）：按行接收 {"id":n,"args":[...]}，顺序执行并回写 __WORKER_RESULT__。
  *  只承接毫秒级配置/读取类命令，避免每次点击都冷启动 Electron Studio；长任务仍走一次性 worker 隔离。 */
 async function serve(): Promise<void> {
-  // 原生壳常驻 worker 兼做流量账本采样：不依赖 Studio 打开也能持续落账与补进程归因
-  let sampler: ReturnType<typeof startNativeFlowSampler> | null = null
-  try { sampler = startNativeFlowSampler(process.env.IMROCKET_USER_DATA || appUserData()) } catch (e) { console.error('[native-flow] 启动失败:', e) }
   const readline = require('node:readline') as typeof import('node:readline')
   const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
   let chain: Promise<void> = Promise.resolve()
@@ -524,10 +525,7 @@ async function serve(): Promise<void> {
       }
     })
   })
-  rl.on('close', () => {
-    // 退出前先结算在表连接并清掉采样锁，避免最后一批流量丢失和锁文件残留
-    chain.then(() => { try { sampler?.stop() } catch { /* ignore */ } }).then(() => process.exit(0))
-  })
+  rl.on('close', () => { chain.then(() => process.exit(0)) })
 }
 
 const argv = process.argv.slice(2)

@@ -22,7 +22,7 @@ export const HELPER_CONFIG_PATH = HELPER_CONFIG_DIR + '/helper.conf'
 export const HELPER_PLIST_PATH = '/Library/LaunchDaemons/' + HELPER_LABEL + '.plist'
 export const HELPER_STATE_PATH = HELPER_CONFIG_DIR + '/helper.state'
 export const HELPER_SOCKET_PATH = '/var/run/imrocket-helper.sock'
-export const HELPER_PROTOCOL = 1
+export const HELPER_PROTOCOL = 3
 export const PF_ANCHOR_NAME = 'com.imengichao.imrocket.killswitch'
 export const PF_ANCHOR_FILE = '/etc/pf.anchors/' + PF_ANCHOR_NAME
 
@@ -145,8 +145,6 @@ export function buildHelperPlist(): string {
     '  <true/>',
     '  <key>ThrottleInterval</key>',
     '  <integer>5</integer>',
-    '  <key>ProcessType</key>',
-    '  <string>Background</string>',
     '  <key>StandardOutPath</key>',
     '  <string>' + xmlEscape(HELPER_CONFIG_DIR + '/helperd-launchd.log') + '</string>',
     '  <key>StandardErrorPath</key>',
@@ -177,7 +175,8 @@ export function buildHelperInstallCommand(spec: HelperInstallSpec, daemonSource:
     '/usr/sbin/chown root:wheel ' + shQuote(HELPER_PLIST_PATH),
     '/bin/chmod 644 ' + shQuote(HELPER_PLIST_PATH),
     '/bin/launchctl bootout system/' + HELPER_LABEL + ' >/dev/null 2>&1 || true',
-    '/bin/rm -f ' + shQuote(s.statefile),
+    '/usr/bin/pkill -9 -f ' + shQuote('^' + HELPER_INSTALL_PATH) + ' >/dev/null 2>&1 || true',
+    '/bin/rm -f ' + shQuote(s.statefile) + ' ' + shQuote(s.socket || HELPER_SOCKET_PATH),
     '/bin/launchctl bootstrap system ' + shQuote(HELPER_PLIST_PATH),
     '/bin/sleep 0.3',
     'echo helper-installed'
