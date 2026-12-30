@@ -15,8 +15,8 @@
 - 升级命令：`npm run version:bump patch`（或 `minor` / `major` / 明确版本号 `2.0.4`）。
 
 ## 一次发版的标准动作
-1. 记录基线：`git status`、`git log -3`，确认当前版本（`2.0.4`）。
-2. 留退路：`git tag -a checkpoint-YYYYMMDD-<topic> -m "..."`，必要时切工作分支（`fix/2.0.4-*` / `feat/2.0.4-*`）。
+1. 记录基线：`git status`、`git log -3`，确认当前版本（`2.0.5`）。
+2. 留退路：`git tag -a checkpoint-YYYYMMDD-<topic> -m "..."`，必要时切工作分支（`fix/2.0.5-*` / `feat/2.0.5-*`）。
 3. 先测量再修改：性能/交互问题要有修改前后的真实数据。
 4. 小步提交：一个提交只做一件事，写清原因与验证方式。
 5. 真实验收：类型检查、构建、相关测试、实机安装与关键状态复查。

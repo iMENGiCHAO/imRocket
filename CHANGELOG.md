@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-30 — v2.0.5 规则兼容补强与跨平台发布修复
+
+- 规则扩展参数：支持 `extended-matching`、`pre-matching`、`no-resolve` 解析与保存；`pre-matching` 规则自动前置到普通规则之前，MITM 规则同样优先执行；界面新增对应勾选项并修正改策略时丢失尾部参数的问题。
+- 逻辑规则兼容：`PROTOCOL,UDP/TCP` 嵌套子规则自动映射为内核的 `NETWORK`；逻辑规则中的 `REJECT-NO-DROP` 归一化为 `REJECT` 原生执行，不再被误判为非法规则。
+- 配置导入补强：`[General]` 新增 `proxy-dns-server` → `proxyServerNameserver`、`tun-included-routes` → TUN 路由字段映射；功能矩阵清理 Windows/Linux 未交付的过期表述。
+- Windows 启动修复：`process.getuid` 仅在 POSIX 平台调用，Windows 使用用户名锁路径；`--smoke-test` 移回 `app.whenReady()` 内并输出报告，打包冒烟可覆盖真实启动路径。
+
 ## 2026-12-30 — v2.0.4 跨平台桌面版：Windows / Linux 打包发布与系统代理适配
 
 - 新增 Windows x64 与 Linux x64 桌面构建：NSIS 安装包 + 便携 zip；AppImage + tar.gz + deb，随包内置 mihomo / sing-box 双内核与 geo / worker 资源。

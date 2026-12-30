@@ -3849,7 +3849,7 @@ struct SettingsTabView: View {
         return "正在更新内核…"
     }
 
-    private var appVersion: String { (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.4" }
+    private var appVersion: String { (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.5" }
     private var appUpdatePhase: String { String(describing: engine.appUpdateStatus["phase"] ?? "idle") }
     private var appUpdateBusy: Bool { ["checking", "downloading", "verifying", "installing", "relaunching"].contains(appUpdatePhase) }
     private var appUpdatePercent: Double {

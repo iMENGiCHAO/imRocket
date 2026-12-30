@@ -134,7 +134,7 @@ export function splitRuleTokens(rule: string): string[] {
 function targetIndex(tokens: string[]): number {
   if (tokens.length < 2) return -1
   let i = tokens.length - 1
-  if (/^(no-resolve|src|dscp)$/i.test(tokens[i])) i--
+  while (i >= 1 && /^(no-resolve|src|dscp|pre-matching|extended-matching)$/i.test(tokens[i])) i--
   return i >= 1 ? i : -1
 }
 

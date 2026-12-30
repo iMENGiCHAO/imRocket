@@ -313,6 +313,13 @@ export function applyConfToSettings(settings: any, conf: ParsedConf): any {
   if (g['fallback-dns-server'] !== undefined) {
     s.dns = { ...(s.dns || {}), fallback: splitList(g['fallback-dns-server']) }
   }
+  if (g['proxy-dns-server'] !== undefined) {
+    s.dns = { ...(s.dns || {}), proxyServerNameserver: splitList(g['proxy-dns-server']) }
+  }
+  if (g['tun-included-routes'] !== undefined) {
+    const cidrs = splitList(g['tun-included-routes']).filter((x) => /^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/.test(x))
+    if (cidrs.length) s.tun = { ...(s.tun || {}), inet4RouteAddress: cidrs }
+  }
   if (conf.mitmHostnames.length) {
     const cur = Array.isArray(s.mitm?.hostnames) ? s.mitm.hostnames : []
     s.mitm = { ...(s.mitm || {}), hostnames: [...new Set([...cur, ...conf.mitmHostnames])] }

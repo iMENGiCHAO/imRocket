@@ -52,6 +52,8 @@ test('读取与修改规则策略（保留 no-resolve 与逻辑规则括号内�
   const logical = 'AND,((DOMAIN,a.com),(DST-PORT,443)),PROXY'
   assert.equal(sr.ruleTargetOf(logical), 'PROXY')
   assert.equal(sr.retargetRule(logical, 'DIRECT'), 'AND,((DOMAIN,a.com),(DST-PORT,443)),DIRECT')
+  assert.equal(sr.retargetRule('DOMAIN-SUFFIX,a.com,REJECT,pre-matching', 'DIRECT'), 'DOMAIN-SUFFIX,a.com,DIRECT,pre-matching')
+  assert.equal(sr.retargetRule('DOMAIN-SUFFIX,a.com,PROXY,extended-matching', 'DIRECT'), 'DOMAIN-SUFFIX,a.com,DIRECT,extended-matching')
   assert.equal(sr.retargetRule('MATCH,PROXY', 'DIRECT'), 'MATCH,DIRECT')
   assert.equal(sr.retargetRule('garbage', 'DIRECT'), null)
 })

@@ -1,6 +1,6 @@
 # iMrocket 功能矩阵
 
-> 对应版本：v2.0.4（2026-12-30）。只记录仓库里已有实现与可复跑验证的能力；“规划中”表示尚未实现，不当作已有功能宣传。
+> 对应版本：v2.0.5（2026-12-30）。只记录仓库里已有实现与可复跑验证的能力；“规划中”表示尚未实现，不当作已有功能宣传。
 
 ## 一、内核与网络
 
@@ -20,7 +20,7 @@
 
 | 能力 | 状态 | 实现位置 | 说明 |
 | --- | --- | --- | --- |
-| 规则、策略组、全局路由 | ✅ | `src/main/subscription.ts`、`src/main/config-build.ts` | 配置 / 代理 / 直连 / 场景四种全局模式 |
+| 规则、策略组、全局路由 | ✅ | `src/main/subscription.ts`、`src/main/config-build.ts`、`src/main/ruletypes.ts` | 配置 / 代理 / 直连 / 场景四种全局模式；支持 USER-AGENT / URL-REGEX（MITM）、逻辑规则嵌套 PROTOCOL、extended-matching、pre-matching、no-resolve 等扩展参数 |
 | 规则集（Rule Providers） | ✅ | `src/main/rule-provider.ts` | ETag / SHA-256 本地缓存，条件更新，失败保留旧缓存 |
 | 规则测试 | ✅ | `src/main/rule-test.ts` | 单条规则命中推演 |
 | 流量账本 Flow Ledger | ✅ | `src/main/flow-ledger.ts`、`FlowLedgerView.vue` | 连接结束按天 JSONL 落盘，域名 / 规则 / 订阅 / 节点 / 进程五维聚合，按进程下钻显示归因链，CSV/JSON 导出；原生壳常驻 worker 每秒轮询 `/connections` 结算并用 lsof 按源端口补进程归因（Studio 主进程检测采样锁自动去重） |
@@ -82,7 +82,7 @@
 | 自定义外观配色 | ✅ 已收口 | 产品固定跟随系统浅/深色，不提供自定义配色；旧配色入口返回明确不支持提示，文档不再宣传 |
 | WebDAV 加密备份 | ✅ | `src/main/webdav.ts` + 设置页「WebDAV 加密备份」：用户自带 WebDAV 地址/账号/应用密码，强制至少 6 位备份口令，本机加密后 PUT 上传、GET 下载并复用备份恢复确认流程；`tests/webdav.test.cjs` 实测 Basic Auth / MKCOL / PUT / GET / 超限 / 加解密 |
 | 端到端加密云同步（iCloud / CloudKit） | 🚧 需 Apple 账号 | 当前不做自有云同步宣传；可用 WebDAV 加密备份自行同步 |
-| Windows / Linux 桌面版 | ⛔ 未交付 | 尚无构建配置与平台适配，详见 `docs/CROSS-PLATFORM.md`；仅内核文件名解析已支持 Windows `.exe` |
+| Windows / Linux 桌面版 | ✅ 已交付 | NSIS 安装包 / 便携 zip、AppImage / tar.gz / deb；系统代理接管与还原、应用内更新已接通，TUN 暂未开放 |
 | Android / HarmonyOS 版 | ⛔ 未开始 | 需要独立原生工程与系统 VPN 能力，见 `docs/CROSS-PLATFORM.md` |
 | 长尾协议（Juicity / Brook 等） | ⛔ 随包内核无出站 | ZeroTier / Mieru 已接入（订阅识别、校验、mihomo 配置实测、节点编辑）；Juicity / Brook 当前随包 mihomo / sing-box 无对应出站，导入时明确提示并跳过，不伪造支持 |
 

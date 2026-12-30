@@ -103,6 +103,8 @@ test('未知类型 / PROTOCOL 单用 / 非法正则为 invalid 且带原因', ()
   const a1 = rt.analyzeRule('FOO-BAR,x,REJECT')
   eq(a1.kind, 'invalid'); ok(/不支持规则类型/.test(a1.reason), a1.reason)
   eq(rt.analyzeRule('PROTOCOL,UDP,REJECT').kind, 'invalid')
+  eq(rt.normalizeRuleLine('AND,((PROTOCOL,UDP),(DST-PORT,443)),REJECT-NO-DROP'), 'AND,((NETWORK,UDP),(DST-PORT,443)),REJECT')
+  eq(rt.analyzeRule('AND,((PROTOCOL,UDP),(DST-PORT,443)),REJECT-NO-DROP').kind, 'native')
   const a3 = rt.analyzeRule('DOMAIN-REGEX,[unclosed,REJECT')
   eq(a3.kind, 'invalid'); ok(/正则非法/.test(a3.reason), a3.reason)
 })
@@ -326,6 +328,42 @@ test('同一配置里若把 USER-AGENT 直接写入内核 → mihomo -t 失败�
   const r = runMihomoTest(bad)
   const err = parseOut(r.out, r.status)
   ok(err && /unsupported rule type: USER-AGENT/.test(err), '应解析出 unsupported rule type：' + err)
+})
+
+console.log('\n== H2. 扩展参数 / PROTOCOL / pre-matching ==')
+test('normalizeRuleLine：FINAL→MATCH、extended-matching 不写入内核、no-resolve 保留', () => {
+  eq(rt.normalizeRuleLine('FINAL,DIRECT'), 'MATCH,DIRECT')
+  eq(rt.normalizeRuleLine('DOMAIN-SUFFIX,a.com,PROXY,extended-matching'), 'DOMAIN-SUFFIX,a.com,PROXY')
+  eq(rt.normalizeRuleLine('IP-CIDR,10.0.0.0/8,DIRECT,no-resolve'), 'IP-CIDR,10.0.0.0/8,DIRECT,no-resolve')
+  eq(rt.normalizeRuleLine('IP-CIDR,10.0.0.0/8,DIRECT,pre-matching,no-resolve'), 'IP-CIDR,10.0.0.0/8,DIRECT,no-resolve')
+})
+test('逻辑规则 PROTOCOL 子规则转成 mihomo NETWORK', () => {
+  eq(rt.normalizeRuleLine('AND,((PROTOCOL,UDP),(DST-PORT,443)),REJECT'), 'AND,((NETWORK,UDP),(DST-PORT,443)),REJECT')
+  eq(rt.analyzeRule('AND,((PROTOCOL,UDP),(DST-PORT,443)),REJECT').kind, 'native')
+  eq(rt.analyzeRule('AND,((PROTOCOL,ICMP),(DST-PORT,443)),REJECT').kind, 'invalid')
+  eq(rt.analyzeRule('PROTOCOL,UDP,REJECT').kind, 'invalid')
+  eq(rt.normalizeRuleLine('AND,((PROTOCOL,UDP),(DST-PORT,443)),REJECT-NO-DROP'), 'AND,((NETWORK,UDP),(DST-PORT,443)),REJECT')
+  eq(rt.analyzeRule('AND,((PROTOCOL,UDP),(DST-PORT,443)),REJECT-NO-DROP').kind, 'native')
+})
+test('pre-matching 规则自动前置，MITM 规则同样前置', () => {
+  const r = rt.splitRulesForMihomo([
+    'DOMAIN-SUFFIX,normal.com,PROXY',
+    'DOMAIN,ad.com,REJECT,pre-matching',
+    'USER-AGENT,AdApp*,REJECT',
+    'USER-AGENT,Banner*,REJECT,pre-matching',
+    'IP-CIDR,10.0.0.0/8,DIRECT,no-resolve',
+    'MATCH,PROXY'
+  ])
+  eq(r.native[0], 'DOMAIN,ad.com,REJECT')
+  eq(r.native[r.native.length - 1], 'MATCH,PROXY')
+  eq(r.mitm[0].pattern, 'Banner*')
+  eq(r.mitm[1].pattern, 'AdApp*')
+  eq(r.mitm[0].preMatching, true)
+})
+test('带扩展参数的 native 规则写入真内核配置仍可通过 mihomo -t', () => {
+  const cfg = nativeCfg.replace('rules:\n', 'rules:\n  - DOMAIN-SUFFIX,flag.example.com,PROXY\n  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve\n  - AND,((NETWORK,UDP),(DST-PORT,443)),REJECT\n')
+  const r = runMihomoTest(cfg)
+  ok(/test is successful/.test(r.out), 'mihomo -t 未通过：' + r.out.slice(-400))
 })
 
 console.log('\n== I. 接线门禁（纯文本断言，防回退） ==')

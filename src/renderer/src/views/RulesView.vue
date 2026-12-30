@@ -54,10 +54,23 @@ const RULE_TARGETS = [
 const ruleType = ref('DOMAIN-SUFFIX')
 const rulePayload = ref('')
 const ruleTarget = ref('PROXY')
+const ruleNoResolve = ref(false)
+const ruleExtended = ref(false)
+const rulePre = ref(false)
 const ruleMeta = computed(() => RULE_TYPES.find(t => t.v === ruleType.value) || RULE_TYPES[0])
+const canExtended = computed(() => ['DOMAIN', 'DOMAIN-SUFFIX', 'DOMAIN-KEYWORD', 'DOMAIN-WILDCARD', 'DOMAIN-REGEX'].includes(ruleType.value))
+const canNoResolve = computed(() => ['GEOIP', 'IP-CIDR', 'IP-CIDR6', 'IP-ASN', 'GEOSITE'].includes(ruleType.value))
+const canPre = computed(() => /^REJECT/i.test(ruleTarget.value))
+const ruleFlags = computed(() => [
+  ...(canNoResolve.value && ruleNoResolve.value ? ['no-resolve'] : []),
+  ...(canExtended.value && ruleExtended.value ? ['extended-matching'] : []),
+  ...(canPre.value && rulePre.value ? ['pre-matching'] : [])
+])
 const rulePreview = computed(() => {
-  if (ruleType.value === 'MATCH') return 'MATCH,' + ruleTarget.value
-  return ruleType.value + ',' + (rulePayload.value.trim() || ruleMeta.value.ph) + ',' + ruleTarget.value
+  const base = ruleType.value === 'MATCH'
+    ? 'MATCH,' + ruleTarget.value
+    : ruleType.value + ',' + (rulePayload.value.trim() || ruleMeta.value.ph) + ',' + ruleTarget.value
+  return [base, ...ruleFlags.value].join(',')
 })
 
 function isMitmRule(r: string): boolean {
@@ -96,7 +109,8 @@ function buildRule(): string | null {
   if (MITM_TARGETS.has(target) && !DOMAIN_MATCHERS.has(type)) {
     toast(target + ' 走 MITM 层按 Content-Type 丢弃，只能配合域名类匹配（DOMAIN / DOMAIN-SUFFIX / DOMAIN-KEYWORD / DOMAIN-WILDCARD / DOMAIN-REGEX）', true); return null
   }
-  return type === 'MATCH' ? 'MATCH,' + target : type + ',' + payload + ',' + target
+  const base = type === 'MATCH' ? 'MATCH,' + target : type + ',' + payload + ',' + target
+  return [base, ...ruleFlags.value].join(',')
 }
 
 async function persist(next: string[], okMsg = '规则已保存并生效'): Promise<boolean> {
@@ -227,7 +241,7 @@ async function addRule() {
     r = built
   }
   const ok = await persist([...custom.value, r])
-  if (ok) { newRule.value = ''; rulePayload.value = '' }
+  if (ok) { newRule.value = ''; rulePayload.value = ''; ruleNoResolve.value = false; ruleExtended.value = false; rulePre.value = false }
 }
 
 // 自定义规则拖拽排序（顺序即生效优先级，写在内核配置最前面）
@@ -500,6 +514,11 @@ onMounted(async () => {
           <input class="field-box rule-input" v-model="rulePayload" :placeholder="ruleMeta.ph" :disabled="ruleType === 'MATCH'" aria-label="规则内容" />
           <input class="field-box rule-input" v-model="newRule" placeholder="或手写整条，如 MATCH,PROXY" aria-label="规则输入" />
           <div class="rule-meta-hint">{{ ruleMeta.hint }}</div>
+          <div v-if="ruleType !== 'MATCH'" class="rule-flags">
+            <label v-if="canNoResolve"><input type="checkbox" v-model="ruleNoResolve" /> no-resolve</label>
+            <label v-if="canExtended"><input type="checkbox" v-model="ruleExtended" /> extended-matching</label>
+            <label v-if="canPre"><input type="checkbox" v-model="rulePre" /> pre-matching</label>
+          </div>
           <div class="rule-preview-line">预览 <code>{{ rulePreview }}</code></div>
           <details class="rule-help"><summary>支持 20 余种规则类型（点开查看）</summary><p>DOMAIN / DOMAIN-SUFFIX / DOMAIN-KEYWORD / DOMAIN-WILDCARD / DOMAIN-REGEX / GEOSITE / GEOIP / IP-CIDR / IP-ASN / DST-PORT / SRC-PORT / AND / OR / NOT / PROCESS-NAME / IN-TYPE / MATCH；USER-AGENT / URL-REGEX / REJECT-IMG 等由 MITM 层等效生效，不会写进内核配置。写在所有规则之前优先生效。</p></details>
           <button class="btn primary rule-adv-submit" :disabled="busy" @click="addRule" aria-label="添加规则">添加规则</button>
@@ -822,6 +841,8 @@ onMounted(async () => {
 .rule-select-box :deep(.ios-select-chev) { right: 4px; }
 .rule-input { width: 100%; margin-top: 8px; }
 .rule-meta-hint { margin-top: 7px; font-size: 11.5px; color: var(--secondary); line-height: 1.45; }
+.rule-flags { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 7px; font-size: 12px; color: var(--secondary); }
+.rule-flags label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
 .rule-preview-line { display: flex; align-items: center; gap: 6px; margin-top: 7px; font-size: 11px; color: var(--tertiary); min-width: 0; }
 .rule-preview-line code {
   font-family: var(--font-mono); font-size: 11px; color: var(--blue);

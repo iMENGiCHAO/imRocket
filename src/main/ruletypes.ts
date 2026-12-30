@@ -40,6 +40,8 @@ export interface MitmRule {
   policy: string
   /** 来源规则原文，便于记录与排错 */
   source: string
+  /** Shadowrocket 的 pre-matching：请求匹配前优先执行 */
+  preMatching?: boolean
 }
 
 export type RuleKind = 'native' | 'mitm' | 'invalid'
@@ -109,6 +111,43 @@ export function wildcardToRegExp(pattern: string): RegExp | null {
   return tryRegExp('^' + body + '$', 'i')
 }
 
+/** 提取并校验规则尾部扩展参数（no-resolve / extended-matching / pre-matching） */
+function ruleTail(args: string[], start: number): { flags: string[]; preMatching: boolean; extendedMatching: boolean } {
+  const flags = args.slice(start).map(x => String(x || '').trim()).filter(Boolean)
+  return {
+    flags,
+    preMatching: flags.some(f => f.toLowerCase() === 'pre-matching'),
+    extendedMatching: flags.some(f => f.toLowerCase() === 'extended-matching')
+  }
+}
+
+/** Shadowrocket 逻辑规则里的 PROTOCOL,UDP/TCP 在 mihomo 中写作 NETWORK,UDP/TCP */
+export function translateNestedProtocol(payload: string): string {
+  return String(payload || '').replace(/\(PROTOCOL\s*,\s*(UDP|TCP)\s*\)/gi, '(NETWORK,$1)')
+}
+
+/** 归一化写入内核的规则：FINAL→MATCH、逻辑子规则 PROTOCOL→NETWORK、剔除仅前端语义的标记 */
+export function normalizeRuleLine(line: string): string {
+  const parsed = parseRuleLine(line)
+  if (!parsed) return String(line || '').trim()
+  const raw = String(line || '').trim()
+  const args = splitRuleArgs(raw)
+  const { preMatching, extendedMatching } = ruleTail(args, parsed.type === 'MATCH' ? 2 : 3)
+  if (parsed.type === 'MATCH') return 'MATCH,' + parsed.target
+  const payload = translateNestedProtocol(parsed.payload)
+  // mihomo 没有 REJECT-NO-DROP；逻辑规则里用 REJECT 等价阻断（如 QUIC 443）
+  const target = (parsed.type === 'AND' || parsed.type === 'OR' || parsed.type === 'NOT') && parsed.target.toUpperCase() === 'REJECT-NO-DROP'
+    ? 'REJECT'
+    : parsed.target
+  const keptFlags = ruleTail(args, 3).flags.filter(f => {
+    const k = f.toLowerCase()
+    return k !== 'pre-matching' && k !== 'extended-matching'
+  })
+  // 标记只影响排序/前端语义，不写入内核，避免 mihomo 报 unsupported rule flag
+  void preMatching; void extendedMatching
+  return [parsed.type, payload, target, ...keptFlags].join(',')
+}
+
 /**
  * 分析单条规则：
  *   native  → 原样写 config.yaml
@@ -120,6 +159,7 @@ export function analyzeRule(line: string): RuleAnalysis {
   const parsed = parseRuleLine(raw)
   if (!parsed) return { line: raw, kind: 'invalid', reason: '无法解析：需要「类型,内容,策略」格式' }
   const { type, payload, target } = parsed
+  const args = splitRuleArgs(raw)
 
   // 1) 不支持的策略本身先拦：PROTOCOL 只能嵌套
   if (type === 'PROTOCOL') {
@@ -135,8 +175,13 @@ export function analyzeRule(line: string): RuleAnalysis {
     if (type === 'URL-REGEX' && !tryRegExp(payload)) return { line: raw, kind: 'invalid', reason: `URL-REGEX 正则非法：${payload}` }
     return {
       line: raw, kind: 'mitm',
-      mitmRule: { id: '', kind: type === 'USER-AGENT' ? 'user-agent' : 'url-regex', matchType: type, pattern: payload, policy: target, source: raw }
+      mitmRule: { id: '', kind: type === 'USER-AGENT' ? 'user-agent' : 'url-regex', matchType: type, pattern: payload, policy: target, source: raw, preMatching: ruleTail(args, 3).preMatching }
     }
+  }
+
+  // 逻辑规则里的 REJECT-NO-DROP：mihomo 无该策略，归一化成 REJECT 原生执行
+  if ((type === 'AND' || type === 'OR' || type === 'NOT') && target.toUpperCase() === 'REJECT-NO-DROP') {
+    return { line: raw, kind: 'native' }
   }
 
   // 3) MITM 层拒绝策略（REJECT-IMG / VIDEO / ...）
@@ -148,7 +193,7 @@ export function analyzeRule(line: string): RuleAnalysis {
     if (type === 'DOMAIN-REGEX' && !tryRegExp(payload)) return { line: raw, kind: 'invalid', reason: `DOMAIN-REGEX 正则非法：${payload}` }
     return {
       line: raw, kind: 'mitm',
-      mitmRule: { id: '', kind: 'reject-type', matchType: type, pattern: payload, policy: target, source: raw }
+      mitmRule: { id: '', kind: 'reject-type', matchType: type, pattern: payload, policy: target, source: raw, preMatching: ruleTail(args, 3).preMatching }
     }
   }
 
@@ -157,6 +202,9 @@ export function analyzeRule(line: string): RuleAnalysis {
     if (type === 'MATCH') return { line: raw, kind: 'native' }
     if (type === 'AND' || type === 'OR' || type === 'NOT') {
       if (!/^\(.*\)$/.test(payload)) return { line: raw, kind: 'invalid', reason: `${type} 规则的子规则需写成 ((类型,内容),(类型,内容)) 形式` }
+      if (/PROTOCOL\s*,/i.test(payload) && !/\(PROTOCOL\s*,\s*(UDP|TCP)\s*\)/i.test(payload)) {
+        return { line: raw, kind: 'invalid', reason: 'PROTOCOL 子规则只支持 UDP 或 TCP' }
+      }
     }
     if (type === 'DOMAIN-WILDCARD' && !wildcardToRegExp(payload)) return { line: raw, kind: 'invalid', reason: 'DOMAIN-WILDCARD 缺少通配内容' }
     if (type === 'DOMAIN-REGEX' && !tryRegExp(payload)) return { line: raw, kind: 'invalid', reason: `DOMAIN-REGEX 正则非法：${payload}` }
@@ -172,7 +220,9 @@ export function analyzeRule(line: string): RuleAnalysis {
  */
 export function splitRulesForMihomo(rules: string[]): SplitResult {
   const native: string[] = []
+  const preNative: string[] = []
   const mitm: MitmRule[] = []
+  const preMitm: MitmRule[] = []
   const invalid: { line: string; reason: string }[] = []
   const seen = new Set<string>()
   for (const r of rules || []) {
@@ -182,16 +232,22 @@ export function splitRulesForMihomo(rules: string[]): SplitResult {
     seen.add(raw)
     const a = analyzeRule(raw)
     if (a.kind === 'native') {
-      // FINAL 是 Shadowrocket 写法，等价 mihomo 的 MATCH
-      native.push(raw.replace(/^FINAL\s*,/i, 'MATCH,'))
+      const args = splitRuleArgs(raw)
+      const tail = ruleTail(args, a.line.toUpperCase().startsWith('MATCH') || a.line.toUpperCase().startsWith('FINAL') ? 2 : 3)
+      // FINAL 是 Shadowrocket 写法，等价 mihomo 的 MATCH；PROTOCOL 子规则转 NETWORK；标记不写入内核
+      const normalized = normalizeRuleLine(raw)
+      if (tail.preMatching) preNative.push(normalized)
+      else native.push(normalized)
     } else if (a.kind === 'mitm' && a.mitmRule) {
       const mr = { ...a.mitmRule, id: 'mitm-' + mitm.length + '-' + a.mitmRule.kind }
-      mitm.push(mr)
+      if (mr.preMatching) preMitm.push(mr)
+      else mitm.push(mr)
     } else {
       invalid.push({ line: raw, reason: a.reason || '不支持的规则' })
     }
   }
-  return { native, mitm, invalid }
+  // pre-matching 在正常规则之前生效；MITM 层同样优先执行
+  return { native: [...preNative, ...native], mitm: [...preMitm, ...mitm], invalid }
 }
 
 /** 只提取 MITM 等效规则（运行时用） */
