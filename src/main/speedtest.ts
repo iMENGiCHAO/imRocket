@@ -25,6 +25,8 @@ export interface SpeedtestOptions {
   streams?: number
   /** 延迟采样次数（默认 5，不含预热） */
   latencySamples?: number
+  /** 下载/上传慢速窗口（毫秒，默认 12000）：到窗口按已传输字节结算，避免慢链路固定包超时 */
+  windowMs?: number
   onPhase?: (p: SpeedtestPhase) => void
 }
 
@@ -195,6 +197,8 @@ export async function rawHttpRequest(opts: {
   proxyHost?: string
   proxyPort?: number
   timeoutMs?: number
+  /** 到达该时长后：若已收到 2xx 响应头，则按已接收字节返回部分结果（慢速链路窗口测速） */
+  deadlineMs?: number
   onData?: (bytes: number) => void
 }): Promise<RawHttpResponse> {
   const u = new URL(opts.url)
@@ -243,11 +247,13 @@ export async function rawHttpRequest(opts: {
     const chunks: Buffer[] = []
     let writeAt = 0
     let ttfbMs = 0
+    let deadlineTimer: NodeJS.Timeout | null = null
     const timer = setTimeout(() => finishErr(new Error('请求超时')), timeoutMs)
     const finishErr = (e: Error) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
+      if (deadlineTimer) clearTimeout(deadlineTimer)
       try { sock.destroy() } catch { /* ignore */ }
       reject(e)
     }
@@ -255,6 +261,7 @@ export async function rawHttpRequest(opts: {
       if (settled) return
       settled = true
       clearTimeout(timer)
+      if (deadlineTimer) clearTimeout(deadlineTimer)
       try { sock.destroy() } catch { /* ignore */ }
       try {
         let raw: Buffer = Buffer.concat(chunks)
@@ -300,9 +307,127 @@ export async function rawHttpRequest(opts: {
     sock.once('error', (e) => finishErr(new Error((e && e.message) || String(e))))
     sock.once('end', () => { if (settled) return; if (!headerDone) finishErr(new Error('响应不完整')); else finishOk() })
     sock.once('close', () => { if (!settled) { if (!headerDone) finishErr(new Error('连接被关闭')); else finishOk() } })
+    if (opts.deadlineMs && opts.deadlineMs > 0) {
+      deadlineTimer = setTimeout(() => {
+        if (settled) return
+        // 只对已经拿到 2xx 响应头的下载流做窗口截断；其余情况按超时失败处理
+        if (headerDone && status >= 200 && status < 300) finishOk()
+        else finishErr(new Error('请求超时'))
+      }, Math.max(1, opts.deadlineMs))
+    }
     writeAt = Date.now()
     sock.write(head)
     if (body) sock.write(body)
+  })
+}
+
+
+/**
+ * 有窗口上限的上传测速：按 64KB 分块写，尊重 TCP 背压，统计真正写出到内核的字节数。
+ * 慢速链路上到达 windowMs 或写完全部字节后返回已完成字节，不把整个固定包压进硬超时。
+ */
+function uploadWindow(opts: {
+  url: string
+  proxyHost: string
+  proxyPort: number
+  bytes: number
+  timeoutMs: number
+  windowMs: number
+  onData?: (n: number) => void
+}): Promise<{ bytes: number; status: number; elapsedMs: number }> {
+  return new Promise((resolve, reject) => {
+    const u = new URL(opts.url)
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') { reject(new Error('仅支持 http/https')); return }
+    const secure = u.protocol === 'https:'
+    const host = u.hostname
+    const port = Number(u.port || (secure ? 443 : 80))
+    const timeoutMs = opts.timeoutMs > 0 ? opts.timeoutMs : 30000
+    const windowMs = Math.max(100, opts.windowMs)
+    const started = Date.now()
+    let sock: net.Socket | null = null
+    let settled = false
+    let sent = 0
+    let status = 0
+    let headerDone = false
+    let headerBuf = Buffer.alloc(0)
+    let remaining = Math.max(0, opts.bytes)
+    let deadlineTimer: NodeJS.Timeout | null = null
+    let graceTimer: NodeJS.Timeout | null = null
+    const finish = (err?: Error) => {
+      if (settled) return
+      settled = true
+      if (deadlineTimer) clearTimeout(deadlineTimer)
+      if (graceTimer) clearTimeout(graceTimer)
+      try { sock?.destroy() } catch { /* ignore */ }
+      if (err) reject(err)
+      else resolve({ bytes: sent, status, elapsedMs: Math.max(1, Date.now() - started) })
+    }
+    const onResponse = (d: Buffer) => {
+      if (settled) return
+      if (!headerDone) {
+        headerBuf = Buffer.concat([headerBuf, d])
+        const idx = headerBuf.indexOf('\r\n\r\n')
+        if (idx < 0) { if (headerBuf.length > 64 * 1024) finish(new Error('响应头过长')); return }
+        try { status = parseHeaderBlock(headerBuf.subarray(0, idx).toString('latin1')).status }
+        catch (e: any) { finish(e); return }
+        headerDone = true
+        if (status >= 400) { finish(new Error('HTTP ' + status)); return }
+        if (sent >= opts.bytes) { finish(); return }
+      }
+    }
+    const connected = (s: net.Socket) => {
+      sock = s
+      s.setNoDelay(true)
+      const pathWithQuery = u.pathname + u.search
+      const headers = [
+        'POST ' + pathWithQuery + ' HTTP/1.1',
+        'Host: ' + u.host,
+        'User-Agent: iMrocket-Speedtest/1.2',
+        'Accept: */*',
+        'Accept-Encoding: identity',
+        'Content-Type: application/octet-stream',
+        'Content-Length: ' + opts.bytes,
+        'Connection: close',
+        '', ''
+      ].join('\r\n')
+      s.on('data', onResponse)
+      s.once('error', (e: Error) => finish(new Error((e && e.message) || String(e))))
+      s.once('end', () => finish())
+      s.once('close', () => finish())
+      deadlineTimer = setTimeout(() => finish(), windowMs)
+      s.write(headers)
+      if (remaining <= 0) { finish(); return }
+      const chunk = Buffer.alloc(Math.min(65536, remaining), 0x61)
+      const pump = () => {
+        if (settled) return
+        while (remaining > 0) {
+          const n = Math.min(remaining, chunk.length)
+          remaining -= n
+          const buf = n === chunk.length ? chunk : chunk.subarray(0, n)
+          const ok = s.write(buf, () => {
+            if (settled) return
+            sent += n
+            if (opts.onData) { try { opts.onData(n) } catch { /* ignore */ } }
+            if (sent >= opts.bytes && !graceTimer) {
+              // 已全部写出：短暂等响应状态码（拒绝时能报错），随后按写出完成时间结算
+              graceTimer = setTimeout(() => finish(), 350)
+            }
+          })
+          if (!ok) { s.once('drain', pump); return }
+        }
+      }
+      pump()
+    }
+    try {
+      if (opts.proxyPort > 0) {
+        openTunnel(opts.proxyHost, opts.proxyPort, host, port, timeoutMs)
+          .then(async (tun): Promise<net.Socket> => secure ? await connectTls(tun, host) : tun)
+          .then(connected)
+          .catch((e: any) => finish(new Error((e && e.message) || String(e))))
+      } else {
+        connectDirect(host, port, secure, timeoutMs).then(connected).catch((e: any) => finish(new Error((e && e.message) || String(e))))
+      }
+    } catch (e: any) { finish(e) }
   })
 }
 
@@ -401,56 +526,58 @@ export async function runSpeedtest(opts: SpeedtestOptions = {}): Promise<Speedte
     return result
   }
 
-  // 3) 下载：streams 条并行流，按总字节 / 墙钟时间计算吞吐
+  const windowMs = Math.max(1000, Math.round(opts.windowMs || 12000))
+
+  // 3) 下载：streams 条并行流；到窗口后按已接收字节结算，慢速网络不因固定 25MB 超时
   emit({ phase: 'download', progress: 0 })
   try {
-    const per = Math.ceil(downTotal / streams)
+    const per = Math.max(1, Math.ceil(downTotal / streams))
     let progressed = 0
-    const t0 = Date.now()
     const rs = await Promise.all(Array.from({ length: streams }, () => rawHttpRequest({
       ...baseReq,
       url: base + '/__down?bytes=' + per,
-      timeoutMs: Math.max(timeoutMs, 45000),
+      timeoutMs: Math.max(timeoutMs, windowMs + 8000),
+      deadlineMs: windowMs,
       onData: (n) => {
         progressed += n
         emit({ phase: 'download', progress: Math.max(0, Math.min(1, progressed / downTotal)) })
       }
     })))
-    const bytes = rs.reduce((n, r) => n + (r.status === 200 ? r.body.length : 0), 0)
-    const bad = rs.find((r) => r.status !== 200)
+    const bad = rs.find((r) => r.status < 200 || r.status >= 300)
     if (bad) throw new Error('HTTP ' + bad.status)
-    const secs = Math.max(0.001, (Date.now() - t0) / 1000)
+    const bytes = rs.reduce((n, r) => n + r.body.length, 0)
+    if (bytes <= 0) throw new Error('未收到下载数据')
+    const elapsedMs = Math.max(1, ...rs.map((r) => r.totalMs))
     result.downBytes = bytes
-    result.downMbps = round1((bytes * 8) / secs / 1e6)
+    result.downMbps = round1((bytes * 8) / (elapsedMs / 1000) / 1e6)
     emit({ phase: 'download', progress: 1 })
   } catch (e: any) {
     errors.push('下载：' + String((e && e.message) || e))
   }
 
-  // 4) 上传：streams 条并行流，服务端读完才返回 200
+  // 4) 上传：streams 条并行分块流，按窗口内真正写出的字节计算吞吐
   emit({ phase: 'upload', progress: 0 })
   try {
-    const per = Math.ceil(upTotal / streams)
-    const payload = Buffer.alloc(per, 0x61)
-    let doneCount = 0
-    const t0 = Date.now()
-    const rs = await Promise.all(Array.from({ length: streams }, () => rawHttpRequest({
-      ...baseReq,
+    const per = Math.max(1, Math.ceil(upTotal / streams))
+    let progressed = 0
+    const rs = await Promise.all(Array.from({ length: streams }, () => uploadWindow({
       url: base + '/__up',
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: payload,
-      timeoutMs: Math.max(timeoutMs, 60000)
-    }).then((r) => {
-      doneCount++
-      emit({ phase: 'upload', progress: doneCount / streams })
-      return r
+      proxyHost,
+      proxyPort,
+      bytes: per,
+      timeoutMs: Math.max(timeoutMs, windowMs + 10000),
+      windowMs,
+      onData: (n) => {
+        progressed += n
+        emit({ phase: 'upload', progress: Math.max(0, Math.min(1, progressed / upTotal)) })
+      }
     })))
-    const bad = rs.find((r) => r.status !== 200)
-    if (bad) throw new Error('HTTP ' + bad.status)
-    const secs = Math.max(0.001, (Date.now() - t0) / 1000)
-    result.upBytes = per * streams
-    result.upMbps = round1((result.upBytes * 8) / secs / 1e6)
+    const bytes = rs.reduce((n, r) => n + r.bytes, 0)
+    if (bytes <= 0) throw new Error('未写入上传数据')
+    const elapsedMs = Math.max(1, ...rs.map((r) => r.elapsedMs))
+    result.upBytes = bytes
+    result.upMbps = round1((bytes * 8) / (elapsedMs / 1000) / 1e6)
+    emit({ phase: 'upload', progress: 1 })
   } catch (e: any) {
     errors.push('上传：' + String((e && e.message) || e))
   }

@@ -246,7 +246,7 @@ async function deleteAll() {
         </div>
       </template>
     </div>
-    <div class="section-footer">经代理测速走本机混合端口，直连测速用于对比裸网速度；默认消耗约 35 MB 流量（25 MB 下载 + 10 MB 上传）。</div>
+    <div class="section-footer">经代理测速走本机混合端口，直连测速用于对比裸网速度；默认最多约 35 MB 流量（25 MB 下载 + 10 MB 上传），慢速网络按 12 秒窗口自动结算已传输部分。</div>
   </div>
 
   <!-- 隐私与安全 -->

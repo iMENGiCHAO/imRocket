@@ -146,6 +146,38 @@ function makeConnectProxy() {
     ok(phases.some((p) => p.phase === 'download' && p.progress === 1), '下载进度未到达 100%')
     ok(phases.some((p) => p.phase === 'upload' && p.progress === 1), '上传进度未到达 100%')
   })
+  await test('慢速链路窗口结算：固定包未下完也不超时失败，按已传输字节返回吞吐', async () => {
+    const slow = http.createServer((req, res) => {
+      const u = new URL(req.url, 'http://127.0.0.1')
+      if (u.pathname === '/__down') {
+        const n = Math.max(0, Math.min(1_000_000, Number(u.searchParams.get('bytes') || 0)))
+        res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': n })
+        if (n === 0) { res.end(); return }
+        let sent = 0
+        const timer = setInterval(() => {
+          if (res.destroyed) { clearInterval(timer); return }
+          const chunk = Buffer.alloc(Math.min(4096, n - sent), 0x78)
+          sent += chunk.length
+          res.write(chunk)
+          if (sent >= n) { clearInterval(timer); res.end() }
+        }, 40)
+        res.on('close', () => clearInterval(timer))
+        return
+      }
+      if (u.pathname === '/__up') {
+        req.resume(); req.on('end', () => { res.writeHead(200, { 'content-length': 2 }); res.end('ok') }); return
+      }
+      res.writeHead(404, { 'content-length': 0 }); res.end()
+    })
+    const port = await listen(slow)
+    try {
+      const r = await speed.runSpeedtest({ baseUrl: 'http://127.0.0.1:' + port, proxyPort: 0, downBytes: 600_000, upBytes: 60_000, streams: 1, latencySamples: 1, windowMs: 500, timeoutMs: 2000 })
+      ok(!r.error, '慢速链路不应报错: ' + r.error)
+      ok(r.downBytes > 0 && r.downBytes < 600_000, '下载应为窗口内部分字节: ' + r.downBytes)
+      ok(r.downMbps > 0, '部分下载仍应给出可用吞吐')
+      ok(r.upBytes > 0 && r.upMbps > 0, '上传应完成并给出吞吐')
+    } finally { await closeServer(slow) }
+  })
   await test('经 HTTP 代理 (CONNECT 隧道) 测速：via=proxy 且数据完整', async () => {
     const r = await speed.runSpeedtest({ baseUrl, proxyHost: '127.0.0.1', proxyPort, downBytes: 500_000, upBytes: 200_000, streams: 2, latencySamples: 2, timeoutMs: 5000 })
     ok(!r.error, '意外错误: ' + r.error)

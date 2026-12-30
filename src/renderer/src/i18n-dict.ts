@@ -1926,7 +1926,7 @@ export const EN_DICT: Record<string, string> = {
   "经代理": "Proxy",
   "次，本地保存": "saved locally",
   "清空测速记录": "Clear speed test history",
-  "经代理测速走本机混合端口，直连测速用于对比裸网速度；默认消耗约 35 MB 流量（25 MB 下载 + 10 MB 上传）。": "Proxy test goes through the local mixed port; direct test measures the raw network. Uses about 35 MB by default (25 MB download + 10 MB upload).",
+  "经代理测速走本机混合端口，直连测速用于对比裸网速度；默认最多约 35 MB 流量（25 MB 下载 + 10 MB 上传），慢速网络按 12 秒窗口自动结算已传输部分。": "Proxy test goes through the local mixed port; direct test measures the raw network. Uses at most about 35 MB (25 MB download + 10 MB upload); slow links are settled over a 12-second window using transferred bytes.",
   "进程流量": "Process Traffic",
   "按应用查看实时上/下行速率（nettop）": "Real-time upload/download rate per app (nettop)",
   "检测出口节点": "Checking exit node",
