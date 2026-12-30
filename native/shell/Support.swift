@@ -539,7 +539,6 @@ enum ControllerHTTP {
         let port = controllerPort
         guard let url = URL(string: "http://127.0.0.1:\(port)\(path)") else { return (0, Data()) }
         // 性能与资源优化：复用缓存 URLSession（避免每次请求创建销毁会话导致的内存/线程分配与重复 TLS/TCP 握手）
-        let session = cachedSession(viaProxy: viaProxy, proxyPort: proxyPort)
         var req = URLRequest(url: url, timeoutInterval: timeout)
         req.httpMethod = method
         let sec = secret()
@@ -550,7 +549,9 @@ enum ControllerHTTP {
         }
         let sem = DispatchSemaphore(value: 0)
         let box = ResponseBox()
-        let task = session.dataTask(with: req) { data, resp, _ in
+        // 关键修复：取会话 + 创建 task 必须在同一把锁内完成，避免并发请求拿到旧会话引用后
+        // 该会话被另一路超时请求 invalidateAndCancel，再调 dataTask 触发 NSException 崩溃。
+        let task = makeTask(viaProxy: viaProxy, proxyPort: proxyPort, request: req) { data, resp, _ in
             box.status = (resp as? HTTPURLResponse)?.statusCode ?? 0
             box.data = data ?? Data()
             sem.signal()
@@ -558,18 +559,21 @@ enum ControllerHTTP {
         task.resume()
         let waited = sem.wait(timeout: .now() + timeout + 1.5)
         if waited == .timedOut {
+            // 仅取消本次任务，绝不销毁共享会话：URLSession 会自动回收失效连接，
+            // 但销毁会话会让其他并发请求拿到已失效会话而崩溃。
             task.cancel()
-            session.invalidateAndCancel()
-            resetCachedSession(session, viaProxy: viaProxy)
             return (0, Data())
         }
         return (box.status, box.data)
     }
 
-    private static func resetCachedSession(_ session: URLSession, viaProxy: Bool) {
-        sLock.lock(); defer { sLock.unlock() }
-        if viaProxy { if sProxySession === session { sProxySession = nil } }
-        else if sDirectSession === session { sDirectSession = nil }
+    /// 在锁内获取/创建当前会话并立即创建 task；会话切换只对之后的新请求生效，
+    /// 旧会话用 finishTasksAndInvalidate 等已创建的任务自然结束，避免任何 dataTask 落在已失效会话上。
+    private static func makeTask(viaProxy: Bool, proxyPort: Int, request: URLRequest, completion: @escaping (Data?, URLResponse?, Error?) -> Void) -> URLSessionDataTask {
+        sLock.lock()
+        defer { sLock.unlock() }
+        let session = cachedSessionLocked(viaProxy: viaProxy, proxyPort: proxyPort)
+        return session.dataTask(with: request, completionHandler: completion)
     }
 
     private static var sDirectSession: URLSession?
@@ -577,12 +581,11 @@ enum ControllerHTTP {
     private static var sProxySessionPort: Int = 0
     private static let sLock = NSLock()
 
-    static func cachedSession(viaProxy: Bool, proxyPort: Int) -> URLSession {
-        sLock.lock(); defer { sLock.unlock() }
+    private static func cachedSessionLocked(viaProxy: Bool, proxyPort: Int) -> URLSession {
         if viaProxy {
             let p = proxyPort > 0 ? proxyPort : mixedPort()
             if let s = sProxySession, sProxySessionPort == p { return s }
-            sProxySession?.invalidateAndCancel()
+            let old = sProxySession
             let cfg = URLSessionConfiguration.ephemeral
             cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
             cfg.httpShouldSetCookies = false
@@ -597,6 +600,7 @@ enum ControllerHTTP {
             ]
             let s = URLSession(configuration: cfg)
             sProxySession = s; sProxySessionPort = p
+            old?.finishTasksAndInvalidate()
             return s
         }
         if let s = sDirectSession { return s }
@@ -609,6 +613,11 @@ enum ControllerHTTP {
         let s = URLSession(configuration: cfg)
         sDirectSession = s
         return s
+    }
+
+    static func cachedSession(viaProxy: Bool, proxyPort: Int) -> URLSession {
+        sLock.lock(); defer { sLock.unlock() }
+        return cachedSessionLocked(viaProxy: viaProxy, proxyPort: proxyPort)
     }
 
     final class ResponseBox: @unchecked Sendable {

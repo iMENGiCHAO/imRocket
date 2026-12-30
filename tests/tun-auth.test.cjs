@@ -130,9 +130,9 @@ test('所有提权调用统一走中文授权助手（不再调用 osascript）'
   const inst = fs.readFileSync(path.join(base, 'src/main/installer.ts'), 'utf-8')
   ok(core.includes('ADMIN_PROMPTS.tun') && core.includes('ADMIN_PROMPTS.cleanup'), 'core.ts 未区分开启/清理中文提示')
   ok(core.includes('runAdminCommand('), 'core.ts 未走统一授权入口')
-  ok(idx.includes('runAdminCommandSync(') && inst.includes('runAdminCommandSync('), '安装/替换内核未走同步授权入口')
-  ok(idx.includes('ADMIN_PROMPTS.install'), 'index.ts 内核替换未用中文提示')
-  ok(inst.includes('ADMIN_PROMPTS.install'), 'installer.ts 未用中文提示')
+  ok(inst.includes('runAdminCommandSync(') && inst.includes('ADMIN_PROMPTS.install'), '安装器安装/替换内核未走同步授权入口')
+  ok(idx.includes('installCoreBinary(target, dl.file)') && idx.includes('writeManagedCorePointer') && !idx.includes('runAdminCommandSync('), 'index.ts 内核更新应安装到用户目录且不触发管理员提权')
+  ok(!idx.includes('ADMIN_PROMPTS.install'), 'index.ts 内核更新不应再走旧提权提示')
 })
 
 console.log('\n== D. 启动期端口恢复与 TUN 就绪校验 ==')

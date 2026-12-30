@@ -12,11 +12,11 @@
 ## 当前版本与版本源
 - 唯一版本源：`package.json` 的 `version`。
 - 同步位置（由脚本一次更新，避免各处漂移）：`package-lock.json` 顶层版本、`native/shell/AppUI.swift` / `Engine.swift` 兜底版本、`resources/bin/imrocket-mcp.cjs`、`README.md` 徽章与 DMG 名、`docs/FEATURE-MATRIX.md`、`docs/USER-GUIDE.md`、`docs/ARCHITECTURE.md`、`docs/CROSS-PLATFORM.md`、本文件与 `.agents/skills/imrocket-iteration/SKILL.md`、`tests/hardening.test.cjs` 版本断言、发布工作流默认 tag。
-- 升级命令：`npm run version:bump patch`（或 `minor` / `major` / 明确版本号 `2.0.3`）。
+- 升级命令：`npm run version:bump patch`（或 `minor` / `major` / 明确版本号 `2.0.4`）。
 
 ## 一次发版的标准动作
-1. 记录基线：`git status`、`git log -3`，确认当前版本（`2.0.3`）。
-2. 留退路：`git tag -a checkpoint-YYYYMMDD-<topic> -m "..."`，必要时切工作分支（`fix/2.0.3-*` / `feat/2.0.3-*`）。
+1. 记录基线：`git status`、`git log -3`，确认当前版本（`2.0.4`）。
+2. 留退路：`git tag -a checkpoint-YYYYMMDD-<topic> -m "..."`，必要时切工作分支（`fix/2.0.4-*` / `feat/2.0.4-*`）。
 3. 先测量再修改：性能/交互问题要有修改前后的真实数据。
 4. 小步提交：一个提交只做一件事，写清原因与验证方式。
 5. 真实验收：类型检查、构建、相关测试、实机安装与关键状态复查。

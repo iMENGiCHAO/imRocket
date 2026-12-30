@@ -80,7 +80,12 @@ for (const f of tsFiles) {
         let k = i - 1
         while (k >= 0 && /\s/.test(c[k])) k--
         const prev = k >= 0 ? c[k] : ''
-        if (prev === '' || '(,=:[!&|?{};+'.includes(prev)) { mode = 'regex'; cls = ''; continue }
+        let regexStart = prev === '' || '(,=:[!&|?{};+'.includes(prev)
+        if (!regexStart && /[A-Za-z]/.test(prev)) {
+          const word = (c.slice(0, k + 1).match(/([A-Za-z_$]+)$/) || [])[1] || ''
+          if (['return', 'case', 'throw', 'typeof', 'void', 'delete', 'yield', 'await', 'in', 'of', 'else', 'do'].includes(word)) regexStart = true
+        }
+        if (regexStart) { mode = 'regex'; cls = ''; continue }
       }
       if (ch === '(') round++
       else if (ch === ')') round--

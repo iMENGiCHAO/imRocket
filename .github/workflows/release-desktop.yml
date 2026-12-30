@@ -60,16 +60,21 @@ jobs:
           if (-not $exe) { throw 'iMrocket.exe not found in dist\win-unpacked' }
           $out = Join-Path $env:RUNNER_TEMP 'smoke-win.out'
           $err = Join-Path $env:RUNNER_TEMP 'smoke-win.err'
-          $p = Start-Process -FilePath $exe -ArgumentList '--smoke-test --disable-gpu' -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+          $report = Join-Path $env:RUNNER_TEMP 'smoke-win-report.txt'
+          $env:IMROCKET_SMOKE_REPORT = $report
+          Remove-Item $out,$err,$report -Force -ErrorAction SilentlyContinue
+          $p = Start-Process -FilePath $exe -ArgumentList '--smoke-test --disable-gpu --no-sandbox' -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
           if (-not $p.WaitForExit(30000)) {
             Get-Content $out -ErrorAction SilentlyContinue
             Get-Content $err -ErrorAction SilentlyContinue
+            Get-Content $report -ErrorAction SilentlyContinue
             taskkill /PID $p.Id /T /F | Out-Null
             throw 'smoke test did not exit within 30s'
           }
           Get-Content $out -ErrorAction SilentlyContinue
           Get-Content $err -ErrorAction SilentlyContinue
-          $text = (Get-Content $out -Raw -ErrorAction SilentlyContinue) + "`n" + (Get-Content $err -Raw -ErrorAction SilentlyContinue)
+          Get-Content $report -ErrorAction SilentlyContinue
+          $text = (Get-Content $out -Raw -ErrorAction SilentlyContinue) + "`n" + (Get-Content $err -Raw -ErrorAction SilentlyContinue) + "`n" + (Get-Content $report -Raw -ErrorAction SilentlyContinue)
           if ($p.ExitCode -ne 0) { throw "smoke test exit=$($p.ExitCode)" }
           if ($text -notmatch 'IMROCKET_SMOKE_TEST' -or $text -notmatch '"ok":true') { throw 'smoke test output missing ok:true' }
       - name: Runtime launch check (Windows)

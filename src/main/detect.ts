@@ -5,7 +5,6 @@ import tls from 'node:tls'
 import dns from 'node:dns'
 import { execFile } from 'node:child_process'
 import { DEFAULT_DELAY_TEST_URL, DEFAULT_MIXED_PORT } from './defaults'
-import { snapshotPlatformProxy } from './sysproxy'
 
 export type IpVersion = 0 | 4 | 6
 export interface TraceInfo {
@@ -273,7 +272,8 @@ function sysProxyInfoFromMac(): Promise<{ on: boolean; port: string }> {
   return new Promise((resolve) => {
     if (process.platform !== 'darwin') {
       // Windows 注册表 / Linux gsettings 也纳入体检，避免跨平台页面永远显示“系统代理未开启”
-      snapshotPlatformProxy().then((svc) => {
+      // 延迟加载平台代理适配，避免纯体检/演练模块在导入期把 Electron 依赖带进来
+      import('./sysproxy').then(({ snapshotPlatformProxy }) => snapshotPlatformProxy()).then((svc) => {
         const on = !!(svc.http.enabled || svc.https.enabled || svc.socks.enabled)
         const first = svc.http.enabled ? svc.http : svc.https.enabled ? svc.https : svc.socks
         resolve({ on, port: on && first.port ? String(first.port) : '' })
