@@ -11,6 +11,15 @@ struct NodeItem: Identifiable {
     var isCurrent: Bool
 }
 
+/// 节点页的分组：来自内核 /proxies 的真实策略组，不把 PROXY/GLOBAL/AUTO 这类聚合层平铺成重复列表
+struct NodeGroupData: Identifiable {
+    let id: String
+    let name: String
+    let type: String
+    let nowLeaf: String
+    let nodeNames: [String]
+}
+
 /// 一条实时连接（来自 mihomo / sing-box 控制器的 /connections）
 private struct RuleSaveOutcome {
     let ok: Bool
@@ -2720,6 +2729,106 @@ final class NativeEngine: NSObject, ObservableObject {
         }
     }
 
+    /// 节点页分组数据：返回业务策略组及其节点名、去重后的节点列表、主组名、当前叶子节点
+    func fetchNodeGroups(completion: @escaping ([NodeGroupData], [NodeItem], String, String) -> Void) {
+        if coreRunningSnapshot() {
+            ioQueue.async { [weak self] in
+                guard let self = self else { return }
+                var groups: [NodeGroupData] = []
+                var items: [NodeItem] = []
+                var groupName = self.groupNowName()
+                var current = self.currentNodeNameSnapshot()
+                if let p = ControllerHTTP.jsonObject("GET", "/proxies", timeout: 5) {
+                    let dict = p["proxies"] as? [String: Any] ?? [:]
+                    let groupTypes: Set<String> = ["Selector", "URLTest", "Fallback", "LoadBalance", "Relay"]
+                    let specialNames: Set<String> = ["DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"]
+                    let metaGroups: Set<String> = ["GLOBAL", "PROXY", "AUTO"]
+                    groupName = self.selectorGroupName(proxies: dict)
+                    let primary = dict[groupName] as? [String: Any] ?? [:]
+                    let primaryNow = (primary["now"] as? String) ?? current
+                    current = self.resolveNodeChain(dict, group: groupName, now: primaryNow).leaf
+
+                    func leafNames(_ name: String) -> [String] {
+                        guard let g = dict[name] as? [String: Any], let all = g["all"] as? [String] else { return [] }
+                        var seen = Set<String>()
+                        return all.filter { n in
+                            guard !specialNames.contains(n), let obj = dict[n] as? [String: Any] else { return false }
+                            let t = (obj["type"] as? String) ?? ""
+                            guard !groupTypes.contains(t) else { return false }
+                            return seen.insert(n).inserted
+                        }
+                    }
+
+                    var order: [String] = []
+                    let primaryAll = (primary["all"] as? [String]) ?? []
+                    for n in primaryAll {
+                        guard !metaGroups.contains(n), !order.contains(n) else { continue }
+                        if let g = dict[n] as? [String: Any], let t = g["type"] as? String, groupTypes.contains(t), !leafNames(n).isEmpty {
+                            order.append(n)
+                        }
+                    }
+                    for (k, v) in dict {
+                        guard !metaGroups.contains(k), !order.contains(k),
+                              let g = v as? [String: Any], let t = g["type"] as? String,
+                              groupTypes.contains(t), !leafNames(k).isEmpty else { continue }
+                        order.append(k)
+                    }
+
+                    var itemMap: [String: NodeItem] = [:]
+                    var itemOrder: [String] = []
+                    var groupedNames = Set<String>()
+                    func ensureItem(_ n: String) {
+                        guard itemMap[n] == nil else { return }
+                        let obj = dict[n] as? [String: Any] ?? [:]
+                        let t = (obj["type"] as? String) ?? ""
+                        let histArr = obj["history"] as? [[String: Any]] ?? []
+                        let lastDelay = histArr.last.flatMap { ($0["delay"] as? Int) ?? ($0["delay"] as? NSNumber)?.intValue }
+                        itemMap[n] = NodeItem(id: n, name: n, type: t, delay: (lastDelay ?? 0) > 0 ? lastDelay : nil, isCurrent: n == current)
+                        itemOrder.append(n)
+                    }
+                    for name in order {
+                        let names = leafNames(name)
+                        let g = dict[name] as? [String: Any] ?? [:]
+                        let now = (g["now"] as? String) ?? ""
+                        let leaf = self.resolveNodeChain(dict, group: name, now: now).leaf
+                        groups.append(NodeGroupData(id: name, name: name, type: (g["type"] as? String) ?? "", nowLeaf: leaf, nodeNames: names))
+                        for n in names { groupedNames.insert(n); ensureItem(n) }
+                    }
+                    // 只在 PROXY 聚合层出现、未归入任何业务分组的节点单独成组，保证锁定/预选节点仍可见可选
+                    let primaryLeaves = leafNames(groupName)
+                    let rest = primaryLeaves.filter { !groupedNames.contains($0) }
+                    if !rest.isEmpty {
+                        groups.append(NodeGroupData(id: "__other__", name: "其他节点", type: "Selector", nowLeaf: current, nodeNames: rest))
+                        for n in rest { ensureItem(n) }
+                    }
+                    if groups.isEmpty && !primaryLeaves.isEmpty {
+                        groups.append(NodeGroupData(id: groupName, name: groupName, type: (primary["type"] as? String) ?? "", nowLeaf: current, nodeNames: primaryLeaves))
+                        for n in primaryLeaves { ensureItem(n) }
+                    }
+                    items = itemOrder.compactMap { itemMap[$0] }
+                }
+                DispatchQueue.main.async { completion(groups, items, groupName, current) }
+            }
+            return
+        }
+        // 离线也能浏览与预选订阅节点：走常驻快速 worker 读取已落盘订阅，不再冷启动一次性 Electron
+        self.runFastWorker(["list-nodes"], timeout: 15) { [weak self] ok, obj in
+            var items: [NodeItem] = []
+            let current = self?.currentNodeNameSnapshot() ?? ""
+            if ok, let arr = obj?["nodes"] as? [[String: Any]] {
+                var seen = Set<String>()
+                items = arr.compactMap { n in
+                    guard let name = n["name"] as? String, !name.isEmpty, seen.insert(name).inserted else { return nil }
+                    let t = (n["type"] as? String) ?? ""
+                    return NodeItem(id: name, name: name, type: t, delay: nil, isCurrent: name == current)
+                }
+            }
+            let groupName = self?.groupNowName() ?? "PROXY"
+            let groups = items.isEmpty ? [] : [NodeGroupData(id: "all", name: "全部节点", type: "", nowLeaf: current, nodeNames: items.map { $0.name })]
+            completion(groups, items, groupName, current)
+        }
+    }
+
     /// 单个节点测速（供节点详情、长按预览或点击延迟胶囊即时刷新）
     func testSingleDelay(_ name: String, completion: @escaping (Int) -> Void) {
         ioQueue.async { [weak self] in
@@ -4440,7 +4549,7 @@ final class NativeEngine: NSObject, ObservableObject {
     }
 
     func currentAppVersion() -> String {
-        let v = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.9"
+        let v = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.10"
         return AppUpdater.cleanVersion(v)
     }
 

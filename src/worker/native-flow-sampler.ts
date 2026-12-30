@@ -2,8 +2,9 @@
  * 原生壳常驻流量账本采样器。
  *
  * 原生 Swift 壳只常驻一个 `imrocket-worker.cjs __serve__` 子进程，不会启动 Electron 主进程的 streams 流；
- * 以前流量账本只在打开 Studio 时才会写入。这里在 worker 常驻进程里每秒轮询内核 `/connections`，
- * 用与 streams 完全相同的 FlowTracker / FlowLedger / buildFlowRecord 口径结算，并用 lsof 按源端口补进程归因。
+ * 以前流量账本只在打开 Studio 时才会写入。这里在 worker 常驻进程里轮询内核 `/connections`（活跃时 3 秒，空闲时退避到 6 秒），
+ * 用与 streams 完全相同的 FlowTracker / FlowLedger / buildFlowRecord 口径结算；lsof 进程归因只在有缺进程名的 TCP 连接时每 15 秒补一次。
+ * 账本以写模式构造，不把 30 天历史常驻内存，避免常驻 worker 随账本增长吃掉数百 MB。
  * 同时写 `.sampler.lock`，Studio 主进程打开时看到该锁会跳过账本结算，避免同一连接被两个进程重复记账。
  */
 import fs from 'node:fs'
@@ -22,11 +23,11 @@ export interface NativeFlowSamplerHandle {
   tick: () => Promise<void>
 }
 
-export function startNativeFlowSampler(userData: string, intervalMs = 1000): NativeFlowSamplerHandle {
+export function startNativeFlowSampler(userData: string, intervalMs = 3000): NativeFlowSamplerHandle {
   const ledgerDir = path.join(userData, 'flow-ledger')
   const lockFile = path.join(ledgerDir, NATIVE_FLOW_LOCK)
   let cfg: FlowConfig = normalizeFlowConfig(loadSettings().flowLedger)
-  let ledger = new FlowLedger(ledgerDir, { retentionDays: cfg.retentionDays })
+  let ledger = new FlowLedger(ledgerDir, { retentionDays: cfg.retentionDays, writeOnly: true })
   let ledgerRetention = cfg.retentionDays
   let tracker = new FlowTracker()
   let timer: NodeJS.Timeout | null = null
@@ -34,6 +35,7 @@ export function startNativeFlowSampler(userData: string, intervalMs = 1000): Nat
   let lastSettingsAt = 0
   let lastLockAt = 0
   let lastPortAt = 0
+  let nextFetchAt = 0
   let portBusy = false
   let processPortMap = new Map<number, string>()
   let stopped = false
@@ -54,7 +56,7 @@ export function startNativeFlowSampler(userData: string, intervalMs = 1000): Nat
 
   const subLookup = (nodeName: string): FlowSubInfo | null => {
     const now = Date.now()
-    if (!subCache || now - subCache.at > 30000) {
+    if (!subCache || now - subCache.at > 300000) {
       const map = new Map<string, FlowSubInfo>()
       try {
         const autoRename = loadSettings().autoRename !== false
@@ -106,7 +108,7 @@ export function startNativeFlowSampler(userData: string, intervalMs = 1000): Nat
           setMixedPort(Number(st.mixedPort) || DEFAULT_MIXED_PORT)
           setKernel(st.kernel)
           if (cfg.retentionDays !== ledgerRetention) {
-            ledger = new FlowLedger(ledgerDir, { retentionDays: cfg.retentionDays })
+            ledger = new FlowLedger(ledgerDir, { retentionDays: cfg.retentionDays, writeOnly: true })
             ledgerRetention = cfg.retentionDays
           }
         } catch (e) {
@@ -117,14 +119,19 @@ export function startNativeFlowSampler(userData: string, intervalMs = 1000): Nat
       wasEnabled = cfg.enabled
       if (!cfg.enabled) return
 
-      if (!portBusy && now - lastPortAt >= 2500) {
+      if (now < nextFetchAt) return
+      const d = await apiRequestRaw('GET', '/connections', '', 'application/json')
+      const list: any[] = d && Array.isArray(d.connections) ? d.connections : []
+      const needProcess = list.some((c) => {
+        const md = c && c.metadata
+        return md && !md.process && !md.processPath && String(md.network || '') === 'tcp' && Number(md.sourcePort) > 0
+      })
+      if (needProcess && !portBusy && now - lastPortAt >= 15000) {
         portBusy = true
         lastPortAt = now
         sampleProcessPortMap().then((m) => { if (m.size) processPortMap = m }).catch((e) => console.error('[native-flow] lsof 采样失败:', e)).finally(() => { portBusy = false })
       }
-
-      const d = await apiRequestRaw('GET', '/connections', '', 'application/json')
-      const list: any[] = d && Array.isArray(d.connections) ? d.connections : []
+      nextFetchAt = list.length ? 0 : now + 6000
       for (const c of list) {
         const md = c && c.metadata
         if (!md || md.process || md.processPath) continue

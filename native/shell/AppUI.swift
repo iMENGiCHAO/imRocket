@@ -529,6 +529,8 @@ struct MainStatusIcon: View {
 /// 切换页面时主壳、侧栏、顶栏都不重算，只替换内容区，避免旧实现“整棵主窗口每次点击重建”的卡顿。
 final class TabSelection: ObservableObject {
     @Published var tab: AppTab = .home
+    /// 节点页排序选择挂在窗口级状态上：切换页面、点击其他区域或重新进入节点页都保持不变
+    @Published var nodesSortOrder: NodeSortOrder = .default
 }
 
 /// 主窗口布局状态：只发布 wideMode。
@@ -759,7 +761,10 @@ private struct TabContentHost: View {
             case .home:
                 HomeTabView(engine: engine, wideMode: wideMode, selectedTab: selection)
             case .nodes:
-                NodesTabView(engine: engine, wideMode: wideMode)
+                NodesTabView(engine: engine, wideMode: wideMode, sortOrder: Binding(
+                    get: { tabs.nodesSortOrder },
+                    set: { tabs.nodesSortOrder = $0 }
+                ))
             case .conns:
                 ConnectionsTabView(engine: engine, wideMode: wideMode)
             case .subs:
@@ -1960,31 +1965,56 @@ enum NodeSortOrder: String, CaseIterable {
     case name = "名称"
 }
 
+private struct NodeGroupViewData: Identifiable {
+    let id: String
+    let name: String
+    let items: [NodeItem]
+}
+
 struct NodesTabView: View {
     @ObservedObject var engine: NativeEngine
     var wideMode: Bool = false
+    @Binding var sortOrder: NodeSortOrder
     @State private var items: [NodeItem] = []
+    @State private var groups: [NodeGroupData] = []
+    @State private var collapsedGroups: Set<String> = []
     @State private var query = ""
     @State private var loading = true
     @State private var groupName = "PROXY"
     @State private var groupDelayNote = ""
     @State private var testingGroup = false
-    @State private var sortOrder: NodeSortOrder = .default
     @State private var testingIds: Set<String> = []
     @State private var toastMsg = ""
     @State private var detailNode: NodeItem? = nil
 
-    var filtered: [NodeItem] {
-        var list = items
-        if !query.trimmingCharacters(in: .whitespaces).isEmpty {
-            list = list.filter { $0.name.localizedCaseInsensitiveContains(query) || $0.type.localizedCaseInsensitiveContains(query) }
-        }
+    private var queryText: String { query.trimmingCharacters(in: .whitespaces) }
+
+    private func matches(_ item: NodeItem) -> Bool {
+        if queryText.isEmpty { return true }
+        return item.name.localizedCaseInsensitiveContains(queryText) || item.type.localizedCaseInsensitiveContains(queryText)
+    }
+
+    private func sorted(_ list: [NodeItem]) -> [NodeItem] {
         switch sortOrder {
         case .default: return list
         case .delay:
             return list.sorted { ($0.delay ?? 99999) < ($1.delay ?? 99999) }
         case .name:
             return list.sorted { $0.name.localizedCompare($1.name) == .orderedAscending }
+        }
+    }
+
+    var filtered: [NodeItem] { sorted(items.filter(matches)) }
+
+    private var shownGroups: [NodeGroupViewData] {
+        let byName = Dictionary(items.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
+        return groups.compactMap { g in
+            let list = sorted(g.nodeNames.compactMap { name -> NodeItem? in
+                guard let it = byName[name], matches(it) else { return nil }
+                return it
+            })
+            guard !list.isEmpty else { return nil }
+            return NodeGroupViewData(id: g.id, name: g.name, items: list)
         }
     }
 
@@ -2015,7 +2045,7 @@ struct NodesTabView: View {
                 }
 
                 HStack(spacing: 8) {
-                    Text(groupDelayNote.isEmpty ? "\(groupName) · \(filtered.count) 个节点" : groupDelayNote)
+                    Text(groupDelayNote.isEmpty ? (groups.isEmpty ? "\(groupName) · \(filtered.count) 个节点" : "\(shownGroups.count) 个分组 · \(filtered.count) 个节点") : groupDelayNote)
                         .font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(1)
                     Spacer()
                     Picker("排序", selection: $sortOrder) {
@@ -2053,16 +2083,11 @@ struct NodesTabView: View {
                 Spacer()
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(Array(filtered.enumerated()), id: \.element.id) { idx, item in
-                            nodeRow(item)
-                            if idx < filtered.count - 1 {
-                                Divider().overlay(XTheme.hairline).padding(.leading, 62)
-                            }
+                    LazyVStack(spacing: 12) {
+                        ForEach(shownGroups) { group in
+                            groupCard(group)
                         }
                     }
-                    .background(Color(NSColor.controlBackgroundColor), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(XTheme.hairline, lineWidth: 0.5))
                     .padding(.horizontal, 16)
                     .padding(.top, 4)
                     .padding(.bottom, 12)
@@ -2077,6 +2102,62 @@ struct NodesTabView: View {
         .onReceive(engine.$dataRevision) { _ in reload() }
         .xToast($toastMsg)
         .overlay { if let n = detailNode { NodeDetailHost(node: n, wideMode: wideMode, engine: engine, onClose: { detailNode = nil }) } }
+    }
+
+    private func groupCard(_ group: NodeGroupViewData) -> some View {
+        let collapsed = collapsedGroups.contains(group.id)
+        let locked = !engine.uiPinnedNode.isEmpty
+        let tint: Color = locked ? .orange : XTheme.blue
+        return VStack(spacing: 0) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    if collapsed { collapsedGroups.remove(group.id) } else { collapsedGroups.insert(group.id) }
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 12)
+                    Image(systemName: "square.stack.3d.up.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(XTheme.blue)
+                    Text(group.name)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    if group.items.contains(where: { $0.isCurrent }) {
+                        Text(locked ? "当前 · 已锁定" : "当前")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(tint)
+                            .padding(.horizontal, 5).padding(.vertical, 1)
+                            .background(tint.opacity(0.13), in: Capsule())
+                    }
+                    Spacer(minLength: 4)
+                    Text("\(group.items.count)")
+                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(Color.primary.opacity(0.055), in: Capsule())
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(collapsed ? "展开分组 \(group.name)" : "收起分组 \(group.name)")
+            if !collapsed {
+                Divider().overlay(XTheme.hairline).padding(.leading, 12)
+                ForEach(Array(group.items.enumerated()), id: \.element.id) { idx, item in
+                    nodeRow(item)
+                    if idx < group.items.count - 1 {
+                        Divider().overlay(XTheme.hairline).padding(.leading, 62)
+                    }
+                }
+            }
+        }
+        .background(Color(NSColor.controlBackgroundColor), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(XTheme.hairline, lineWidth: 0.5))
     }
 
     private func nodeRow(_ item: NodeItem) -> some View {
@@ -2139,13 +2220,15 @@ struct NodesTabView: View {
     }
 
     private func reload() {
-        loading = items.isEmpty
-        engine.fetchNodes { newItems, group, _ in
+        loading = items.isEmpty && groups.isEmpty
+        engine.fetchNodeGroups { newGroups, newItems, group, _ in
             self.items = newItems.map { it in
                 var copy = it
                 copy.isCurrent = (it.name == engine.uiCurrentNode)
                 return copy
             }
+            self.groups = newGroups
+            self.collapsedGroups = self.collapsedGroups.intersection(Set(newGroups.map { $0.id }))
             self.groupName = group
             self.loading = false
         }
@@ -2209,6 +2292,8 @@ struct NodesTabView: View {
             }
             let alive = map.count
             groupDelayNote = "测速完成：\(alive)/\(names.count) 可用"
+            // 与桌面端测速行为一致：除非用户手动选了按名称，否则测速后按延迟排名并记住，不随后续操作回退默认
+            if sortOrder != .name { sortOrder = .delay }
         }
     }
 }
@@ -3878,7 +3963,7 @@ struct SettingsTabView: View {
         return "正在更新内核…"
     }
 
-    private var appVersion: String { (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.9" }
+    private var appVersion: String { (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.10" }
     private var appUpdatePhase: String { String(describing: engine.appUpdateStatus["phase"] ?? "idle") }
     private var appUpdateBusy: Bool { ["checking", "downloading", "verifying", "installing", "relaunching"].contains(appUpdatePhase) }
     private var appUpdatePercent: Double {
@@ -4003,14 +4088,11 @@ struct SettingsTabView: View {
                                 .font(.system(size: 10.5)).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Toggle("组内自动选优", isOn: $smartPickGroup)
-                            .toggleStyle(.switch).tint(XTheme.blue).labelsHidden()
-                            .onChange(of: smartPickGroup) { v in
-                                _ = engine.updateSettings(v ? ["smartPickGroup": v, "pinnedNode": ""] : ["smartPickGroup": v])
-                                if v { pinnedNode = "" }
-                                engine.refreshSmartPickAfterToggle()
-                                notice = v ? "已开启组内自动选优 · 已解除固定并应用" : "已关闭组内自动选优 · 正在应用"
-                            }
+                        Toggle("组内自动选优", isOn: Binding(
+                            get: { smartPickGroup },
+                            set: { v in setSmartPickGroup(v) }
+                        ))
+                        .toggleStyle(.switch).tint(XTheme.blue).labelsHidden()
                     }
                     divider
                     row(icon: "square.stack.3d.up.fill", color: .purple) {
@@ -4020,14 +4102,11 @@ struct SettingsTabView: View {
                                 .font(.system(size: 10.5)).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Toggle("跨组合并选优", isOn: $smartPickCross)
-                            .toggleStyle(.switch).tint(XTheme.blue).labelsHidden()
-                            .onChange(of: smartPickCross) { v in
-                                _ = engine.updateSettings(v ? ["smartPickCross": v, "pinnedNode": ""] : ["smartPickCross": v])
-                                if v { pinnedNode = "" }
-                                engine.refreshSmartPickAfterToggle()
-                                notice = v ? "已开启跨组合并选优 · 已解除固定并应用" : "已关闭跨组合并选优 · 正在应用"
-                            }
+                        Toggle("跨组合并选优", isOn: Binding(
+                            get: { smartPickCross },
+                            set: { v in setSmartPickCross(v) }
+                        ))
+                        .toggleStyle(.switch).tint(XTheme.blue).labelsHidden()
                     }
                     if !pinnedNode.isEmpty {
                         divider
@@ -4288,6 +4367,24 @@ struct SettingsTabView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
         .contentShape(Rectangle())
+    }
+
+    /// 仅由用户实际拨动开关触发：进入设置页回填状态不得清除 pinnedNode 固定节点
+    private func setSmartPickGroup(_ v: Bool) {
+        smartPickGroup = v
+        _ = engine.updateSettings(v ? ["smartPickGroup": v, "pinnedNode": ""] : ["smartPickGroup": v])
+        if v { pinnedNode = "" }
+        engine.refreshSmartPickAfterToggle()
+        notice = v ? "已开启组内自动选优 · 已解除固定并应用" : "已关闭组内自动选优 · 正在应用"
+    }
+
+    /// 仅由用户实际拨动开关触发：进入设置页回填状态不得清除 pinnedNode 固定节点
+    private func setSmartPickCross(_ v: Bool) {
+        smartPickCross = v
+        _ = engine.updateSettings(v ? ["smartPickCross": v, "pinnedNode": ""] : ["smartPickCross": v])
+        if v { pinnedNode = "" }
+        engine.refreshSmartPickAfterToggle()
+        notice = v ? "已开启跨组合并选优 · 已解除固定并应用" : "已关闭跨组合并选优 · 正在应用"
     }
 
     private func switchKernel(_ k: String) {

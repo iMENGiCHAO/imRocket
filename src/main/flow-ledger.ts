@@ -406,14 +406,14 @@ export function toJson(records: FlowRecord[], meta: Record<string, unknown> = {}
 export class FlowLedger {
   readonly dir: string
   private retentionDays: number
-  private cache = new Map<string, FlowRecord[]>()
-  private ids = new Set<string>()
-  private loaded = false
   private lastPruneDay = ''
+  /** 按天懒加载的 id 集合：只用于幂等去重，不常驻历史记录对象，避免 30 天账本吃数百 MB */
+  private dayIds = new Map<string, Set<string>>()
 
-  constructor(dir: string, opts: { retentionDays?: number } = {}) {
+  constructor(dir: string, opts: { retentionDays?: number; writeOnly?: boolean } = {}) {
     this.dir = dir
     this.retentionDays = normalizeFlowConfig({ retentionDays: opts.retentionDays }).retentionDays
+    void opts.writeOnly
   }
 
   setRetentionDays(days: number): void {
@@ -436,6 +436,36 @@ export class FlowLedger {
     }
   }
 
+  private idsPath(day: string): string {
+    return path.join(this.dir, day + '.ids')
+  }
+
+  /** 只存连接 id 的紧凑索引：避免重启时为了去重把整天 20~30MB JSONL 解析成对象常驻 */
+  private loadDayIds(day: string): Set<string> {
+    const ids = new Set<string>()
+    const ip = this.idsPath(day)
+    try {
+      if (fs.existsSync(ip)) {
+        const raw = fs.readFileSync(ip, 'utf-8')
+        for (const line of raw.split('\n')) if (line) ids.add(line)
+        return ids
+      }
+    } catch { /* 索引损坏则回退扫分片 */ }
+    try {
+      const raw = fs.readFileSync(path.join(this.dir, day + '.jsonl'), 'utf-8')
+      const re = /"id":"((?:[^"\\]|\\.)*)"/g
+      let m: RegExpExecArray | null
+      while ((m = re.exec(raw))) {
+        try { ids.add(JSON.parse('"' + m[1] + '"')) } catch { ids.add(m[1]) }
+      }
+      if (ids.size) {
+        fs.mkdirSync(this.dir, { recursive: true })
+        fs.writeFileSync(ip, Array.from(ids).join('\n') + '\n', { encoding: 'utf-8', mode: 0o600 })
+      }
+    } catch { /* 分片不存在 */ }
+    return ids
+  }
+
   private loadShard(name: string): FlowRecord[] {
     const out: FlowRecord[] = []
     try {
@@ -450,35 +480,24 @@ export class FlowLedger {
     return out
   }
 
-  private ensureLoaded(): void {
-    if (this.loaded) return
-    this.loaded = true
-    const cutoff = this.cutoffDay(Date.now())
-    for (const name of this.shardNames()) {
-      const day = name.slice(0, 10)
-      if (day < cutoff) continue
-      const recs = this.loadShard(name)
-      this.cache.set(day, recs)
-      for (const r of recs) this.ids.add(r.id)
-    }
-  }
-
-  /** 记一条已结束连接；返回是否真正写入（重复 id 返回 false） */
+  /** 记一条已结束连接；返回是否真正写入（重复 id 返回 false）；只写盘不缓存整条记录 */
   record(rec: FlowRecord): boolean {
     if (!rec || !rec.id) return false
-    this.ensureLoaded()
-    if (this.ids.has(rec.id)) return false
     const day = localDayKey(rec.endAt)
+    let ids = this.dayIds.get(day)
+    if (!ids) {
+      ids = this.loadDayIds(day)
+      this.dayIds.set(day, ids)
+    }
+    if (ids.has(rec.id)) return false
     try {
       fs.mkdirSync(this.dir, { recursive: true })
       fs.appendFileSync(path.join(this.dir, day + '.jsonl'), JSON.stringify(rec) + '\n', { encoding: 'utf-8', mode: 0o600 })
+      fs.appendFileSync(this.idsPath(day), rec.id + '\n', { encoding: 'utf-8', mode: 0o600 })
     } catch {
       return false
     }
-    this.ids.add(rec.id)
-    const list = this.cache.get(day)
-    if (list) list.push(rec)
-    else this.cache.set(day, [rec])
+    ids.add(rec.id)
     const today = localDayKey(Date.now())
     if (this.lastPruneDay !== today) {
       this.lastPruneDay = today
@@ -487,10 +506,12 @@ export class FlowLedger {
     return true
   }
 
+  /** 按需从分片读取记录：查询时临时组装，返回后即可回收 */
   allRecords(): FlowRecord[] {
-    this.ensureLoaded()
     const out: FlowRecord[] = []
-    for (const list of this.cache.values()) for (const r of list) out.push(r)
+    for (const name of this.shardNames()) {
+      for (const r of this.loadShard(name)) out.push(r)
+    }
     return out
   }
 
@@ -515,42 +536,38 @@ export class FlowLedger {
       if (day < cutoff) {
         try {
           fs.unlinkSync(path.join(this.dir, name))
+          try { fs.unlinkSync(this.idsPath(day)) } catch { /* 无索引 */ }
           removed++
-          this.cache.delete(day)
+          this.dayIds.delete(day)
         } catch { /* ignore */ }
       }
     }
-    if (removed && this.loaded) this.rebuildIds()
     return removed
   }
 
-  private rebuildIds(): void {
-    this.ids = new Set<string>()
-    for (const list of this.cache.values()) for (const r of list) this.ids.add(r.id)
-  }
-
   stats(now: number = Date.now()): FlowStats {
-    this.ensureLoaded()
+    void now
     const all = this.allRecords()
-    const st: FlowStats = { records: all.length, days: this.cache.size, up: 0, down: 0, bytes: 0, oldest: 0, newest: 0 }
+    const days = new Set<string>()
+    const st: FlowStats = { records: all.length, days: 0, up: 0, down: 0, bytes: 0, oldest: 0, newest: 0 }
     for (const r of all) {
+      days.add(localDayKey(r.endAt))
       st.up += r.up
       st.down += r.down
       st.bytes += r.up + r.down
       if (!st.oldest || r.endAt < st.oldest) st.oldest = r.endAt
       if (r.endAt > st.newest) st.newest = r.endAt
     }
-    void now
+    st.days = days.size
     return st
   }
 
   clear(): void {
     for (const name of this.shardNames()) {
       try { fs.unlinkSync(path.join(this.dir, name)) } catch { /* ignore */ }
+      try { fs.unlinkSync(this.idsPath(name.slice(0, 10))) } catch { /* ignore */ }
     }
-    this.cache.clear()
-    this.ids.clear()
-    this.loaded = true
+    this.dayIds.clear()
   }
 }
 
@@ -581,9 +598,4 @@ export function configureFlowLedger(input: { config?: any; subLookup?: ((nodeNam
   if (input.subLookup !== undefined) flowRuntime.subLookup = input.subLookup
   if (singleton) singleton.setRetentionDays(flowRuntime.config.retentionDays)
   return flowRuntime.config
-}
-
-/** 测试用：丢弃单例 */
-export function resetFlowLedgerForTests(): void {
-  singleton = null
 }
