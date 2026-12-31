@@ -70,6 +70,30 @@ function sanitizeDanglingSettingsRefs(): void {
   }
 }
 
+/** 在内存草稿上清理悬空节点引用并生成配置：预校验通过后再把清理结果合并回 settings。
+ *  订阅删减/刷新导致旧节点消失时，避免 proxyChains 等悬空引用让内核预校验失败；失败时磁盘设置保持原样。 */
+function buildConfigWithPrunedRefs(): ReturnType<typeof writeConfigValidated> {
+  const subs = loadSubs()
+  const draft: any = JSON.parse(JSON.stringify(loadSettings()))
+  let pruneNames: Set<string> | null = null
+  try {
+    const names = extractConfigNodeNames(buildConfigText(draft, subs))
+    if (names && pruneDanglingSettingsNodeRefs(draft, names)) pruneNames = names
+  } catch { /* 配置生成错误交给 writeConfigValidated 统一抛出并回滚订阅 */ }
+  const built = writeConfigValidated(draft, subs)
+  if (pruneNames) {
+    try {
+      updateSettings((fresh: any) => {
+        pruneDanglingSettingsNodeRefs(fresh, pruneNames as Set<string>)
+        return fresh
+      })
+    } catch (e: any) {
+      console.error('[worker] persist pruned refs skipped:', String((e && e.message) || e))
+    }
+  }
+  return built
+}
+
 async function runCommand(args: string[]): Promise<any> {
   const cmd = args[0] || ''
   const coreRunning = boolFlag(args, '--core-running')
@@ -95,7 +119,7 @@ async function runCommand(args: string[]): Promise<any> {
     )
     try {
       await ensureGeoData()
-      const built = writeConfigValidated(loadSettings())
+      const built = buildConfigWithPrunedRefs()
       return { ...res, proxyCount: built.proxyCount, configChanged: built.changed, configPath: built.path, ok: res.ok !== false }
     } catch (e) {
       if (committedId) restoreSubRecords({ [committedId]: snapshots[committedId] ?? null })
@@ -119,7 +143,7 @@ async function runCommand(args: string[]): Promise<any> {
     }
     try {
       await ensureGeoData()
-      const built = writeConfigValidated(loadSettings())
+      const built = buildConfigWithPrunedRefs()
       return { ...one, ok: true, proxyCount: built.proxyCount, configChanged: built.changed, configPath: built.path }
     } catch (e: any) {
       // 新内容能解析但内核预校验失败：只恢复本条订阅，保留旧配置可用且不覆盖并发修改
@@ -143,7 +167,7 @@ async function runCommand(args: string[]): Promise<any> {
       // 内容有实际变化才重新生成配置；全都没变时跳过写入减少内核热载抖动
       if (u.contentChangedCount > 0) {
         await ensureGeoData()
-        const built = writeConfigValidated(loadSettings())
+        const built = buildConfigWithPrunedRefs()
         configChanged = built.changed
         proxyCount = built.proxyCount
       }
@@ -188,7 +212,9 @@ async function runCommand(args: string[]): Promise<any> {
       subs.splice(idx, 1)
     })
     try {
-      const built = writeConfigValidated(loadSettings())
+      // 删除订阅会移除对应节点：先在草稿设置上剪掉悬空的固定节点/分组/代理链引用，
+      // 内核预校验通过后再落盘设置，失败回滚订阅时不会误丢用户的固定节点等设置
+      const built = buildConfigWithPrunedRefs()
       return { ok: true, proxyCount: built.proxyCount, configChanged: built.changed, configPath: built.path }
     } catch (e) {
       if (removed) {

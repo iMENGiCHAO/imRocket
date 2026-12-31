@@ -37,14 +37,23 @@ if [ "$app_ok" = "1" ]; then
   fi
 fi
 
+MIXED_PORT="$(python3 -c "import json,os; print(json.load(open(os.path.expanduser('~/Library/Application Support/iMrocket/settings.json'))).get('mixedPort',7897))" 2>/dev/null || echo 7897)"
+printf '%s' "$MIXED_PORT" | grep -Eq '^[0-9]+$' || MIXED_PORT=7897
 STATUS="$(curl -s --max-time 8 --unix-socket "$SOCK" http://localhost/status 2>/dev/null || true)"
 if [ -n "$STATUS" ] && printf '%s' "$STATUS" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("ok") and d.get("coreRunning") else 1)' 2>/dev/null; then
   check 1 "控制接口响应且内核运行中"
   printf '%s' "$STATUS" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("      version=%s node=%s exitIp=%s sysProxyActive=%s tunEnabled=%s tunActive=%s" % (d.get("version"), d.get("node") or d.get("nodePath"), d.get("exitIp"), d.get("sysProxyActive"), d.get("tunEnabled"), d.get("tunActive")))'
-  printf '%s' "$STATUS" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("tunEnabled") and d.get("tunActive") else 1)' 2>/dev/null && t=1 || t=0
-  check "$t" "TUN 已开启且生效"
-  printf '%s' "$STATUS" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(1 if d.get("sysProxyActive") else 0)' 2>/dev/null && sp=1 || sp=0
-  check "$sp" "未启用系统代理接管"
+  # 当前稳定版不自动开启 TUN：只要求状态一致（开启时路由必须已生效，不能出现 enabled=true/active=false 的半接管状态）
+  printf '%s' "$STATUS" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if bool(d.get("tunEnabled")) == bool(d.get("tunActive")) else 1)' 2>/dev/null && t=1 || t=0
+  check "$t" "TUN 状态一致（enabled 与 active 同步，不强制开启）"
+  if scutil --proxy 2>/dev/null | python3 -c 'import re,sys; t=sys.stdin.read(); ok=True
+for k in ("HTTP","HTTPS","SOCKS"):
+ m=re.search(k+r"Enable\s*:\s*1",t)
+ if not m: continue
+ h=re.search(k+r"Proxy\s*:\s*(\S+)",t); p=re.search(k+r"Port\s*:\s*(\d+)",t)
+ if not h or not p or h.group(1) not in ("127.0.0.1","localhost","::1") or p.group(1)!=sys.argv[1]: ok=False
+sys.exit(0 if ok else 1)' "$MIXED_PORT" 2>/dev/null; then sp=1; else sp=0; fi
+  check "$sp" "系统代理为未开启或仅指向本应用本地端口" "mixedPort=${MIXED_PORT}"
 else
   check 0 "控制接口响应且内核运行中" "无法读取 $SOCK"
 fi
@@ -55,16 +64,10 @@ case "$PING" in
   *) check 0 "特权助手响应协议 3" "${PING:-无响应}" ;;
 esac
 
-PROXY_FLAGS="$(scutil --proxy 2>/dev/null | grep -E 'HTTPEnable|HTTPSEnable|SOCKSEnable' || true)"
-if [ -n "$PROXY_FLAGS" ] && printf '%s\n' "$PROXY_FLAGS" | grep -Eq 'HTTPEnable *: *0' && printf '%s\n' "$PROXY_FLAGS" | grep -Eq 'HTTPSEnable *: *0' && printf '%s\n' "$PROXY_FLAGS" | grep -Eq 'SOCKSEnable *: *0'; then
-  check 1 "系统代理开关均未开启"
-else
-  check 0 "系统代理开关均未开启" "$(printf '%s' "$PROXY_FLAGS" | tr '\n' ' ')"
-fi
-
-CODE="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 https://www.google.com/generate_204 2>/dev/null || true)"
+# 只做单次请求、显式走本应用本地代理，不依赖系统代理设置，也不修改系统网络
+CODE="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 --proxy "http://127.0.0.1:${MIXED_PORT}" https://www.google.com/generate_204 2>/dev/null || true)"
 [ "$CODE" = "204" ] && c=1 || c=0
-check "$c" "联网验证 generate_204 返回 204" "http_code=${CODE:-000}"
+check "$c" "本地代理出口 generate_204 返回 204" "http_code=${CODE:-000} proxy=127.0.0.1:${MIXED_PORT}"
 
 echo "PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" = "0" ]

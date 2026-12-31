@@ -62,7 +62,15 @@
 - **文档与截图**：README、`docs/FEATURE-MATRIX.md`、`CHANGELOG.md`、`docs/TUN-ACCEPTANCE.md` 及相关回归测试去掉旧节点池功能描述；README 图片更新为 2027-01-01 构建的真实界面截图（`v2-banner.png`、`v2-home-wide.png`、`v2-settings-wide.png`、新增 `v2-settings-compact.png`，删除旧 `v2-home-compact.png`）。
 - **发布**：本文档与代码、资源、图片一并提交到本地 `main` 并推送 GitHub；`v2.0.12` 标签与 Release 资产更新为上述新 DMG 与对应 `latest.json`，旧问题资产下架。
 
-## 5. 后续维护规则
+## 5. 全栈稳定性补强复验（2027-01-01 晚）
+
+- **改动**：TUN 空节点拦截/删空自动关 TUN/死出口连续 2 次无响应自动关 TUN 保网/热载路由未生效回滚；原生助手 `protocol+bin+home` 绑定校验与失配冷启动重装；worker 删减/刷新订阅先在草稿 settings 剪掉悬空引用并通过预校验再落盘；Electron 智能选优短名单抽为 `src/main/node-shortlist.ts` 真实模块单测；系统代理冲突检测补齐远端同端口边界；`verify-live-mac.sh` 适配当前稳定版验收口径。
+- **门禁**：`npm run typecheck` rc=0；`npm run lint` rc=0；`bash tests/run-all.sh` → `SUITES_FAILED=0 ASSERT_TOTAL=2206`（`node-shortlist` 8/0、`stable-audit` 38/0、`tun-pipeline` 23/0、`sysproxy-state` 13/0）。
+- **真机/隔离验收**：`tests/e2e-native-isolated.cjs` 41/0；`tests/e2e-native-tun-isolated.cjs` 8/0（TUN 开关真实路由释放、系统代理全程未变）；空节点隔离 `/tun?enable=1` 返回 `ok=false` 与「没有可用节点，无法开启 TUN」且不改变状态；`remove-sub` 真实 worker 实测清理悬空引用并返回 `proxyCount:0`。
+- **最新安装与产物**：`/Applications/iMrocket.app` 2.0.12 Universal，签名校验通过；DMG `dist/iMrocket-2.0.12-universal.dmg` 348,668,990 B，sha256 `37c21cdcdcaabcfc9ae2116db018ecf1821a6c0476e67d197304c353535ba508`；安装 app 原生壳 sha256 `35c0ced37c2feeebbabcbc89c07789c27fc7e859a67b01e76dbbf89b2eae5ddd`，worker sha256 `49bb187e08f478a77879428f0a2333fc738362f18b3062e65eb2159291121e2c`。
+- **实机只读检查**：`scripts/verify-live-mac.sh` 7/8 通过；`generate_204` 失败原因为当前订阅节点全部不可达（`home-fastest: probed 24 candidates ok=0`、`guard: no live candidate, fallback to AUTO group`），隔离环境本地代理数据面已由原生 E2E 返回 200 验证。
+
+## 6. 后续维护规则
 
 1. 只基于 `main` 上的 v2.0.12 稳定版做修复；改动前先读 `docs/VERSIONING.md` 的冻结规则。
 2. 不运行 `scripts/bump-version.mjs`，不改 `package.json` 版本号，不恢复已删除的旧文档/旧安装包。

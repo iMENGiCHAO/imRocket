@@ -25,6 +25,14 @@ description: iMrocket 的自治迭代工作流。非平凡修复、性能优化�
 4. **验证**：跑窄检查 → 跑相关测试 → 跑全量门禁；涉及 Mac 实机再跑 `scripts/verify-live-mac.sh`。
 5. **沉淀**：只有重复出现的错误才新增检查或规则；规则变更与代码一起提交。
 
+## 已固化的高频门禁（同类问题第二次出现后写进测试，不再靠口头提醒）
+
+- **断网保护必须成对覆盖**：系统代理与 TUN 两条路径都要有“空节点拦截、死出口回退、失败回滚”；TUN 改动跑 `tests/tun-pipeline.test.cjs` + `tests/stable-audit.test.cjs`，不能只修 Electron 侧。
+- **助手/外部进程身份校验**：原生特权助手绑定 `protocol + bin + home`，切换内核、更新内核或应用迁移后失配先重装/重启，不把新配置热载给旧内核。
+- **订阅删减先草稿校验**：worker 删除/刷新订阅时先在草稿 settings 上剪掉悬空节点引用（pinnedNode/folders/groups/proxyChains），内核预校验通过后再落盘，失败回滚订阅不误删设置。
+- **代理归属识别**：跳过本应用代理必须同时校验回环主机 + 端口；远端主机同端口也是外来冲突（`tests/sysproxy-state.test.cjs`）。
+- **纯逻辑先抽模块再测**：如 `src/main/node-shortlist.ts` 这类选优/筛选逻辑抽成无副作用模块，用 `tests/node-shortlist.test.cjs` 直接跑真实模块，不靠读源码字符串验收。
+
 ## 常用验证命令
 
 - 类型检查：`npm run typecheck`

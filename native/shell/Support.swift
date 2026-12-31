@@ -790,6 +790,21 @@ enum HelperBridge {
         return p.first == "OK"
     }
 
+    /// 解析 PING 返回的助手身份（协议版本、绑定的内核二进制与数据目录）。
+    /// 字段：[OK, PING, protocol, bin, home, ksEnabled, ksActive, coreAlive, corePid, appPid]
+    static func identity() -> (ok: Bool, protocol: Int, bin: String, home: String) {
+        guard let p = command("PING"), p.count >= 5, p[0] == "OK", p[1] == "PING" else {
+            return (false, 0, "", "")
+        }
+        return (true, Int(p[2]) ?? 0, p[3], p[4])
+    }
+
+    /// 助手绑定的内核 bin 与数据目录是否仍与当前应用一致；切换内核、内核更新或应用被移动后必须重装配置
+    static func matches(bin: String, home: String) -> Bool {
+        let info = identity()
+        return info.ok && info.protocol == 3 && info.bin == bin && info.home == home
+    }
+
     static func status() -> (ok: Bool, corePid: Int, coreAlive: Bool, ksEnabled: Bool, ksActive: Bool, appPid: Int) {
         guard let p = command("STATUS"), p.count > 6, p[0] == "OK" else { return (false, 0, false, false, false, 0) }
         func num(_ i: Int) -> Int { Int(p[i]) ?? 0 }

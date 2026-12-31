@@ -66,5 +66,22 @@ test('归因与免费池：进程端口反查、空规则不硬归因、协议�
   ok(sub.includes("'DST-PORT,53,DIRECT'"), 'DNS 53 端口显式直连规则')
 })
 
+
+test('全栈稳定审计：TUN 无节点拦截 / 死节点自动退出 / 助手绑定校验', () => {
+  const eng = read('native/shell/Engine.swift')
+  const sup = read('native/shell/Support.swift')
+  const idx = read('src/main/index.ts')
+  const worker = read('src/worker/index.ts')
+  ok(eng.includes('availableProxyNodeCount()') && eng.includes('没有可用节点，无法开启 TUN'), '原生开启 TUN 缺空节点拦截')
+  ok(eng.includes('configuredProxyNodeCount()') && eng.includes('节点已清空，已自动关闭 TUN 并恢复网络'), '删空节点后未自动关闭 TUN')
+  ok(eng.includes('tunEgressDeadStreak >= 2') && eng.includes('suspend-tun') && eng.includes('自动关闭 TUN 并恢复系统网络'), 'TUN 出口持续无响应未自动关 TUN 保网络')
+  ok(eng.includes('let rolled = self.setTunSync(false)') && eng.includes('tun-rollback'), 'TUN 热载路由未生效未回滚')
+  ok(sup.includes('static func identity()') && sup.includes('static func matches(bin: String, home: String)'), 'HelperBridge 缺身份/绑定校验')
+  ok(eng.includes('let bound = hs.ok && HelperBridge.matches(bin: coreBinPath(), home: userData)'), 'startCoreViaHelper 未校验助手绑定')
+  ok(eng.includes('helper binding mismatch') && eng.includes('helper binding mismatch -> restart core'), '热载未拦截助手绑定失配')
+  ok(idx.includes('shortlistPickCandidates(candidates, limit, loadNodeQualityForPick())') && idx.includes("from './node-shortlist'"), 'Electron 智能选优短名单未覆盖等距抽样')
+  ok(worker.includes('function buildConfigWithPrunedRefs()') && /remove-sub[\s\S]{0,900}buildConfigWithPrunedRefs\(\)/.test(worker), 'remove-sub 未在预校验前清理悬空引用')
+})
+
 console.log(`\nPASS=${pass} FAIL=${fail}`)
 process.exit(fail ? 1 : 0)

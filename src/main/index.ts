@@ -7,6 +7,7 @@ import yaml from 'js-yaml'
 import fs from 'node:fs'
 import net from 'node:net'
 import { writeWithBackup, writeJsonAtomic } from './atomic-file'
+import { shortlistPickCandidates } from './node-shortlist'
 import {startCore, stopCore, startCoreElevated, stopCoreElevated, apiGet, apiRequest, coreState, coreBin, coreHome, configPath, validateConfigText, reloadConfig, ensureGeoData, setCoreExitHook, setCoreCrashHook, setCoreBeforeSpawnHook, setCoreReadyHook, setTunLive, isElevatedRunning, setControllerPort, setMixedPort, getControllerSecret, setKernel, getKernel, isPersistentHelperActive, markElevatedCoreLost } from './core'
 import { helperPing, helperSetKillSwitch, helperStatus as readHelperStatus, buildHelperUninstallCommand } from './persistent-helper'
 import { normalizeKernel } from './kernel'
@@ -1250,6 +1251,14 @@ function collectProxyLeaves(dict: Record<string, any>, names: string[], seen: Se
   }
 }
 
+function loadNodeQualityForPick(): Record<string, any> {
+  try {
+    const qf = path.join(app.getPath('userData'), 'node-quality.json')
+    if (fs.existsSync(qf)) return JSON.parse(fs.readFileSync(qf, 'utf-8')).nodes || {}
+  } catch { /* 质量文件缺失/损坏时退化到等距抽样 */ }
+  return {}
+}
+
 /** 把主组重新切回已锁定节点；启动、热重载、订阅重建后都调用 */
 async function restorePinnedSelection(): Promise<boolean> {
   const pin = pinnedNodeName()
@@ -1400,8 +1409,7 @@ async function smartPickNow(manual = false): Promise<{ ok: boolean; name?: strin
   if (!candidates.length) return { ok: false, message: '没有可测速候选节点' }
   const limit = manual ? 32 : 12
   if (candidates.length > limit) {
-    const ordered = curLeaf ? [curLeaf, ...candidates.filter((n) => n !== curLeaf)] : candidates
-    candidates = ordered.slice(1, limit + 1)
+    candidates = shortlistPickCandidates(candidates, limit, loadNodeQualityForPick())
   }
   const u = st.delayTestUrl || DEFAULT_DELAY_TEST_URL
   const tmo = Math.max(1, Number(st.delayTestTimeout) || 5) * 1000

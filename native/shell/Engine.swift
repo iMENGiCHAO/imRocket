@@ -109,6 +109,9 @@ final class NativeEngine: NSObject, ObservableObject {
     /// 节点恢复、切到可用节点或用户重新连接后清除并重新接管。
     private var egressProxySuspended = false
     private var lastEgressDeadLogAt: TimeInterval = 0
+    /// TUN 模式下出口连续无响应的计数；达到阈值自动关闭 TUN 恢复网络，避免整机流量被锁在死节点上
+    private var tunEgressDeadStreak = 0
+    private var tunEgressSuspendScheduled = false
     private var lastCoreRestartAt: TimeInterval = 0
     /// 内核启动/TUN 切换期间暂停失败计数与自动重启，避免与正在进行的切换互相打断
     private var guardSuppressUntil: TimeInterval = 0
@@ -441,6 +444,44 @@ final class NativeEngine: NSObject, ObservableObject {
 
     private func configFilePath() -> String {
         return userData + (kernelKind() == "sing-box" ? "/config.json" : "/config.yaml")
+    }
+
+    /// 当前运行内核里真实加载的叶子节点数（只数代理节点，不计策略组/内置出站）；控制器不可达返回 nil。
+    private func runningProxyNodeCount() -> Int? {
+        let alive = coreRunning || ControllerHTTP.request("GET", "/version", timeout: 2).status == 200
+        guard alive, let p = ControllerHTTP.jsonObject("GET", "/proxies", timeout: 5) else { return nil }
+        let dict = p["proxies"] as? [String: Any] ?? [:]
+        var count = 0
+        for (name, raw) in dict {
+            guard let obj = raw as? [String: Any] else { continue }
+            let t = (obj["type"] as? String) ?? ""
+            if proxyGroupTypes.contains(t) || proxySpecialNames.contains(name) { continue }
+            count += 1
+        }
+        return count
+    }
+
+    /// 订阅/配置里可用的叶子节点数（内核未运行时走常驻 worker 解析订阅）；无法确认时返回 nil。
+    private func configuredProxyNodeCount() -> Int? {
+        func parse(_ res: (ok: Bool, obj: [String: Any]?)?) -> Int? {
+            guard let res, res.ok, let o = res.obj else { return nil }
+            if let n = (o["count"] as? Int) ?? (o["count"] as? NSNumber)?.intValue { return n }
+            if let arr = o["nodes"] as? [[String: Any]] { return arr.count }
+            return nil
+        }
+        let fast = fastWorkerQueue.sync { self.callPersistentWorker(["list-nodes"], timeout: 12) }
+        if let n = parse(fast) { return n }
+        let cold = runWorkerRaw(["list-nodes"], timeout: 20)
+        return parse(cold)
+    }
+
+    /// 开启 TUN 前的节点可用性检查：运行内核与落盘配置任一确认有节点即放行；两者都为 0 或无法确认时拒绝开启。
+    private func availableProxyNodeCount() -> Int? {
+        let running = runningProxyNodeCount()
+        if let r = running, r > 0 { return r }
+        let configured = configuredProxyNodeCount()
+        if let c = configured { return max(c, running ?? 0) }
+        return running
     }
 
     private func ensureGeo() {
@@ -1420,8 +1461,10 @@ final class NativeEngine: NSObject, ObservableObject {
         ControllerHTTP.setActivePort(ControllerHTTP.helperControllerPort)
         // 确保 helper 已安装且绑定当前内核 bin/home
         var hs = HelperBridge.status()
-        if !hs.ok || hs.corePid < 0 {
-            // helper 未运行则尝试通过持久化助手安装（首次需要管理员密码弹窗）
+        let bound = hs.ok && HelperBridge.matches(bin: coreBinPath(), home: userData)
+        if !hs.ok || hs.corePid < 0 || !bound {
+            // helper 未运行、切换内核/更新内核或应用被移动后 bin/home 失配时，重装/更新 helper 配置（已在运行且匹配时不弹窗）
+            AppLog.log("helper: binding check ok=\(hs.ok) bound=\(bound) bin=\(coreBinPath())")
             if runWorker(["install-helper"], timeout: 240) {
                 Thread.sleep(forTimeInterval: 0.8)
             }
@@ -1429,6 +1472,11 @@ final class NativeEngine: NSObject, ObservableObject {
         }
         if !HelperBridge.alive() {
             lock.lock(); lastError = "特权助手未就绪，TUN 无法启动（可在高级工具箱中完成安装）"; lock.unlock()
+            publishFlags(lastErr: lastErrorSnapshot())
+            return false
+        }
+        if !HelperBridge.matches(bin: coreBinPath(), home: userData) {
+            lock.lock(); lastError = "特权助手仍绑定旧内核或旧安装路径，已取消开启 TUN，请重新安装特权助手"; lock.unlock()
             publishFlags(lastErr: lastErrorSnapshot())
             return false
         }
@@ -1509,7 +1557,13 @@ final class NativeEngine: NSObject, ObservableObject {
         }
         // mihomo PUT /configs?force=true
         var cfg = configFilePath()
-        if HelperBridge.status().coreAlive {
+        let hs = HelperBridge.status()
+        if hs.coreAlive && !(hs.ok && HelperBridge.matches(bin: coreBinPath(), home: userData)) {
+            // 助手绑定的仍是旧内核/旧路径：热载会把新配置灌给旧内核，直接走重启并重装助手绑定
+            AppLog.log("hot-reload: helper binding mismatch -> restart core")
+            return restartCoreInternal()
+        }
+        if hs.coreAlive {
             ControllerHTTP.setActivePort(ControllerHTTP.helperControllerPort)
         } else {
             ControllerHTTP.setActivePort(ControllerHTTP.directControllerPort)
@@ -2019,6 +2073,7 @@ final class NativeEngine: NSObject, ObservableObject {
         let now = Date().timeIntervalSince1970
         let smart = smartPickEnabled()
         if d > 0 {
+            lock.lock(); tunEgressDeadStreak = 0; tunEgressSuspendScheduled = false; lock.unlock()
             // 出口恢复：如果之前因节点失效临时撤下过系统代理，这里接回来
             resumeSystemProxyIfSuspended()
             // 用户已固定节点：不自动测速切换，保持出口 IP 稳定
@@ -2037,10 +2092,57 @@ final class NativeEngine: NSObject, ObservableObject {
             }
             return
         }
+        // TUN 模式出口无响应：连续 2 次探测确认（约 60s）后自动关闭 TUN 恢复系统直连，避免整机流量被死节点锁死。
+        // 提前退出本轮后续选优，防止与停 TUN / 重建配置并发操作内核。
+        var scheduleTunOff = false
+        lock.lock()
+        if tunEnabled && tunActive {
+            tunEgressDeadStreak += 1
+            if tunEgressDeadStreak >= 2 && !tunEgressSuspendScheduled {
+                tunEgressSuspendScheduled = true
+                scheduleTunOff = true
+            }
+        } else {
+            tunEgressDeadStreak = 0
+        }
+        lock.unlock()
+        if scheduleTunOff {
+            let why = pin.isEmpty ? "当前节点无响应" : "固定节点无响应"
+            AppLog.log("guard: TUN egress dead (\(why)) confirmed -> auto disable TUN to restore network")
+            queue.async { [weak self] in
+                guard let self = self else { return }
+                self.lock.lock(); let stillOn = self.tunEnabled; self.lock.unlock()
+                if !stillOn {
+                    self.lock.lock(); self.tunEgressDeadStreak = 0; self.tunEgressSuspendScheduled = false; self.lock.unlock()
+                    return
+                }
+                let off = self.setTunSync(false)
+                self.lock.lock()
+                self.tunEgressDeadStreak = 0
+                self.tunEgressSuspendScheduled = false
+                self.lastAction = "suspend-tun"
+                self.lastError = off
+                    ? "出口节点持续无响应，已自动关闭 TUN 并恢复系统网络；节点恢复后可重新开启"
+                    : "出口节点持续无响应，自动关闭 TUN 未完成，请手动关闭 TUN 或切换可用节点"
+                self.lock.unlock()
+                // 关闭 TUN 会按进入 TUN 前的偏好恢复系统代理；若出口仍死，立刻撤下系统代理保命，避免再次断网
+                if off { self.suspendSystemProxyForDeadEgress(why) }
+                self.publishFlags(lastErr: self.lastErrorSnapshot())
+                self.refreshUIFlags()
+            }
+            return
+        }
         // 固定节点无响应：绝不清除 pinnedNode（锁 IP 语义不变），但先还原系统代理保命，节点恢复后自动重新接管
         if !pin.isEmpty {
+            let shouldLog: Bool = {
+                lock.lock(); defer { lock.unlock() }
+                let n = Date().timeIntervalSince1970
+                if n - lastEgressDeadLogAt < 60 { return false }
+                lastEgressDeadLogAt = n
+                return true
+            }()
             suspendSystemProxyForDeadEgress("固定节点无响应")
-            if now - lastEgressDeadLogAt < 60 || lastEgressDeadLogAt == 0 {
+            if shouldLog {
                 AppLog.log("guard: pinned node dead -> keep pin, system proxy suspended until node recovers")
             }
             return
@@ -2527,6 +2629,20 @@ final class NativeEngine: NSObject, ObservableObject {
 
     private func reloadAfterWorkerChange() -> Bool {
         var ok = true
+        let tunWasOn = ((self.settings()["tun"] as? [String: Any])?["enable"] as? Bool) ?? false
+        if tunWasOn, let nodes = configuredProxyNodeCount(), nodes == 0 {
+            // 订阅被删空或更新后已无任何节点：TUN 配置无可用出口，继续保留路由会锁死整机流量
+            AppLog.log("tun: configured nodes cleared -> auto disable TUN")
+            let off = setTunSync(false)
+            lock.lock()
+            self.lastAction = "tun-auto-off"
+            self.lastError = off ? "节点已清空，已自动关闭 TUN 并恢复网络" : "节点已清空，自动关闭 TUN 未完成，请检查系统网络设置"
+            lock.unlock()
+            refreshCoreState()
+            publishFlags(lastErr: lastErrorSnapshot())
+            DispatchQueue.main.async { self.dataRevision += 1 }
+            return off
+        }
         if coreRunning {
             ok = hotReloadOrRestart()
             // 热重载后复核控制器可达：确保新配置确实已经生效进运行中的内核，而不是只改了磁盘文件
@@ -2821,6 +2937,14 @@ final class NativeEngine: NSObject, ObservableObject {
                 publishFlags(lastErr: occ)
                 return false
             }
+            let nodeCount = availableProxyNodeCount()
+            if nodeCount == nil || nodeCount == 0 {
+                let msg = nodeCount == 0 ? "没有可用节点，无法开启 TUN（请先添加订阅或节点）" : "无法确认当前节点配置，为安全起见已取消开启 TUN"
+                lock.lock(); lastError = msg; lock.unlock()
+                publishFlags(lastErr: msg)
+                return false
+            }
+            lock.lock(); tunEgressDeadStreak = 0; tunEgressSuspendScheduled = false; lock.unlock()
             // 2. 先落盘设置并重建 config.yaml（这是此前根因：只改 settings 不 rebuild，内核读的还是无 tun 段的旧配置）
             _ = self.updateSettings(["tun": tunDict])
             let patchedOn = self.patchConfigTun(enabled: true, stack: tunDict["stack"] as? String)
@@ -2850,8 +2974,9 @@ final class NativeEngine: NSObject, ObservableObject {
         // 3. 仅当「root helper 内核已在跑且目标也是开 TUN」时尝试 PUT 热重载（切 stack/参数不重启进程）。
         //    注意 mihomo 的 utun 生命周期绑定进程，关闭 TUN 靠热载不会销毁路由，必须停 root 内核换普通内核。
         let hs = HelperBridge.status()
+        let helperBound = hs.ok && HelperBridge.matches(bin: coreBinPath(), home: userData)
         let directAlive = self.coreRunning && (self.corePid > 0 && self.pidAlive(self.corePid)) && !hs.coreAlive
-        if hs.coreAlive && on {
+        if hs.coreAlive && on && helperBound {
             ControllerHTTP.setActivePort(ControllerHTTP.helperControllerPort)
             let body = "{\"path\":\"\(configFilePath())\"}"
             let r = ControllerHTTP.request("PUT", "/configs?force=true", body: body, contentType: "application/json", timeout: 25)
@@ -2866,18 +2991,32 @@ final class NativeEngine: NSObject, ObservableObject {
                     self.wantConnected = true; self.coreRunning = true; self.sysProxyOn = false; self.sysProxyActive = false
                     self.lock.unlock()
                     let ok = waitForTunActive(timeout: 6)
-                    self.lock.lock()
-                    self.tunActive = ok
-                    if !ok { self.lastError = "TUN 配置已加载但系统路由尚未生效，已关闭断网保护避免锁网" }
-                    self.lock.unlock()
-                    self.syncTunKillSwitch(tunOn: ok)
+                    if !ok {
+                        // 热载成功≠系统路由已接管：路由未生效必须回滚关闭 TUN，不能把整机流量留在半配置状态
+                        AppLog.log("tun: hot reload route inactive, rolling back")
+                        let rolled = self.setTunSync(false)
+                        self.lock.lock()
+                        self.tunActive = false
+                        self.lastAction = "tun-rollback"
+                        self.lastError = rolled
+                            ? "TUN 配置已加载但系统路由未生效，已自动关闭 TUN 并恢复网络"
+                            : "TUN 配置已加载但系统路由未生效，自动回退关闭 TUN 未完成，请手动关闭 TUN"
+                        self.lock.unlock()
+                        self.publishFlags(lastErr: self.lastErrorSnapshot())
+                        return false
+                    }
+                    self.lock.lock(); self.tunActive = true; self.lastError = ""; self.lock.unlock()
+                    self.syncTunKillSwitch(tunOn: true)
                     self.refreshUIFlags()
-                    return ok
+                    return true
                 } else {
                     return restoreSystemProxyAfterTunClose()
                 }
             }
             // 热载失败继续走重启路径（热重载仅 best-effort，重启兜底保证配置生效）
+        } else if hs.coreAlive && on && !helperBound {
+            // 助手仍绑定旧内核/旧安装路径：不能把新配置热载进旧内核，走冷启动重装助手配置
+            AppLog.log("tun: helper binding mismatch, fallback to cold restart")
         }
 
         if on {
@@ -4712,8 +4851,12 @@ final class NativeEngine: NSObject, ObservableObject {
             }
             if ok {
                 self.queue.async {
-                    _ = self.reloadAfterWorkerChange()
-                    finish(true, "")
+                    let applied = self.reloadAfterWorkerChange()
+                    if applied {
+                        finish(true, "")
+                    } else {
+                        finish(false, self.workerErr(nil, fallback: "订阅已移除，但应用新配置失败"))
+                    }
                 }
             } else {
                 DispatchQueue.main.async { self.dataRevision += 1 }

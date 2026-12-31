@@ -37,5 +37,5 @@ ps -o cputime=,rss= -p $P,$C
 
 ## 4. 复跑方式
 
-- 实机只读验收：`bash scripts/verify-live-mac.sh`（需 TUN 开启并运行 `/Applications/iMrocket.app`）。
+- 实机只读验收：`bash scripts/verify-live-mac.sh`（运行 `/Applications/iMrocket.app` 并已连接；TUN 不强制开启，脚本核对 TUN enabled/active 一致、系统代理仅指向本应用本地端口，并通过本地代理单次请求验证 `generate_204`）。
 - 回归测试：`npm run typecheck:node`、`node tests/group-params.test.cjs`、`node tests/parity-batch.test.cjs`、`node tests/node-pin.test.cjs`、`node tests/health-guard.test.cjs`、`node tests/tun-guard.test.cjs`、`node tests/proxy-guard.test.cjs`、`node tests/lifecycle-guard.test.cjs`。

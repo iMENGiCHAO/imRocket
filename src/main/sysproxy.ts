@@ -654,7 +654,9 @@ export async function detectForeignProxyInServices(
   for (const st of states || []) {
     for (const k of KEYS) {
       const p = st[k]
-      if (!p || !p.enabled || !p.port || p.port === ourPort) continue
+      if (!p || !p.enabled || !p.port) continue
+      // 只有本机回环地址 + 本应用端口才是我们自己的代理；远端主机即使端口号碰巧相同也不能当成自己的
+      if (p.port === ourPort && isLoopbackProxyHost(p.server)) continue
       const item: ForeignProxy = { service: st.service, proto: k, server: p.server, port: p.port }
       if (isLoopbackProxyHost(p.server)) {
         const key = String(p.server || '').trim().toLowerCase() + ':' + p.port

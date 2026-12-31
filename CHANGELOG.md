@@ -2,6 +2,17 @@
 
 > 说明：下方更早版本记录中的旧节点池 / 采集源 / `free-pool` 条目均为历史记录，相关能力已在 2027-01-01 移除，当前版本不再提供。
 
+## 2027-01-01 — v2.0.12 全栈稳定性补强：TUN 防锁网、助手绑定校验、删空节点自动关 TUN
+
+- **TUN 防锁网**：开启 TUN 前校验可用节点（运行内核 `/proxies` 与落盘配置 worker `list-nodes` 双通道），无节点或无法确认节点配置时拒绝开启并提示原因；订阅删空或更新后无节点时自动关闭 TUN 恢复网络；TUN 开启后当前出口连续 2 次探测无响应（约 60 秒确认）自动关闭 TUN 并撤下刚恢复的系统代理，避免整机流量被死节点锁死；热载配置成功但系统路由未生效时立即回滚关闭 TUN。
+- **特权助手绑定校验**：原生壳解析 helper `PING` 的 `protocol + bin + home`，切换内核、更新内核或应用迁移后助手绑定失配时先重装/更新 helper 配置再启动；热重载与 TUN 热切检测到绑定失配直接走冷启动，绝不把新配置热载给旧内核。
+- **删除/刷新订阅先剪枝**：worker 的 `remove-sub`、`import-sub`、`refresh-sub`、`update-subs` 先在草稿 settings 上清理 `pinnedNode / folders / groups / proxyChains` 悬空引用并内核预校验，通过后才落盘清理结果；预校验失败回滚订阅时不会误丢用户设置。实测 `remove-sub` 删除唯一订阅返回 `proxyCount:0`，`pinnedNode` 清空、`proxyChains:{}`、`folders[].names:[]`、`groups[].members:["DIRECT"]`。
+- **Electron 智能选优短名单**：抽出纯模块 `src/main/node-shortlist.ts`：优先近期健康节点、名称自带速度标注节点，其余等距抽样覆盖节点池首尾；主进程 `smartPickNow` 对超过上限（自动 12 / 手动 32）的候选使用该短名单，不再只取遍历顺序前 N 个。
+- **系统代理冲突识别**：`detectForeignProxyInServices` 跳过本应用代理时同时校验回环主机与端口，远端主机即使端口号与本应用相同也按外来代理处理。
+- **验收脚本补齐**：`scripts/verify-live-mac.sh` 适配当前稳定版（TUN 不强制开启，只检查 enabled/active 一致；系统代理仅允许未开启或指向本应用本地端口；联网检查改为单次 `curl --proxy` 本地端口，不依赖系统代理）。
+- **验证证据**：`npm run typecheck` rc=0、`npm run lint` rc=0；全量 `bash tests/run-all.sh` → `SUITES_FAILED=0 ASSERT_TOTAL=2206`（新增真实模块单测 `node-shortlist` 8/0，`stable-audit` 38/0，`tun-pipeline` 23/0，`sysproxy-state` 13/0）。隔离原生端到端 `tests/e2e-native-isolated.cjs` 41/0；真实 root helper TUN 隔离测试 `tests/e2e-native-tun-isolated.cjs` 8/0（开/关 TUN、路由释放、系统代理未变）；空节点隔离调用 `/tun?enable=1` 返回 `{"ok":false,"tun":false,"message":"没有可用节点，无法开启 TUN（请先添加订阅或节点）"}` 且状态 `tunEnabled=false,tunActive=false`。重新打包安装 `/Applications/iMrocket.app`（2.0.12 Universal，`codesign --verify --deep --strict` 通过）：DMG `dist/iMrocket-2.0.12-universal.dmg`（348,668,990 B，sha256 `37c21cdcdcaabcfc9ae2116db018ecf1821a6c0476e67d197304c353535ba508`），安装 app 原生壳 sha256 `35c0ced37c2feeebbabcbc89c07789c27fc7e859a67b01e76dbbf89b2eae5ddd`、worker sha256 `49bb187e08f478a77879428f0a2333fc738362f18b3062e65eb2159291121e2c`。已安装应用实机只读检查 `scripts/verify-live-mac.sh` 7/8：应用版本、双架构 helper、控制接口/内核运行、TUN 状态一致、系统代理状态、helper 协议均通过；`generate_204` 1 项失败为用户当前订阅节点均不可达（日志 `home-fastest: probed 24 candidates ok=0`、`guard: no live candidate, fallback to AUTO group`），隔离环境真实代理转发链路已由原生 E2E 验证 200。
+- **流程沉淀**：`.agents/skills/imrocket-agent-factory/SKILL.md` 新增已固化高频门禁（断网保护成对覆盖、助手身份校验、删减订阅草稿剪枝、代理归属识别、纯逻辑抽模块实测）。
+
 ## 2027-01-01 — v2.0.12 后续整理：下线旧节点池功能，单节点分享链接直接导入
 
 - **移除旧节点池功能**：删除公开源采集、手动/自动采集、采集源管理与内置 `free-pool` 订阅（主进程模块、IPC、worker 命令、preload、Studio 订阅页卡片与源管理面板、原生订阅页卡片与弹窗、MCP 旧采集工具/提示词与随包技能说明）；公开文档与界面统一为「节点仅来自用户主动添加的订阅或单节点分享链接」。

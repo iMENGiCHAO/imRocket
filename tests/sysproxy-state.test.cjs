@@ -155,6 +155,19 @@ function closeLocal(srv) { return new Promise((resolve) => srv.close(() => resol
     ok(back[0].https.port === 10808, '快照内容不对');
   });
 
+  await test('远端地址代理即使端口与本应用相同仍视为外来冲突', async () => {
+    fs.writeFileSync(statePath, [
+      'Ethernet|http|1|10.0.0.8|7897',
+      'Ethernet|https|0||0',
+      'Ethernet|socks|0||0',
+      'Wi-Fi|http|0||0',
+      'Wi-Fi|https|0||0',
+      'Wi-Fi|socks|0||0'
+    ].join('\n') + '\n');
+    const scan = await spx.detectForeignProxyInServices(await spx.snapshotServices(), 7897);
+    ok(scan.foreign && scan.foreign.server === '10.0.0.8' && scan.foreign.port === 7897, '远端同端口代理被误当成自己的: ' + JSON.stringify(scan));
+  });
+
   console.log('\n== E. 基线归一化 / 清残留 / 不覆盖其他程序 ==');
   await test('normalizeBaselineSnapshot：本应用端口（含关闭残留）归一化为空白，其他代理保留', async () => {
     const snap = [
