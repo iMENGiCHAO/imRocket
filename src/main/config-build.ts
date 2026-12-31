@@ -3,6 +3,7 @@
  * 只负责 mihomo YAML / sing-box JSON 的生成、预校验与原子备份写盘；MITM/脚本本地服务由 Studio 运行时叠加。
  */
 import fs from 'node:fs'
+import yaml from 'js-yaml'
 import path from 'node:path'
 import { rebuildAll, rebuildAllSingbox, loadSubs, parseSubscriptionText, applySubFilter } from './subscription'
 import { setKernel, setControllerPort, setMixedPort, getControllerSecret, validateConfigText, configPath, coreBin } from './core'
@@ -79,6 +80,30 @@ export function writeNodeSubMapCache(subs: any[], settings: any, dir: string): v
     fs.mkdirSync(dir, { recursive: true })
     fs.writeFileSync(path.join(dir, 'node-sub-map.json'), JSON.stringify({ at: Date.now(), map }), { encoding: 'utf-8', mode: 0o600 })
   } catch { /* 缓存失败不影响主流程 */ }
+}
+
+/** 从已生成的配置文本中提取真实节点名；解析失败返回 null（调用方应跳过清理，避免误删全部引用） */
+export function extractConfigNodeNames(built: { text: string; kernel: 'mihomo' | 'singbox' }): Set<string> | null {
+  try {
+    const out = new Set<string>()
+    if (built.kernel === 'singbox') {
+      const cfg = JSON.parse(built.text)
+      const groupTypes = new Set(['selector', 'urltest', 'direct', 'block', 'dns'])
+      for (const ob of (Array.isArray(cfg?.outbounds) ? cfg.outbounds : [])) {
+        if (!ob || !ob.tag) continue
+        if (groupTypes.has(String(ob.type || ''))) continue
+        out.add(String(ob.tag))
+      }
+      return out
+    }
+    const cfg: any = yaml.load(built.text)
+    for (const p of (Array.isArray(cfg?.proxies) ? cfg.proxies : [])) {
+      if (p && p.name != null && String(p.name) !== '') out.add(String(p.name))
+    }
+    return out
+  } catch {
+    return null
+  }
 }
 
 /**

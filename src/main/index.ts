@@ -11,7 +11,8 @@ import {startCore, stopCore, startCoreElevated, stopCoreElevated, apiGet, apiReq
 import { helperPing, helperSetKillSwitch, helperStatus as readHelperStatus, buildHelperUninstallCommand } from './persistent-helper'
 import { normalizeKernel } from './kernel'
 import { loadSettings, saveSettings, replaceSettings, updateSettings, DEFAULTS } from './store'
-import { loadSubs, replaceSubs, updateSubs, rebuildAll, rebuildAllSingbox, singboxRulesToMihomoLines, fetchUrl, parseUserInfo, parseSubscriptionText, proxyMeta, checkSubContent, toNodeUri, applySubFilter, markSubscriptionSuccess, markSubscriptionFailure, isSubscriptionAutoDue, type Subscription, type FetchResult } from './subscription'
+import { pruneDanglingSettingsNodeRefs } from './node-refs'
+import { loadSubs, replaceSubs, updateSubs, rebuildAll, rebuildAllSingbox, singboxRulesToMihomoLines, fetchUrl, parseUserInfo, parseSubscriptionText, proxyMeta, checkSubContent, toNodeUri, applySubFilter, markSubscriptionSuccess, markSubscriptionFailure, isSubscriptionAutoDue, migrateLegacySubscriptions, type Subscription, type FetchResult } from './subscription'
 import { normalizeMuxSettings, normalizeSubHeaders, resolveSubRequest, sanitizeUserAgent } from './request-options'
 import { applyProxyAll, restoreServices, snapshotServices, saveSnapshot, loadSnapshot, clearSnapshot, normalizeBaselineSnapshot, detectForeignProxy, detectForeignProxyInServices, assertProxySafe, isOwnProxyState, activeServiceName, type SvcState, type StaleLocalProxy } from './sysproxy'
 import { ADMIN_PROMPTS, runAdminCommand } from './admin-auth'
@@ -5697,8 +5698,29 @@ app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion')
 app.commandLine.appendSwitch('enable-features', 'NetworkServiceInProcess2')
 app.commandLine.appendSwitch('js-flags', '--max-old-space-size=512 --max-semi-space-size=2')
 
+/** 启动一次性迁移：清掉旧内置节点池订阅及其在固定节点/分组/代理链中的悬空引用 */
+function migrateLegacyNodePoolOnStartup(): void {
+  let migrated = false
+  try { migrated = migrateLegacySubscriptions() } catch (e: any) { console.error('[main] migrate subscriptions failed:', String((e && e.message) || e)) }
+  if (!migrated) return
+  try {
+    const names = new Set(Object.keys(proxyMeta(loadSubs())))
+    const probe = JSON.parse(JSON.stringify(loadSettings()))
+    if (pruneDanglingSettingsNodeRefs(probe, names)) {
+      updateSettings((fresh: any) => {
+        pruneDanglingSettingsNodeRefs(fresh, names)
+        return fresh
+      })
+      console.log('[main] cleaned dangling node refs after subscription migration')
+    }
+  } catch (e: any) {
+    console.error('[main] dangling ref cleanup failed:', String((e && e.message) || e))
+  }
+}
+
 app.whenReady().then(async () => {
   traceStartup('whenReady')
+  try { migrateLegacyNodePoolOnStartup() } catch { /* 迁移失败不阻断启动 */ }
   // Windows 任务栏/通知/快捷方式按固定 AppUserModelID 归组，避免使用 Electron 默认身份导致图标与分组不一致
   if (process.platform === 'win32') {
     try { app.setAppUserModelId('com.imengichao.imrocket') } catch { /* ignore */ }

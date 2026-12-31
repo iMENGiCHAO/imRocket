@@ -13,7 +13,7 @@
 | 系统代理防漂移 | ✅ | `native/shell/Support.swift`、`Engine.swift`、`src/main/sysproxy.ts` | 启动前快照原代理、退出还原、外部覆盖保护，异常退出自动还原网络；Windows 走注册表 / WinINET，Linux 走 GNOME gsettings |
 | 订阅更新与筛选 | ✅ | `src/main/subscription.ts`、`src/main/streams.ts`、`src/worker/index.ts`（list-nodes） | 代理优先抓取、失败回退直连、退避重试、正则筛选、节点排序；原生壳未连接时也能浏览已导入节点，导入后首页 / 节点页立即刷新，点击自动连接并切换 |
 | 单节点详情与编辑 | ✅ | `native/shell/AppUI.swift`、`native/shell/Engine.swift`、`src/worker/index.ts`（node-detail / node-update）、`src/main/node-edit.ts` | 原生详情卡片随侧边栏展开/收起自适应居中或底部形态；可编辑名称、服务器、端口、UUID/密码/用户名/加密/flow/传输、SNI、TLS、跳过证书校验、UDP；写回订阅并热重载，改名同步引用；仅保留底部关闭入口；TLS 走 IP 且无 SNI 时告警并支持从节点名一键补全 SNI |
-| 订阅与单节点直接导入 | ✅ | `native/shell/AppUI.swift`（添加订阅表单）、`native/shell/Engine.swift`（import-sub --content）、`src/main/sub-ops.ts`、`src/main/subscription.ts` | 支持订阅链接、vless/vmess/trojan/ss/ssr/hysteria2/tuic 等单节点分享链接与 Base64 内容；后台自动识别类型并入库，不再内置需要手动维护的免费节点池；旧 free-pool 订阅与 freePool 配置启动时自动清理 |
+| 订阅与单节点直接导入 | ✅ | `native/shell/AppUI.swift`（添加订阅表单）、`native/shell/Engine.swift`（import-sub --content）、`src/main/sub-ops.ts`、`src/main/subscription.ts` | 支持订阅链接、vless/vmess/trojan/ss/ssr/hysteria2/tuic 等单节点分享链接与 Base64 内容；后台自动识别类型并入库；不提供公开节点采集或节点池，节点仅来自用户主动添加的订阅与分享链接 |
 | 协议覆盖 | ✅ 主流 | mihomo / sing-box | SS / SSR / VMess / VLESS / Trojan / Hysteria2 / TUIC / AnyTLS / WireGuard / AmneziaWG / ZeroTier / Mieru / Snell / SSH 等；Mieru 支持订阅配置与 `mieru://` 分享链接解析/回写；AmneziaWG / ZeroTier / Mieru 仅 mihomo（sing-box 跳过并给出原因） |
 
 ## 二、分流与规则

@@ -207,7 +207,9 @@ test('buildConfig 导入分组：支持组引用排在后面的组，跳过同�
   ok(sel.proxies.includes('DIRECT'))
   const auto = doc['proxy-groups'].find(g => g.name === '♻️ 自动选择')
   eq(auto.type, 'url-test')
-  eq(auto.interval, 300)
+  // 订阅自带自动组动辄上百成员，生成时统一把周期测速钳到 ≥3600s（懒测速，首次仍校准），避免定期打满 CPU
+  eq(auto.interval, 3600)
+  eq(auto.lazy, true)
   // 只保留有效成员
   const allNames = new Set([...doc.proxies.map(x => x.name), ...doc['proxy-groups'].map(g => g.name), 'DIRECT', 'REJECT', 'PASS'])
   for (const g of doc['proxy-groups']) for (const mem of g.proxies) ok(allNames.has(mem), '生成配置中存在悬空成员: ' + g.name + ' -> ' + mem)

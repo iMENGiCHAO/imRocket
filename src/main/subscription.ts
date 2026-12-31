@@ -156,12 +156,9 @@ function loadSubsCore(insideLock: boolean): Subscription[] {
   try {
     const parsed = JSON.parse(raw)
     if (!Array.isArray(parsed)) throw new Error('订阅数据不是数组')
-    // 一次性迁移：免费节点池已下线，读盘时清掉旧版内置的 free-pool 订阅，避免旧池失效节点继续参与配置生成与智能选优
-    const kept = (parsed as Subscription[]).filter((x: any) => !(x && (x.id === 'free-pool' || x.name === '免费节点池')))
-    if (kept.length !== parsed.length) {
-      try { writeFileAtomic(file, JSON.stringify(kept, null, 2) + '\n') } catch { /* 迁移落盘失败不阻断读取 */ }
-    }
-    return kept
+    // 一次性迁移：旧版内置节点池已下线，只按稳定 id 过滤旧内置订阅，避免误删用户自建的同名订阅。
+    // 落盘统一走 migrateLegacySubscriptions()（文件锁内），读盘函数不再绕过锁直接改写文件。
+    return (parsed as Subscription[]).filter((x: any) => !(x && x.id === 'free-pool'))
   } catch (e: any) {
     // 保留损坏现场供排查，再尝试从上一份完整备份恢复
     try {
@@ -195,6 +192,43 @@ function loadSubsCore(insideLock: boolean): Subscription[] {
 
 export function loadSubs(): Subscription[] {
   return loadSubsCore(false)
+}
+
+/** 启动迁移：在 subscriptions.lock 内移除旧版内置订阅，并清掉旧配置备份，避免旧节点残留或绕过锁写盘。返回是否发生迁移。 */
+export function migrateLegacySubscriptions(): boolean {
+  let raw = ''
+  try {
+    raw = fs.readFileSync(subFile(), 'utf-8')
+  } catch {
+    return false
+  }
+  let hasLegacy = false
+  try {
+    const parsed = JSON.parse(raw)
+    hasLegacy = Array.isArray(parsed) && parsed.some((x: any) => x && x.id === 'free-pool')
+  } catch {
+    return false
+  }
+  if (!hasLegacy) return false
+  return withFileLock(subsLockFile(), () => {
+    let latest: any[] = []
+    try {
+      const parsed = JSON.parse(fs.readFileSync(subFile(), 'utf-8'))
+      if (!Array.isArray(parsed)) return false
+      latest = parsed
+    } catch {
+      return false
+    }
+    if (!latest.some((x: any) => x && x.id === 'free-pool')) return false
+    const kept = latest.filter((x: any) => !(x && x.id === 'free-pool'))
+    saveSubsLocked(kept)
+    // 旧配置与备份可能仍含已移除节点，下一次重建前删掉，避免被重新读回或保留在 .bak 里
+    const dir = path.dirname(subFile())
+    for (const name of ['config.yaml', 'config.json', 'config.yaml.bak', 'config.json.bak', 'config-direct.yaml', 'config-direct.json']) {
+      try { fs.unlinkSync(path.join(dir, name)) } catch { /* 不存在时忽略 */ }
+    }
+    return true
+  })
 }
 
 function saveSubsLocked(s: Subscription[]): void {
@@ -2380,7 +2414,7 @@ export function buildDnsConfig(settings: any): any {
   const respectRules = dnsIn.respectRules === true
   const enhancedMode = dnsIn.enhancedMode || 'fake-ip'
   // respect-rules + fake-ip 模式下，境外 DoH fallback（cloudflare-dns.com / dns.google）会被规则送进代理组；
-  // 一旦当前节点较慢或免费节点失效，每次回退解析都要等 4-8 秒超时，TUN 首包访问被明显拖慢并刷大量重试日志。
+  // 一旦当前节点较慢或失效，每次回退解析都要等 4-8 秒超时，TUN 首包访问被明显拖慢并刷大量重试日志。
   // fake-ip 下代理连接本身按域名交给远端解析，本地不依赖境外 fallback；仅在 fake-ip + respect-rules 时剔除这两个境外回退地址。
   const fallbackRaw = pick('fallback', ['https://cloudflare-dns.com/dns-query', 'https://dns.google/dns-query'])
   const fallback = (respectRules && enhancedMode === 'fake-ip')
@@ -2664,7 +2698,7 @@ export function buildConfig(allProxies: any[], subRules: string[], settings: any
       gg.interval = g.interval || testInterval
       gg.tolerance = settings.gentlePolicy === false ? 0 : (typeof g.tolerance === 'number' ? g.tolerance : testTolerance)
       gg.lazy = g.lazy !== false
-      // 健康检查超时默认 5s，免费/失效节点会让首次测速拖到几分钟；1.2s 对可用节点足够，失效节点尽快失败
+      // 健康检查超时默认 5s，失效节点会让首次测速拖到几分钟；1.2s 对可用节点足够，失效节点尽快失败
       gg.timeout = Math.min(Number(g.timeout) > 0 ? Number(g.timeout) : 5000, 1200)
     }
     customGroups.push(gg)
@@ -2733,8 +2767,8 @@ export function buildConfig(allProxies: any[], subRules: string[], settings: any
   const pinnedRaw = typeof (settings as any).pinnedNode === 'string' ? String((settings as any).pinnedNode).trim() : ''
   const manualPin = !!pinnedRaw && names.includes(pinnedRaw)
   const simpleMode = !!settings.simpleMode && !smartPick && !manualPin
-  // mihomo 的懒测速组在启动时仍会对全部成员做一次健康检查：免费池上千节点会让内核占满 CPU 数分钟；
-  // 自动选择组只保留最多 120 个候选（优先非免费池节点），其余节点仍保留在 PROXY 选择组里可手动切换。
+  // mihomo 的懒测速组在启动时仍会对全部成员做一次健康检查：订阅节点很多时会让内核占满 CPU 数分钟；
+  // 自动选择组只保留最多 48 个候选（优先近期实测健康且延迟低的节点），其余节点仍保留在 PROXY 选择组里可手动切换。
   const autoNames = (() => {
     const cap = 48
     // 重型协议（WireGuard/MASQUE）握手慢、失败时内核会反复重试占 CPU，不放进自动测速组，仍保留在 PROXY 里可手选
@@ -2754,9 +2788,7 @@ export function buildConfig(allProxies: any[], subRules: string[], settings: any
     const seen = new Set<string>()
     const add = (n: string) => { if (!seen.has(n) && chosen.length < cap) { seen.add(n); chosen.push(n) } }
     good.forEach(add)
-    // 其次补轻量 HTTP/SOCKS 节点（测速快、失败即断），再补其它普通节点
-    pool.filter((n) => /^免费·(http|socks5)-node/.test(n)).forEach(add)
-    pool.filter((n) => String(n).startsWith('免费·')).forEach(add)
+    // 质量数据不足时按原顺序补齐，不按节点名称前缀做特殊优待
     pool.forEach(add)
     return chosen.length ? chosen : names.slice(0, cap)
   })()

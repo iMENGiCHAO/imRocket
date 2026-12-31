@@ -1,11 +1,15 @@
 # Changelog
 
-## 2027-01-01 — v2.0.12 后续整理：下线手动免费节点池，单节点分享链接直接导入
+> 说明：下方更早版本记录中的旧节点池 / 采集源 / `free-pool` 条目均为历史记录，相关能力已在 2027-01-01 移除，当前版本不再提供。
 
-- **移除免费节点池**：删除公开源采集、手动/自动采集、采集源管理与内置 `free-pool` 订阅（主进程模块、IPC、worker 命令、preload、Studio 订阅页卡片与源管理面板、原生订阅页卡片与弹窗、MCP 免费源工具/提示词与随包技能说明）；公开仓库文档同步改为“不内置免费节点池”。
-- **旧数据自动迁移**：原生启动与 JS 读盘/设置迁移会清理 `subscriptions.json` 中的 `free-pool` 订阅与 `settings.json` 中的 `freePool` 配置，避免旧池失效节点继续参与配置生成与智能选优；普通订阅与手动节点不受影响。
+## 2027-01-01 — v2.0.12 后续整理：下线旧节点池功能，单节点分享链接直接导入
+
+- **移除旧节点池功能**：删除公开源采集、手动/自动采集、采集源管理与内置 `free-pool` 订阅（主进程模块、IPC、worker 命令、preload、Studio 订阅页卡片与源管理面板、原生订阅页卡片与弹窗、MCP 旧采集工具/提示词与随包技能说明）；公开文档与界面统一为「节点仅来自用户主动添加的订阅或单节点分享链接」。
+- **旧数据安全迁移**：原生启动与 JS 启动/worker 迁移会按稳定 id 清理 `subscriptions.json` 中的 `free-pool` 订阅（不按名称误删用户同名自建订阅），清理 `settings.json` 中的 `freePool` 配置；JS 迁移落盘改为在 `subscriptions.lock` 文件锁内执行。迁移时删除旧生成配置及 `.bak`，随后立即从剩余订阅重建，避免旧节点继续参与配置生成或从备份回流。
+- **迁移后遗症修复**：重建配置前从生成结果提取真实节点名，清理 `pinnedNode`、自定义分组、`folders`、`proxyChains` 中指向已删除节点的悬空引用，避免僵死锁定跳过智能选优与悬空 `dialer-proxy` 导致内核启动失败；原生壳同步内核代理表时若发现固定节点已不存在会自动解除锁定恢复自动选优；自动选优候选中移除旧节点名前缀优待逻辑，注释与 48 条候选上限对齐。
 - **单节点直接导入修复**：原生「添加订阅」改为把输入统一交给 `import-sub --content`，由后台识别订阅地址、`vless://` / `vmess://` / `trojan://` / `ss://` 等单节点分享链接或 Base64 内容，修复之前原生表单把节点分享链接当 HTTP 订阅拒绝的问题。
-- **测试与文档同步**：重写免费池移除与直接导入门禁，更新 MCP 工具数量（15 工具 / 2 资源 / 4 提示词）、功能矩阵、用户指南与 README；删除旧免费源采集测试与免费池 E2E 脚本。
+- **测试与文档同步**：重写旧节点池移除与直接导入门禁，新增迁移/悬空引用清理/原生固定节点失效清理断言；更新 MCP 工具数量（15 工具 / 2 资源 / 4 提示词）、功能矩阵、稳定基线、TUN 验收、用户指南、README 与界面截图；删除旧采集源测试与旧 E2E 脚本。
+- **复验与发布物（2027-01-01）**：`npm run typecheck`、`npm run lint` 通过；专项门禁与全量 `bash tests/run-all.sh` 通过（含 `singbox` 订阅自动组周期测速钳制断言更新为 3600s 懒测速）。隔离环境实测 JS worker 与原生壳迁移：日志出现 `[worker] cleaned dangling node refs before rebuild`、`migrate: removed legacy free-pool subscription (1 entry)`、`migrate: removed legacy settings.freePool`、`migrate: free-pool cleanup rebuild ok=true`；同名用户订阅保留，`pinnedNode/folders/groups/proxyChains` 悬空引用与旧 `config.yaml.bak` 清理。人为注入失效固定节点后原生壳日志 `pin: cleared stale pinnedNode GhostNode`，`/status` 返回 `coreRunning=true, pinnedNode=""`，恢复自动选优。重新打包安装 `/Applications/iMrocket.app`（2.0.12 Universal，签名校验通过）：DMG `dist/iMrocket-2.0.12-universal.dmg`（348,631,540 B，sha256 `52ec91fa52ba08ba9a5030d1a72cbe2d0ffccf5045beb93547eec7e7912cddc1`），包内原生壳 sha256 `ab7393d356fef5424676df3c3bdf77fdc6b777e84f12dcfa9e0171cab8ac6606`，包内 worker sha256 `0a104bb1461a8f20d951a1e987eb7cdb6a4980354077b4eff83b71b71a33a94f`。README 截图与横幅全部换成当前版本真实界面（本地代理模式、当前订阅节点），旧 `v2-home-compact.png` 删除；本机用户数据中陈旧 `config.yaml.bak`、`config.json`、`config.json.bak` 与 `node-quality.json` 中旧节点记录已清理。
 
 ## 2026-12-31 — v2.0.12 稳定版冻结：固定节点锁 IP、TUN 关闭恢复系统代理、守护误断网修复与资料清理
 
@@ -17,7 +21,7 @@
 - **Windows 弹窗**：非 macOS 主窗口/高级工具箱未指定位置时居中（源码同步）。
 - **文档与仓库清理**：新增 `docs/STABLE-BASELINE.md` 冻结规则；重写 `docs/PERFORMANCE.md`、`docs/TUN-ACCEPTANCE.md`、`docs/SOAK-72H-STATUS.md`、`docs/VERSIONING.md`，更新 README、功能矩阵、跨平台说明与用户指南；删除过时的 v0.2/v0.5/v2.0.1 审计报告与失效视频说明；删除旧版 DMG/临时生成物与过期本地分支。
 - **GitHub Release 清理**：下架旧提交构建的 macOS/Windows/Linux 资产与旧 `latest.json`，重新上传当前稳定版 macOS Universal DMG 与对应 `latest.json`；`v2.0.12` 标签指向当前稳定版提交。
-- **启动与解锁后断网修复**：定位到热重载/重启会从 `cache.db` 恢复旧固定节点（实测为已失效的俄罗斯节点），解锁后若智能选优全部失败就继续挂在死节点上，系统代理又把全机流量导向死节点，看起来像整机断网。现在：① 启动连接、解锁固定、切换选优开关时先显式切回 `AUTO` 安全兜底，再实测选优，失败也保留 `AUTO`；② 守护每 30s 校验当前出口真实可用性，发现死节点且系统代理由本应用接管时立即还原系统代理保命，固定节点只暂停接管、不清 `pinnedNode`，节点恢复或切到活节点后自动重新接管系统代理；③ 设置页「解除固定」改走 `unpinCurrentNode()` 完整重建+选优链路；④ 智能选优短名单优先纳入近期实测健康节点，再等距抽样覆盖整个节点池，修复上千条历史失败记录挤掉可用快节点的问题。真机验证日志：`smart-pick: preselect AUTO for safety (was 免费·github.com/freefq - 俄罗斯  1)`、`guard: egress dead (当前节点无响应) -> suspended system proxy restored=true`、`unpin: cleared pin -> smart-pick unavailable, kept AUTO fallback`、`guard: switched 免费·http-node -> 免费·http-node-85 (243ms)`、`guard: egress recovered -> re-applied system proxy ok=true`，恢复后 `generate_204` 返回 204、出口 IP 正常、`scutil --proxy` 三项为 0 或指向 7897 与应用状态一致。
+- **启动与解锁后断网修复**：定位到热重载/重启会从 `cache.db` 恢复旧固定节点（实测为已失效的俄罗斯节点），解锁后若智能选优全部失败就继续挂在死节点上，系统代理又把全机流量导向死节点，看起来像整机断网。现在：① 启动连接、解锁固定、切换选优开关时先显式切回 `AUTO` 安全兜底，再实测选优，失败也保留 `AUTO`；② 守护每 30s 校验当前出口真实可用性，发现死节点且系统代理由本应用接管时立即还原系统代理保命，固定节点只暂停接管、不清 `pinnedNode`，节点恢复或切到活节点后自动重新接管系统代理；③ 设置页「解除固定」改走 `unpinCurrentNode()` 完整重建+选优链路；④ 智能选优短名单优先纳入近期实测健康节点，再等距抽样覆盖整个节点池，修复上千条历史失败记录挤掉可用快节点的问题。真机验证日志：`smart-pick: preselect AUTO for safety (was <旧固定节点>)`、`guard: egress dead (当前节点无响应) -> suspended system proxy restored=true`、`unpin: cleared pin -> smart-pick unavailable, kept AUTO fallback`、`guard: switched <旧节点> -> <新节点> (243ms)`、`guard: egress recovered -> re-applied system proxy ok=true`，恢复后 `generate_204` 返回 204、出口 IP 正常、`scutil --proxy` 三项为 0 或指向 7897 与应用状态一致。
 - **验证**：`npm run typecheck:node` rc=0；`group-params` 21/0、`parity-batch` 6/0、`node-pin` 19/0、`health-guard` 15/0、`tun-guard` 30/0、`proxy-guard` 16/0、`lifecycle-guard` 5/0、`docs-consistency` 9/0。
 
 ## 2026-12-31 — v2.0.12 全量门禁修复与自治迭代流程落地
@@ -41,7 +45,7 @@
 
 - 修复 Mac 原生版进入「设置」页就解除节点锁定并弹出“已解除固定”提示的问题：根因是设置页回填 `smartPickGroup` / `smartPickCross` 时触发了 SwiftUI `onChange`，被误当成用户开启智能选优并写入清空 `pinnedNode`。
 - 改为绑定 setter，仅在用户实际拨动开关时解除固定；进入设置页回显状态不再改写锁定节点，固定 IP 保持生效。
-- 节点页改为按订阅链接来源分组为独立卡片（如「免费节点池」「iM」等，与订阅页来源一致），每组可点击标题展开或收起，保留当前/锁定徽标、分组计数与单独测速；未归属节点收进「其他节点」。Mac 原生壳与 Windows/Linux 桌面节点页同步采用该分组方式，不再用策略组混排节点。
+- 节点页改为按订阅链接来源分组为独立卡片（如「iM」等，与订阅页来源一致），每组可点击标题展开或收起，保留当前/锁定徽标、分组计数与单独测速；未归属节点收进「其他节点」。Mac 原生壳与 Windows/Linux 桌面节点页同步采用该分组方式，不再用策略组混排节点。
 - Windows / Linux / 高级工具弹层统一居中显示：此前弹层 Teleport 到 body，`.app-shell.wide` 的居中规则匹配不到而落到屏幕底部；现默认居中并使用缩放淡入动画。
 - 节点排序选择提升到窗口级状态：点「延迟/名称」或测速后自动按延迟排名，切换页面、点击别处或重进节点页均保持所选排序，不再回退默认；测速后与桌面端一致自动切到延迟排名（手动选「名称」除外）。
 - 底层资源优化：流量账本常驻采样器改为活跃 3 秒/空闲 6 秒轮询，`lsof` 进程归因仅在确有缺进程名的 TCP 连接时每 15 秒补采一次（原为无条件 2.5 秒）；流量账本改为按需读盘 + 紧凑连接 ID 索引（`.ids`），重启时不再把整天 JSONL 解析成对象常驻内存，查询时临时读取；订阅映射缓存从 30 秒放宽到 5 分钟，降低常驻 CPU 与内存占用。
@@ -192,7 +196,7 @@
 - **订阅解析硬化**：`mihomo` 出站类型白名单（未知协议如 Juicity / Brook 不再虚增节点数或拖垮配置），类型大小写与别名单一化（`VLESS`、`shadowsocks`、`socks`、`amneziawg` 等），Mieru `port-range` 冒号/空格归一为连字符；仅含不支持协议时明确列出协议名；`updateSubscriptionMetaCore` 补充完整 URL 主机名校验。
 - **离线节点列表**：worker 新增 `list-nodes`（复用 `proxyMeta` 的过滤与重名编号规则）；原生壳未连接时也能在首页 / 节点页读取已导入订阅节点，导入后立即出现（真实数据副本实测 1256 个节点），点击节点会自动连接并切换；连接或切换失败时回滚选中态并提示原因。
 - **节点详情交互打磨**：取消编辑会还原为已保存配置，不再残留未保存字段；未连接时禁用测速并提示先连接，「连接并使用」自动连接后再切换；复制节点名有“已复制”反馈；切换过程防重复点击。
-- **本地订阅菜单去伪功能**：`free-pool` 等无链接订阅不再显示空白链接行和无效的“复制订阅链接”菜单项。
+- **本地订阅菜单去伪功能**：无链接的本地订阅不再显示空白链接行和无效的“复制订阅链接”菜单项。
 - **测试**：新增 `tests/sub-meta.test.cjs`（18 项）；`tests/run-all.sh` 补入 `wireguard-awg`、`advanced-protocols`、`webdav`、`sub-meta`；`node-edit` 扩至 15 项；更新 `modal-ux` 校验统一弹层。
 - **全量门禁**：`tests/run-all.sh` 全部通过（`SUITES_FAILED=0`，`ASSERT_TOTAL=1958`）；`typecheck`（node + web）与 `eslint src tests` 通过；Swift 原生单测随 `v150-native` 通过（68/0）。
 

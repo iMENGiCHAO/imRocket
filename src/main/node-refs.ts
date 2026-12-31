@@ -69,3 +69,44 @@ export function syncSettingsNodeRefs(
   }
   st.proxyChains = nextChains
 }
+
+/** 清掉 settings 中指向已不存在节点的悬空引用（pinnedNode / folders / groups.members / proxyChains）。
+ *  validNodeNames 应为当前配置里真实存在的节点名集合；返回是否发生改动。
+ *  用于旧节点池迁移、订阅删减节点后的启动清理，避免僵死锁定与悬空 dialer-proxy 导致内核起不来。 */
+export function pruneDanglingSettingsNodeRefs(st: any, validNodeNames: Set<string>): boolean {
+  if (!st || typeof st !== 'object') return false
+  const snapshot = () => JSON.stringify([st.pinnedNode || '', st.folders || [], (st.groups || []).map((g: any) => g && g.members), st.proxyChains || {}])
+  const before = snapshot()
+  if (typeof st.pinnedNode === 'string' && st.pinnedNode.trim() && !validNodeNames.has(st.pinnedNode.trim())) {
+    st.pinnedNode = ''
+  }
+  const groupNames = new Set<string>()
+  if (Array.isArray(st.groups)) {
+    for (const g of st.groups) { if (g && typeof g.name === 'string' && g.name) groupNames.add(g.name) }
+  }
+  const memberAllowed = new Set<string>(validNodeNames)
+  for (const n of groupNames) memberAllowed.add(n)
+  for (const n of ['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'COMPATIBLE', 'PROXY', 'AUTO', 'GLOBAL']) memberAllowed.add(n)
+  const deleted = new Set<string>()
+  if (Array.isArray(st.folders)) {
+    for (const f of st.folders) {
+      for (const n of (f && Array.isArray(f.names) ? f.names : [])) {
+        if (!validNodeNames.has(String(n))) deleted.add(String(n))
+      }
+    }
+  }
+  if (Array.isArray(st.groups)) {
+    for (const g of st.groups) {
+      for (const m of (g && Array.isArray(g.members) ? g.members : [])) {
+        if (!memberAllowed.has(String(m))) deleted.add(String(m))
+      }
+    }
+  }
+  const chains = st.proxyChains && typeof st.proxyChains === 'object' ? st.proxyChains : {}
+  for (const [k, v] of Object.entries(chains)) {
+    if (!validNodeNames.has(String(k))) deleted.add(String(k))
+    if (!validNodeNames.has(String(v))) deleted.add(String(v))
+  }
+  if (deleted.size) syncSettingsNodeRefs(st, null, deleted)
+  return snapshot() !== before
+}

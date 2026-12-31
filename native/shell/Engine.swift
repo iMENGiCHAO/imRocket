@@ -71,7 +71,7 @@ final class NativeEngine: NSObject, ObservableObject {
     private let metricsQueue = DispatchQueue(label: "imrocket.metrics", qos: .utility)
     /// 30 秒守卫的网络探测队列（探测在后台，结果回引擎队列落地）
     private let guardQueue = DispatchQueue(label: "imrocket.guard", qos: .utility)
-    /// 长 worker 任务（订阅更新/免费池/导入/测试源）与快速常驻 worker 分离，互不阻塞
+    /// 长 worker 任务（订阅更新/导入/导出/测速）与快速常驻 worker 分离，互不阻塞
     private let slowWorkerQueue = DispatchQueue(label: "imrocket.worker.slow", qos: .userInitiated)
     private let fastWorkerQueue = DispatchQueue(label: "imrocket.worker.fast", qos: .userInitiated)
     private let workerWriteLock = NSLock()
@@ -547,16 +547,15 @@ final class NativeEngine: NSObject, ObservableObject {
 
     // MARK: - 生命周期与定时器
 
-    /// 一次性迁移：免费节点池已下线，清掉旧版本写入的内置订阅（id=free-pool / 名称=免费节点池）与 settings.freePool 配置，
-    /// 避免旧池里的失效节点继续参与配置生成与智能选优；用户手动添加的普通订阅与节点不受影响。
+    /// 一次性迁移：清掉旧版本内置的节点池订阅（仅按稳定 id=free-pool 识别，不误删用户同名自建订阅）
+    /// 与 settings.freePool 配置；同时删除可能含旧节点的生成配置与备份，随后从剩余订阅重建。
     private func purgeLegacyFreePoolData() -> Bool {
         var changed = false
         let subsPath = userData + "/subscriptions.json"
         let subs = JSONFile.readArray(subsPath)
         let kept = subs.filter { item in
             let id = String((item["id"] as? String) ?? "")
-            let name = String((item["name"] as? String) ?? "")
-            return id != "free-pool" && name != "免费节点池"
+            return id != "free-pool"
         }
         if kept.count != subs.count {
             if JSONFile.write(subsPath, kept) {
@@ -585,10 +584,18 @@ final class NativeEngine: NSObject, ObservableObject {
         // 单实例锁在 applicationWillFinishLaunching 中已提前获取
         if lockFD < 0 { _ = acquireInstanceLock() }
         let migratedFreePool = purgeLegacyFreePoolData()
-        // 旧免费池清理后立即从剩余订阅重建配置，绝不能让含旧池节点（含已失效节点）的 config.yaml 继续被拉起内核使用
+        // 旧节点池清理后删除旧生成配置与备份并立即从剩余订阅重建，绝不能让含旧池节点的配置继续被拉起内核使用
         if migratedFreePool {
+            for name in ["config.yaml", "config.json", "config.yaml.bak", "config.json.bak", "config-direct.yaml", "config-direct.json"] {
+                try? FileManager.default.removeItem(atPath: userData + "/" + name)
+            }
             let rebuilt = runWorkerWrite(["rebuild"], timeout: 90)
             AppLog.log("migrate: free-pool cleanup rebuild ok=\(rebuilt)")
+            if !rebuilt {
+                // 重建失败时保留已删除旧配置的状态：后续连接会再次尝试重建，不会带着旧节点池配置启动
+                invalidateSettingsCache()
+                AppLog.log("migrate: rebuild failed after legacy cleanup; stale config removed")
+            }
         }
         lock.lock()
         let s = settings()
@@ -1618,6 +1625,17 @@ final class NativeEngine: NSObject, ObservableObject {
         }
         if let p = ControllerHTTP.jsonObject("GET", "/proxies", timeout: 6) {
             let dict = p["proxies"] as? [String: Any] ?? [:]
+            // 固定节点若已不存在（如旧订阅被删/节点改名），清掉僵死锁定，恢复自动选优，避免智能选优被永久跳过
+            let pin = ((settings()["pinnedNode"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !pin.isEmpty {
+                let info = dict[pin] as? [String: Any]
+                let ptype = String((info?["type"] as? String) ?? "")
+                let exists = info != nil && !proxyGroupTypes.contains(ptype) && !proxySpecialNames.contains(pin)
+                if !exists {
+                    _ = updateSettings(["pinnedNode": ""])
+                    AppLog.log("pin: cleared stale pinnedNode \(pin)")
+                }
+            }
             let gName = selectorGroupName(proxies: dict)
             let grp = dict[gName] as? [String: Any] ?? [:]
             let now = (grp["now"] as? String) ?? ""
@@ -3576,7 +3594,7 @@ final class NativeEngine: NSObject, ObservableObject {
         return ns.substring(with: m.range(at: 2)) == "MB" ? v * 1024 : v
     }
 
-    /// 节点池可能有上千个免费节点，逐个测速要一分钟；先按近期实测延迟与自带速度挑出最有希望的一批（几十个）再实测
+    /// 订阅可能有上千个节点，逐个测速要一分钟；先按近期实测延迟与自带速度挑出最有希望的一批（几十个）再实测
     private func shortlistPickCandidates(_ names: [String], limit: Int) -> [String] {
         if names.count <= limit { return names }
         let now = Date().timeIntervalSince1970
@@ -3586,7 +3604,7 @@ final class NativeEngine: NSObject, ObservableObject {
         let scorer = nodeQualitySnapshot()
         // 1) 明确健康的节点（近期实测成功且延迟合理 / 10 分钟内刚测通）必须优先入围，
         //    不能被上千条历史失败记录按分数挤掉；2) 其余名额按等距抽样覆盖整个节点池，
-        //    避免短名单永远落在节点列表开头同一批免费节点上、漏掉后面订阅里真正可用的快节点。
+        //    避免短名单永远落在节点列表开头同一批节点上、漏掉后面订阅里真正可用的快节点。
         var healthy: [(String, Double)] = []
         var healthySet = Set<String>()
         for n in names {
@@ -3789,7 +3807,7 @@ final class NativeEngine: NSObject, ObservableObject {
             if candidates.isEmpty { candidates = allLeaves }
         }
         if candidates.isEmpty { return (false, "", -1) }
-        // 千节点免费池先做候选短名单，避免一次选优耗时一分钟；跨组合并时给每个分组都留名额
+        // 千节点订阅先做候选短名单，避免一次选优耗时一分钟；跨组合并时给每个分组都留名额
         // 后台自动选优只测更短的候选名单（12 个），进一步减少 CPU 与测速风暴
         let pickLimit = autoMode ? 12 : (crossMode ? 48 : 32)
         if candidates.count > pickLimit {

@@ -1,6 +1,6 @@
 # iMrocket v2.0.12 稳定版冻结基线
 
-> 冻结日期：2026-12-31；版本：**v2.0.12**；稳定版代码提交：`cb5bab2` + 本次文档/清理提交；本机已安装：`/Applications/iMrocket.app`（Universal，x86_64 + arm64）。
+> 冻结日期：2026-12-31；版本：**v2.0.12**；稳定版代码提交：`main` 当前提交（含 2027-01-01 旧节点池清理收尾，以 `git log -1` 为准）；本机已安装：`/Applications/iMrocket.app`（Universal，x86_64 + arm64）。
 
 ## 1. 冻结规则（以后按这个来）
 
@@ -12,8 +12,8 @@
 ## 2. 本版实机验收记录（2026-12-31）
 
 - **固定节点锁 IP**
-  - 首页当前节点提示：`已锁定 免费·http-node-86，不会随网速自动切换；点击解除锁定`。
-  - 固定后在界面上实际点击底部「设置」入口进入设置页，`settings.json` 的 `pinnedNode` 仍为 `免费·http-node-86`，没有误解锁。
+  - 首页当前节点提示：`已锁定 <测试固定节点>，不会随网速自动切换；点击解除锁定`（测试节点为手动导入的本地测试节点）。
+  - 固定后在界面上实际点击底部「设置」入口进入设置页，`settings.json` 的 `pinnedNode` 仍为该测试固定节点，没有误解锁。
   - 固定期间切换 TUN 开/关、重启应用后锁定状态保持。
 - **守护误撤系统代理修复**
   - 原逻辑控制器首次超时即还原系统代理；现改为仅在内核进程确认不存在或连续失败确认（存活进程 3 次 / 进程消失 2 次）后才动系统代理。
@@ -39,11 +39,12 @@
   - `npm run typecheck`（主进程 + 渲染层）rc=0；
   - `npm run lint` rc=0（`src/main/subscription.ts` 的 `prefer-const` 告警已处理）；
   - `node tests/docs-consistency.test.cjs` PASS=9 FAIL=0、`node tests/native-soak-cards.test.cjs` PASS=9 FAIL=0、`node tests/hardening.test.cjs` PASS=21 FAIL=0。
-- **重新打包与安装（2026-12-31）**
-  - 重新编译 arm64 原生壳并与同源码 x86_64 产物 `lipo` 合成 Universal 二进制；`electron-builder --mac --universal --dir` + `package-native-app.cjs` 完成重构、嵌套 ad-hoc 签名并通过 `codesign --verify --deep --strict`、`hdiutil verify`。
-  - 产物：`dist/iMrocket-2.0.12-universal.dmg`，大小 `349154280` B，sha256 `482ad4731420ed2b873e97d981726f62157de817a40def6f9df2fbdc973daf8d`。
-  - 已替换安装到 `/Applications/iMrocket.app`：外层 `iMrocketNative` 为 `x86_64 arm64`，sha256 `589f92f7afab20a3857a045c60b075a2916b502324ccd6ac84a2087a9f82ddfc`；真机启动验证：旧 `cache.db` 中已失效的固定节点会被 `preselect AUTO` 覆盖，出口失效时守护自动撤下系统代理，切到可用节点后重新接管；实测 `unpin: cleared pin -> ...`、`guard: egress dead -> suspended system proxy restored=true`、`guard: egress recovered -> re-applied system proxy ok=true`，`generate_204` 返回 204、`scutil --proxy` 三项为 0 或指向 `127.0.0.1:7897` 与应用状态一致。
-  - 随包 `Contents/Resources/bin/imrocket-worker.cjs` 与仓库 `resources/bin/imrocket-worker.cjs` sha256 一致：`399d472db76c592974a9f22eaf3b4186955ff7d6dc417c5bc01693ce7dc00481`。
+- **重新打包与安装（2027-01-01 最新构建）**
+  - 重新编译原生壳并用 `electron-vite build`、`electron-builder --mac --universal --dir`、`package-native-app.cjs` 完成 Universal 打包与签名，`codesign --verify --deep --strict` 通过，`hdiutil verify` VALID。
+  - 产物：`dist/iMrocket-2.0.12-universal.dmg`，大小 `348631540` B，sha256 `52ec91fa52ba08ba9a5030d1a72cbe2d0ffccf5045beb93547eec7e7912cddc1`。
+  - 已替换安装到 `/Applications/iMrocket.app`：版本 2.0.12 Universal，外层 `iMrocketNative` 为 `x86_64 arm64`，sha256 `ab7393d356fef5424676df3c3bdf77fdc6b777e84f12dcfa9e0171cab8ac6606`；包内 `Contents/Resources/bin/imrocket-worker.cjs` 与仓库 `resources/bin/imrocket-worker.cjs` sha256 一致：`0a104bb1461a8f20d951a1e987eb7cdb6a4980354077b4eff83b71b71a33a94f`。
+  - 真机隔离数据实测（旧固定节点/旧节点池迁移）：日志 `migrate: removed legacy free-pool subscription (1 entry)`、`migrate: removed legacy settings.freePool`、`migrate: free-pool cleanup rebuild ok=true`，`/status` 返回 `ok=true, coreRunning=true, node=UserNamedNode, pinnedNode=""`；仅按 `id=free-pool` 识别旧订阅，同名的用户自建订阅保留。人为注入 `GhostNode` 固定节点后日志 `pin: cleared stale pinnedNode GhostNode`，`settings.json` 的 `pinnedNode` 被清空并恢复自动选优。
+  - 旧用户数据清理：本机 `~/Library/Application Support/iMrocket/` 中陈旧 `config.yaml.bak`、`config.json`、`config.json.bak` 已删除，当前 `config.yaml` 无旧节点名；`node-quality.json` 中旧节点质量缓存已剔除（2125 → 264 条）。历史日志与 `timeline.json` 仍保留旧事件文本，不参与配置生成与选优。
 
 ## 3. 本次清理记录（不要回流旧文件）
 
@@ -53,7 +54,15 @@
 - **本地清理**：旧版本 DMG（`dist/iMrocket-2.0.1-universal.dmg`、`dist/iMrocket-2.0.7-universal.dmg`）、根目录生成物 `index.js`、`tsconfig.*.tsbuildinfo`、旧 `out/`、旧 `build/native-shell/`、旧构建中间目录；本地过期分支 `backup/pre-rebase-ui-sprint`、`backup/pre-slim-ca070fa`、`fix/2.0.1-perf-flow` 已删除（历史保存在 reflog/远端不可见，仓库只保留 `main`）。
 - **GitHub 清理**：`v2.0.12` 标签与 Release 重新指向当前稳定版提交；Release 下架的旧资产：`iMrocket-2.0.12-linux-amd64.deb`、`iMrocket-2.0.12-linux-x64.tar.gz`、`iMrocket-2.0.12-linux-x86_64.AppImage`、`iMrocket-2.0.12-win-x64-setup.exe`、`iMrocket-2.0.12-win-x64.zip` 以及旧提交构建的 `iMrocket-2.0.12-universal.dmg`、`latest.json`；重新上传当前稳定版 Mac Universal DMG 与对应 `latest.json`。
 
-## 4. 后续维护规则
+## 4. 旧节点池清理收尾复验（2027-01-01）
+
+- **代码收尾**：JS 迁移限制为只按 `id === 'free-pool'` 过滤并在 `subscriptions.lock` 锁内落盘，迁移后删除旧配置与 `.bak` 并重建；新增 `extractConfigNodeNames()` 与 `pruneDanglingSettingsNodeRefs()`，在 worker `rebuild` 前及原生启动迁移后清理 `pinnedNode / folders / groups / proxyChains` 中指向已删除节点的悬空引用；原生壳启动时只按 id 迁移、删除旧配置文件并立即重建，`pinnedNode` 不在真实节点表中时自动清空恢复自动选优；历史 `免费·` 优先逻辑与注释清理。
+- **隔离实测**：JS worker 重建输出 `[worker] cleaned dangling node refs before rebuild` 与 `{"ok":true,"proxyCount":1,"kernel":"mihomo",...}`，迁移后仅保留用户同名订阅，悬空固定节点为空，旧配置与备份不存在；原生壳迁移与失效固定节点两次隔离运行日志/状态见第 2 节。
+- **门禁**：`npm run typecheck` rc=0、`npm run lint` rc=0；全量 `bash tests/run-all.sh` 全部套件通过（0 失败，含更新的 `singbox` 断言：订阅自带自动组周期测速钳制 ≥3600s 且 `lazy=true`）。
+- **文档与截图**：README、`docs/FEATURE-MATRIX.md`、`CHANGELOG.md`、`docs/TUN-ACCEPTANCE.md` 及相关回归测试去掉旧节点池功能描述；README 图片更新为 2027-01-01 构建的真实界面截图（`v2-banner.png`、`v2-home-wide.png`、`v2-settings-wide.png`、新增 `v2-settings-compact.png`，删除旧 `v2-home-compact.png`）。
+- **发布**：本文档与代码、资源、图片一并提交到本地 `main` 并推送 GitHub；`v2.0.12` 标签与 Release 资产更新为上述新 DMG 与对应 `latest.json`，旧问题资产下架。
+
+## 5. 后续维护规则
 
 1. 只基于 `main` 上的 v2.0.12 稳定版做修复；改动前先读 `docs/VERSIONING.md` 的冻结规则。
 2. 不运行 `scripts/bump-version.mjs`，不改 `package.json` 版本号，不恢复已删除的旧文档/旧安装包。

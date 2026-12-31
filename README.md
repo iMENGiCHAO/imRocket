@@ -43,21 +43,21 @@
 ## 界面预览
 
 <p align="center">
-  <img src="docs/images/v2-home-wide.png" width="780" alt="iMrocket 2.0.12 宽屏首页：已连接 TUN 增强、实时速率曲线、出口 IP 与节点服务列表">
-  <br><sub><b>宽屏首页</b> — 已连接 · TUN 增强，实时上下行速率与曲线、出口 IP、当前节点与服务列表；左侧栏在首页 / 节点 / 连接 / 订阅 / 设置之间切换</sub>
+  <img src="docs/images/v2-home-wide.png" width="780" alt="iMrocket 2.0.12 宽屏首页：本地代理已连接、实时速率曲线、当前节点与所有分组最快的 6 条节点">
+  <br><sub><b>宽屏首页</b> — 已连接（本地代理模式）、实时上下行速率、当前节点与「最快 6」列表（从全部策略组汇总并按延迟排序）；左侧栏在首页 / 节点 / 连接 / 订阅 / 设置之间切换</sub>
 </p>
 
 <p align="center">
-  <img src="docs/images/v2-home-compact.png" width="300" alt="iMrocket 2.0.12 紧凑窗口首页">
-  <br><sub><b>紧凑窗口</b> — 480×719 手机比例布局，底部胶囊导航；连接状态、当前节点、出口 IP 与 TUN 状态一屏可见</sub>
+  <img src="docs/images/v2-settings-compact.png" width="300" alt="iMrocket 2.0.12 紧凑窗口设置页">
+  <br><sub><b>紧凑窗口</b> — 手机比例布局与底部胶囊导航；系统代理、TUN 网络栈、双内核切换与智能选优一屏可达</sub>
 </p>
 
 <p align="center">
-  <img src="docs/images/v2-settings-wide.png" width="760" alt="iMrocket 2.0.12 设置页：TUN 网络栈、内核切换、智能选优、外观与启动">
-  <br><sub><b>设置</b> — 系统代理与 TUN 增强、MIPS / gVisor / 系统网络栈、mihomo / sing-box 切换、组内与跨组智能选优、外观与启动项</sub>
+  <img src="docs/images/v2-settings-wide.png" width="760" alt="iMrocket 2.0.12 宽屏设置页：系统代理、TUN 网络栈、内核切换、智能选优、外观与启动">
+  <br><sub><b>设置</b> — 系统代理与 TUN 增强、混合 / MIPS / gVisor / 系统网络栈、mihomo / sing-box 切换、组内与跨组智能选优、外观与启动项</sub>
 </p>
 
-> 以上截图取自 macOS 原生版 v2.0.12 真机运行界面。Windows / Linux 源码沿用相同的侧栏结构、卡片层级与配色 token，并按各自平台能力显示 TUN / 系统代理开关（安装包待真机验收后发布）。
+> 以上截图取自 macOS 原生版 v2.0.12 真机运行界面与当前订阅的节点数据（本地代理模式，不修改系统代理）。Windows / Linux 源码沿用相同的侧栏结构、卡片层级与配色 token，并按各自平台能力显示 TUN / 系统代理开关（安装包待真机验收后发布）。
 
 ## 核心特性
 
@@ -74,7 +74,7 @@
 - **固定节点 / 智能优选**：手动选定节点后会固定当前出口 IP，不再自动跳转；首页当前节点后显示「已锁定」状态，只有用户显式解除后才恢复自动选优，进入设置页或重建配置不会误解锁。
 - **组内 / 跨组选优**：可单独启用组内选优，也可交叉启用跨组选优（相当于把各组节点合并后统一挑选更快节点），两种模式可同时运行。
 - **智能节点优选**：结合实时延迟与历史质量分（成功率、延迟 EWMA、时间衰减）选路，带滞回与双次确认，避免节点抖动时来回切换。
-- **订阅与单节点直接导入**：在「添加订阅 / 节点」粘贴订阅链接、`vless://` / `vmess://` / `trojan://` / `ss://` 等单节点分享链接或 Base64 内容即可入库；不内置需要逐条维护的公开免费节点池，旧版 `free-pool` 订阅与 `freePool` 配置会在升级启动时自动清理。
+- **订阅与单节点直接导入**：在「添加订阅 / 节点」粘贴订阅链接、`vless://` / `vmess://` / `trojan://` / `ss://` 等单节点分享链接或 Base64 内容即可直接入库；不提供公开节点采集或节点池，节点只来自用户主动添加的订阅与分享链接。
 - **订阅格式兼容**：自动识别 Clash / mihomo YAML、sing-box、V2Ray / Xray JSON、Surge、Quantumult X、Loon、SSD、多层 base64 与裸 URI；抓取遇 UA 拦截或 HTML 自动切换 UA 重试，失败保留旧节点。
 - **单节点详情与编辑**：可改名称、服务器、端口、凭据、TLS / SNI / UDP 并热重载；TLS 用 IP 且无 SNI 时给出告警并支持从节点名补全 SNI。
 
@@ -158,7 +158,7 @@ npx electron-builder --linux --x64 --config electron-builder.linux.yml --publish
 ## 安全与隐私
 
 - 代理密钥、节点配置与控制器密钥仅存储在本机用户目录（文件权限 0600）。
-- 不内置公开免费节点池：节点仅来自用户主动添加的订阅或单节点分享链接，未经验证的公开节点不会默认进入配置。
+- 不内置公开节点池或采集源：节点仅来自用户主动添加的订阅或单节点分享链接，应用不会自动抓取或注入未经验证的公开节点。
 - 本项目为独立开发的开源客户端，与任何第三方代理客户端官方均无关联。
 
 ## 文档导航

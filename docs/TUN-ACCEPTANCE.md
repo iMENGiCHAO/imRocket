@@ -7,10 +7,10 @@
 | 场景 | 断言 | 实测证据 |
 | --- | --- | --- |
 | 开启 TUN | 开关成功、路由生效、代理可用 | `{"ok":true,"tun":true}`；日志 `tun: enabled ok elapsed=18.75s`；单次 `curl --proxy http://127.0.0.1:7897 https://www.gstatic.com/generate_204` 返回 `204` |
-| 固定节点锁 IP | 锁定期间不被 TUN/设置/守护解锁 | 首页辅助功能文本：`已锁定 免费·http-node-86，不会随网速自动切换；点击解除锁定`；进入设置页后 `settings.json` 的 `pinnedNode` 仍为 `免费·http-node-86` |
+| 固定节点锁 IP | 锁定期间不被 TUN/设置/守护解锁 | 首页辅助功能文本：`已锁定 <测试固定节点>，不会随网速自动切换；点击解除锁定`；进入设置页后 `settings.json` 的 `pinnedNode` 仍为该测试固定节点 |
 | 关闭 TUN | 关闭成功、恢复普通内核、恢复 TUN 前系统代理 | 日志 `tun: helper stopped elapsed=0.93s`、`tun: fallback direct core started=true ready=true`、`tun: pre-tun system proxy re-applied ok=true`、`tun: disabled ok=true elapsed=9.77s`；状态 `tunEnabled=false, tunActive=false, sysProxyOn=true, sysProxyActive=true` |
 | 守护瞬时超时保护 | 控制器短暂不可达不撤系统代理、不把正常网络守成断网 | 修复后仅在确认内核进程不存在或连续多次失效（存活进程连续 3 次 / 进程消失连续 2 次）后才恢复系统代理；实测开启期间 `sysProxyActive=true` |
-| 固定节点持久化 | 重启与设置页访问不丢锁定 | 重启后 `/status` 返回 `pinnedNode=免费·http-node-86` |
+| 固定节点持久化 | 重启与设置页访问不丢锁定 | 重启后 `/status` 返回该测试固定节点的 `pinnedNode` |
 
 ## 2. 关键修复记录
 

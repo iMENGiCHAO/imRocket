@@ -5,10 +5,10 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { loadSettings, updateSettings } from '../main/store'
-import { loadSubs, updateSubs, proxyMeta, parseSubscriptionText, applySubFilter } from '../main/subscription'
+import { loadSubs, updateSubs, proxyMeta, parseSubscriptionText, applySubFilter, migrateLegacySubscriptions } from '../main/subscription'
 import { applyNodePatch, findNodeTarget, getNodeDetail } from '../main/node-edit'
-import { syncSettingsNodeRefs } from '../main/node-refs'
-import { writeConfigValidated } from '../main/config-build'
+import { syncSettingsNodeRefs, pruneDanglingSettingsNodeRefs } from '../main/node-refs'
+import { writeConfigValidated, buildConfigText, extractConfigNodeNames } from '../main/config-build'
 import { addSubscriptionCore, refreshSubscriptionCore, updateSubscriptionsCore, updateSubscriptionMetaCore } from '../main/sub-ops'
 import { ensureGeoData, ensurePersistentHelperForCurrentSettings } from '../main/core'
 import { DEFAULT_MIXED_PORT } from '../main/defaults'
@@ -50,14 +50,36 @@ function restoreSubRecords(snapshots: Record<string, any | null>): void {
   })
 }
 
+/** 重建前清掉指向已不存在节点的 settings 引用（固定节点/分组/代理链），避免旧节点池删除后残留僵死锁定或悬空 dialer-proxy */
+function sanitizeDanglingSettingsRefs(): void {
+  try {
+    const cur = loadSettings()
+    const subs = loadSubs()
+    const draft = buildConfigText(cur, subs)
+    const names = extractConfigNodeNames(draft)
+    if (!names) return
+    const probe = JSON.parse(JSON.stringify(cur))
+    if (!pruneDanglingSettingsNodeRefs(probe, names)) return
+    updateSettings((fresh: any) => {
+      pruneDanglingSettingsNodeRefs(fresh, names)
+      return fresh
+    })
+    console.error('[worker] cleaned dangling node refs before rebuild')
+  } catch (e: any) {
+    console.error('[worker] ref sanitize skipped:', String((e && e.message) || e))
+  }
+}
+
 async function runCommand(args: string[]): Promise<any> {
   const cmd = args[0] || ''
   const coreRunning = boolFlag(args, '--core-running')
   const userData = process.env.IMROCKET_USER_DATA || appUserData()
   fs.mkdirSync(userData, { recursive: true })
+  try { migrateLegacySubscriptions() } catch (e: any) { console.error('[worker] migrate subs skipped:', String((e && e.message) || e)) }
 
   if (cmd === 'rebuild') {
     await ensureGeoData()
+    sanitizeDanglingSettingsRefs()
     const r = writeConfigValidated(loadSettings())
     return { ok: true, proxyCount: r.proxyCount, kernel: r.kernel, path: r.path, changed: r.changed }
   }
