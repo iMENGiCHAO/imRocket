@@ -6,9 +6,9 @@
 
 | 平台 | 形态 | 状态 | 说明 |
 | --- | --- | --- | --- |
-| macOS 13+ | 原生 SwiftUI 常驻壳 + 内嵌 Electron Studio | ✅ 已交付并真机验证 | 主窗口、菜单栏、系统代理、TUN 特权助手、应用与内核更新均已跑通 |
-| Windows 10/11 | Electron Studio + 平台适配 | ✅ 已发布安装包 | NSIS 安装包 + 便携 zip；WinINET 注册表系统代理（启动快照、退出还原）、开机自启、托盘/窗口/安装器统一图标、应用与内核更新；TUN 已接入（UAC 提权 + wintun.dll，待 Windows 真机复核） |
-| Linux x64 | Electron Studio + 平台适配 | ✅ 已发布安装包 | AppImage、deb、tar.gz；GNOME gsettings 系统代理（启动快照、退出还原）、托盘/窗口/更新适配；非 GNOME 桌面需在系统网络设置手动配置或安装 gsettings；TUN 暂未开放 |
+| macOS 13+ | 原生 SwiftUI 常驻壳 + 内嵌 Electron Studio | ✅ 当前发布主版本（v2.0.12 真机验收） | 主窗口、菜单栏、系统代理、TUN 特权助手、固定节点锁 IP、应用与内核更新均已跑通 |
+| Windows 10/11 | Electron Studio + 平台适配 | ⚠️ 源码保留，当前 Release 未发布 | 旧 NSIS / zip 安装包存在未完成真机验收的问题，已下架；WinINET 注册表系统代理、自启、托盘等源码保留；TUN（UAC + wintun.dll）待 Windows 真机验收后重新发布 |
+| Linux x64 | Electron Studio + 平台适配 | ⚠️ 源码保留，当前 Release 未发布 | 旧 AppImage / deb / tar.gz 安装包已下架；GNOME gsettings 系统代理等源码保留；TUN 暂未开放，待目标平台真机验收后重新发布 |
 | Android | 原生 App + 内核库 | ⛔ 未开始 | 需要 VPNService、前台服务、移动端 UI 与安装包体系 |
 | HarmonyOS | 原生 ArkTS App + 内核库 | ⛔ 未开始 | 需要 VpnExtensionAbility、ArkUI 页面与分发签名流程 |
 | iOS | 原生 App | ⛔ 受账号限制 | 无 Apple Developer 账号，无法使用 Network Extension 签名分发；仓库中的 `ios/` 是局域网 RemoteLink 伴侣 |

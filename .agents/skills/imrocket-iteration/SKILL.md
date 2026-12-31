@@ -12,7 +12,7 @@ description: iMrocket 的功能修改、性能治理、架构重构与发布流�
 
 ## 执行流程
 0. **先跑自治迭代循环**：按 `.agents/skills/imrocket-agent-factory/SKILL.md` 写清退出条件、复现证据和验证命令；修完用真实产物验收，不把“改完”当完成。
-1. **先确认基线**：`git status`、`git log -3`、当前分支、版本号。当前基线为 `2.0.12`；面向用户的修复/功能批次按 SemVer 递增小版本（`npm run version:bump patch|minor`）并发布 GitHub Release，让客户端自动巡检提示更新，不再长期停留在同一版本手工覆盖安装。
+1. **先确认基线**：`git status`、`git log -3`、当前分支、版本号。当前基线为冻结的 `2.0.12`（见 `docs/STABLE-BASELINE.md`）；未经用户明确书面指令，禁止执行 `version:bump`、禁止升级版本号或新建版本标签，只基于该稳定版做修复与验收。
 2. **先留退路**：高风险改动前打 checkpoint tag 或切独立分支（`fix/2.0.12-*`），不在脏的 main 上硬改。
 3. **先量后改**：性能问题必须给出真实测量（如 `sample`、AX 点击到标题变化耗时、接口耗时），改完用同一方法复测。
 4. **小步提交**：一个提交只解决一件事，提交信息写明 `why` 与验证证据；构建产物、截图、临时文件不进 Git。

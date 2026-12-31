@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-31 — v2.0.12 稳定版冻结：固定节点锁 IP、TUN 关闭恢复系统代理、守护误断网修复与资料清理
+
+- **固定节点锁 IP**：修复进入设置页/回填智能选优开关/重建配置时误解锁 `pinnedNode`；首页当前节点后显示「已锁定 <节点>，不会随网速自动切换；点击解除锁定」，只有用户显式解除后才恢复组内/跨组自动选优。实机通过界面点击设置入口后锁定仍保持。
+- **守护进程误撤系统代理修复**：控制器首次瞬时超时不再直接还原系统代理（此前会把正常网络“守卫”成断网）；改为仅内核进程确认不存在或连续失败确认（存活 3 次 / 进程消失 2 次）后才恢复系统代理并重启内核。
+- **TUN 关闭恢复原系统代理**：开启 TUN 时保存 `sysProxyBeforeTun`，关闭 TUN 后若进入 TUN 前开着系统代理则自动重新接管，修复关闭 TUN 后流量直连像断网；修正 `applyPostCoreConnectedState` 覆盖该偏好导致恢复失效的问题。实测 `tun: pre-tun system proxy re-applied ok=true`，状态 `sysProxyOn=true / sysProxyActive=true`。
+- **首页「服务器」最快节点**：从全部策略组汇总节点按实时/缓存延迟升序展示最快 6 条（原 10 条过长），后台探测收敛为 24 候选 / 16 并发 / 1.2 秒超时 / 90 秒节流；标题「最快 6」与说明同步。
+- **配置构建**：剔除当前内核不稳定的 `MASQUE_` / `AmneziaWG-` 引用，并迭代裁剪空策略组及对已删组的引用；worker 重建通过，配置中两类引用均为 0。
+- **Windows 弹窗**：非 macOS 主窗口/高级工具箱未指定位置时居中（源码同步）。
+- **文档与仓库清理**：新增 `docs/STABLE-BASELINE.md` 冻结规则；重写 `docs/PERFORMANCE.md`、`docs/TUN-ACCEPTANCE.md`、`docs/SOAK-72H-STATUS.md`、`docs/VERSIONING.md`，更新 README、功能矩阵、跨平台说明与用户指南；删除过时的 v0.2/v0.5/v2.0.1 审计报告与失效视频说明；删除旧版 DMG/临时生成物与过期本地分支。
+- **GitHub Release 清理**：下架旧提交构建的 macOS/Windows/Linux 资产与旧 `latest.json`，重新上传当前稳定版 macOS Universal DMG 与对应 `latest.json`；`v2.0.12` 标签指向当前稳定版提交。
+- **验证**：`npm run typecheck:node` rc=0；`group-params` 21/0、`parity-batch` 6/0、`node-pin` 19/0、`health-guard` 15/0、`tun-guard` 30/0、`proxy-guard` 16/0、`lifecycle-guard` 5/0、`docs-consistency` 9/0。
+
 ## 2026-12-31 — v2.0.12 全量门禁修复与自治迭代流程落地
 
 - 修复全量测试门禁中的三组失败：主题规则区不再硬编码颜色值，节点锁定徽标改用 `--pin-badge-*` / `--pin-ring` token；英文界面补齐「解除节点锁定」「展开或折叠订阅分组」；节点详情形态回归断言同步当前 `NodesTabView` 调用签名。

@@ -1,6 +1,6 @@
 # iMrocket 功能矩阵
 
-> 对应版本：v2.0.12（2026-12-30）。只记录仓库里已有实现与可复跑验证的能力；“规划中”表示尚未实现，不当作已有功能宣传。
+> 对应版本：v2.0.12（2026-12-31 稳定版冻结基线）。只记录仓库里已有实现与可复跑验证的能力；“规划中”表示尚未实现，不当作已有功能宣传。当前 Release 仅发布 macOS Universal 安装包，Windows / Linux 安装包已下架待真机验收。
 
 ## 一、内核与网络
 
@@ -9,7 +9,7 @@
 | mihomo 内核 | ✅ | `src/main/kernel.ts`、`config-build.ts` | 默认内核，YAML 配置，预校验 `-t` 通过才落盘 |
 | sing-box 第二内核 | ✅ | `src/main/kernel.ts`、`src/main/core-updater.ts` | JSON 配置，`check` 预校验；设置里一键切换，失败回滚 |
 | 内核独立升级 | ✅ | `src/main/core-updater.ts` | 从上游 GitHub Releases 按架构挑包，SHA-256 校验，失败回滚 |
-| TUN 模式 | ✅ | `native/helperd.c`、`src/main/persistent-helper.ts`、`native/shell/Engine.swift` | 持久化 root 特权助手（一次授权后免密启停），pf 断网保护：TUN 开启且设置启用断网保护时，原生壳同步调用助手 KILLSWITCH 1 写入 pf anchor 规则，关闭 TUN/断开连接/退出时解除；mihomo 支持 mixed / mips / gVisor / system 四种 TUN 网络栈，原生设置页与工具箱设置页均可切换，TUN 开启时热载生效 |
+| TUN 模式 | ✅（macOS 真机验收） | `native/helperd.c`、`src/main/persistent-helper.ts`、`native/shell/Engine.swift` | 持久化 root 特权助手（一次授权后免密启停），pf 断网保护与系统代理漂移自愈；关闭 TUN 自动恢复进入 TUN 前的系统代理选择；mihomo 支持 mixed / mips / gVisor / system 四种 TUN 网络栈；高负载下瞬时控制器超时不误撤系统代理。Windows / Linux 代码保留，安装包待真机验收 |
 | 系统代理防漂移 | ✅ | `native/shell/Support.swift`、`Engine.swift`、`src/main/sysproxy.ts` | 启动前快照原代理、退出还原、外部覆盖保护，异常退出自动还原网络；Windows 走注册表 / WinINET，Linux 走 GNOME gsettings |
 | 订阅更新与筛选 | ✅ | `src/main/subscription.ts`、`src/main/streams.ts`、`src/worker/index.ts`（list-nodes） | 代理优先抓取、失败回退直连、退避重试、正则筛选、节点排序；原生壳未连接时也能浏览已导入节点，导入后首页 / 节点页立即刷新，点击自动连接并切换 |
 | 单节点详情与编辑 | ✅ | `native/shell/AppUI.swift`、`native/shell/Engine.swift`、`src/worker/index.ts`（node-detail / node-update）、`src/main/node-edit.ts` | 原生详情卡片随侧边栏展开/收起自适应居中或底部形态；可编辑名称、服务器、端口、UUID/密码/用户名/加密/flow/传输、SNI、TLS、跳过证书校验、UDP；写回订阅并热重载，改名同步引用；仅保留底部关闭入口；TLS 走 IP 且无 SNI 时告警并支持从节点名一键补全 SNI |
@@ -47,11 +47,11 @@
 | 能力 | 状态 | 说明 |
 | --- | --- | --- |
 | 原生 SwiftUI / AppKit 常驻壳（macOS） | ✅ | 主窗口、菜单栏、内核生命周期、TUN 与代理守护均在原生层；后台常驻 RSS 约 35MB 量级 |
-| Windows / Linux 桌面端 | ✅ | Electron 主窗口与高级工具箱；系统代理自动接管与还原；NSIS / zip 与 AppImage / tar.gz / deb 分平台打包 |
+| Windows / Linux 桌面端 | ⚠️ 源码保留、待真机发布 | Electron 主窗口与高级工具箱源码保留；系统代理自动接管与还原；旧 NSIS / zip 与 AppImage / tar.gz / deb 安装包因未完成目标平台真机验收已从当前 Release 下架 |
 | 跨平台应用内更新 | ✅ | latest.json 分平台资产；Windows zip 辅助脚本覆盖并重启，Linux AppImage 原位替换并重启；内核更新安装到用户目录并写指针 |
 | 原生「连接」页 | ✅ | 直读内核 `/connections`：规则命中、节点链、进程、上下行；搜索、单条断开；规则编辑弹窗可选匹配方式（域名后缀/精确域名/域名关键字/IPv4/IPv6/进程名）与去向（代理/直连/拦截），支持命中自定义规则时直接改去向，保存后置顶热载，重建失败完整回滚；原生订阅与免费源弹窗统一随侧边栏自适应 |
 | ⌘K 命令面板 | ✅ | 模糊搜索页面 / 节点 / 开关 / 模式并一步执行 |
-| 首页服务器列表 | ✅ | 实时速率曲线、节点列表、国旗头像、延迟胶囊、下拉刷新、左滑操作 |
+| 首页服务器列表 | ✅ | 从全部策略组汇总节点、按实时/缓存延迟升序展示最快 6 条（标题「最快 6」）；含实时速率曲线、国旗头像、延迟胶囊、下拉刷新、左滑操作 |
 | 紧凑悬浮底栏 | ✅ | 滚动收缩为首页图标胶囊（仅图标不显示文字），回顶展开（AppKit `boundsDidChange` 驱动） |
 | 应用内更新 | ✅ | 设置 →「应用更新」：检查 GitHub Releases → 应用内下载并校验（SHA-256 + codesign + 包 ID + 版本号）→ 备份旧版 → 替换 → 自动重启 |
 | 全局快捷键 | ✅ | Carbon `RegisterEventHotKey` |
@@ -76,13 +76,13 @@
 | --- | --- | --- |
 | Developer ID 签名与公证 | ⚠️ 未做 | 当前为 ad-hoc 签名，首次打开需在「隐私与安全性」放行；没有付费 Apple 开发者证书 |
 | 系统级 VPN（Network Extension） | ⚠️ 未做 | TUN 通过管理员授权助手 + pf 实现，不是 NEPacketTunnelProvider |
-| 多内核并行 | 🚧 评估完成，未实施 | 见 `docs/MULTI-KERNEL-FEASIBILITY.md`（结论：短期不做，先做协议能力检测与一键切换） |
-| 72 小时真实长稳样本 | 🚧 进行中 | 采样器已接入原生常驻壳，真实 72h 样本随日常运行自动积累；目前尚无连续 72h 实测结论，见 `docs/SOAK-72H-STATUS.md` |
+| 多内核并行 | 🚧 未实施 | 评估结论：短期不做并行，保留双内核单活一键切换与协议能力检测 |
+| 72 小时真实长稳样本 | 🚧 待积累 | 采样器已接入原生常驻壳，真实 72h 样本随日常运行自动积累；目前尚无连续 72h 实测结论，见 `docs/SOAK-72H-STATUS.md` |
 | Windows / Linux TUN 模式 | ⚠️ Windows 已接入待真机复核；Linux 暂未开放 | Windows 通过 UAC 提权隐藏包装器 + wintun.dll 托管 mihomo / sing-box，启动校验真实 TUN 虚拟网卡，退出/崩溃清理内核；Linux 仍使用系统代理。pf 断网保护仅 macOS 提供 |
 | 自定义外观配色 | ✅ 已收口 | 产品固定跟随系统浅/深色，不提供自定义配色；旧配色入口返回明确不支持提示，文档不再宣传 |
 | WebDAV 加密备份 | ✅ | `src/main/webdav.ts` + 设置页「WebDAV 加密备份」：用户自带 WebDAV 地址/账号/应用密码，强制至少 6 位备份口令，本机加密后 PUT 上传、GET 下载并复用备份恢复确认流程；`tests/webdav.test.cjs` 实测 Basic Auth / MKCOL / PUT / GET / 超限 / 加解密 |
 | 端到端加密云同步（iCloud / CloudKit） | 🚧 需 Apple 账号 | 当前不做自有云同步宣传；可用 WebDAV 加密备份自行同步 |
-| Windows / Linux 桌面版 | ✅ 已交付 | NSIS 安装包 / 便携 zip、AppImage / tar.gz / deb；系统代理接管与还原、应用内更新已接通；Windows TUN（UAC + wintun.dll）已接入待真机复核，Linux TUN 暂未开放 |
+| Windows / Linux 桌面版 | ⚠️ 当前 Release 未发布 | 旧安装包已下架；源码保留，待目标平台真机验收通过后再发布；Windows TUN（UAC + wintun.dll）与 Linux 系统代理仍需真机复核 |
 | Android / HarmonyOS 版 | ⛔ 未开始 | 需要独立原生工程与系统 VPN 能力，见 `docs/CROSS-PLATFORM.md` |
 | 长尾协议（Juicity / Brook 等） | ⛔ 随包内核无出站 | ZeroTier / Mieru 已接入（订阅识别、校验、mihomo 配置实测、节点编辑）；Juicity / Brook 当前随包 mihomo / sing-box 无对应出站，导入时明确提示并跳过，不伪造支持 |
 
@@ -93,6 +93,6 @@
 - 原生层 Swift 离线单测：`tests/native-shell-tests.swift`（76 项，含应用自更新与 release 清单/本机代理回退 19 项）；原生壳静态与集成约束：`tests/v150-native.test.cjs`。
 - 前端国际化：`tests/i18n-full.test.cjs`（中英切换不残留未翻译文案）。
 
-## v2.0.9 节点锁定
+## 节点锁定
 
-- 手动选择具体节点即锁定固定 IP，锁定状态在主界面/原生界面/托盘可见，支持一键解除恢复智能选优。
+- 手动选择具体节点即锁定固定 IP，锁定状态在首页当前节点后、节点页与托盘可见（「已锁定 … 不会随网速自动切换；点击解除锁定」），支持一键解除恢复智能选优；进入设置页或重载配置不会误解锁。

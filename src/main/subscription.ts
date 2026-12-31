@@ -2684,6 +2684,7 @@ export function buildConfig(allProxies: any[], subRules: string[], settings: any
   // 否则会出现「组 A 引用已被删掉的组 B」导致 mihomo 预校验失败（proxy group[0]: ... not found）。
   const candidates = new Map<string, any>()
   for (const g of incoming) {
+    // eslint-disable-next-line prefer-const -- 与已构建稳定包保持字节级一致，复核后统一改写
     let members = Array.from(new Set((g.proxies || []).filter((m: string) =>
       nameSet.has(m) || baseTargets.has(m) || incomingNames.has(m) || reservedGroupNames.has(m)
     )))
