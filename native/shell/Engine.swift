@@ -105,6 +105,10 @@ final class NativeEngine: NSObject, ObservableObject {
     private var lastGuardHealthyAt: TimeInterval = 0
     private var proxyReapplyStreak = 0
     private var lastProxyReapplyAt: TimeInterval = 0
+    /// 当前出口节点已失效时临时撤下本应用系统代理：避免整个浏览器/系统流量被指向死节点而像“整机断网”。
+    /// 节点恢复、切到可用节点或用户重新连接后清除并重新接管。
+    private var egressProxySuspended = false
+    private var lastEgressDeadLogAt: TimeInterval = 0
     private var lastCoreRestartAt: TimeInterval = 0
     /// 内核启动/TUN 切换期间暂停失败计数与自动重启，避免与正在进行的切换互相打断
     private var guardSuppressUntil: TimeInterval = 0
@@ -300,6 +304,70 @@ final class NativeEngine: NSObject, ObservableObject {
         let ps = allOwnProxyPorts()
         let primary = ps.first ?? mixedPort()
         return SysProxyManager.shared.restore(currentPort: primary, extraPorts: Array(ps.dropFirst()))
+    }
+
+    /// 当前出口节点已失效：若系统代理正指向本应用，先还原系统代理，避免浏览器和系统流量全部卡在死节点上，
+    /// 表现成“整个电脑断网”。节点切活或恢复后由 resumeSystemProxyIfSuspended 重新接管。
+    private func suspendSystemProxyForDeadEgress(_ why: String) {
+        lock.lock()
+        let on = sysProxyOn
+        let tunOn = tunEnabled
+        let already = egressProxySuspended
+        let now = Date().timeIntervalSince1970
+        let shouldLog = now - lastEgressDeadLogAt >= 60
+        if shouldLog { lastEgressDeadLogAt = now }
+        lock.unlock()
+        if already || !on || tunOn { return }
+        let restored = restoreSysProxy()
+        lock.lock()
+        sysProxyActive = false
+        egressProxySuspended = true
+        lastAction = "suspend-sysproxy"
+        if !restored { lastError = "出口节点不可用，系统代理还原失败，请手动关闭系统代理" }
+        lock.unlock()
+        if shouldLog {
+            AppLog.log("guard: egress dead (\(why)) -> suspended system proxy restored=\(restored)")
+        }
+        queue.async { [weak self] in self?.refreshUIFlags() }
+    }
+
+    /// 出口恢复或切到可用节点后把临时撤下的系统代理接回来；固定节点语义不变，只恢复系统代理接管状态。
+    private func resumeSystemProxyIfSuspended() {
+        lock.lock()
+        let suspended = egressProxySuspended
+        let want = sysProxyOn
+        let tunOn = tunEnabled
+        lock.unlock()
+        guard suspended else { return }
+        lock.lock(); egressProxySuspended = false; lock.unlock()
+        guard want && !tunOn, coreRunningSnapshot() else { return }
+        let ok = SysProxyManager.shared.apply(port: sysProxyApplyPort())
+        let active = ok || SysProxyManager.shared.ownProxyActive(sysProxyApplyPort())
+        lock.lock()
+        sysProxyActive = active
+        lastAction = "resume-sysproxy"
+        if active { lastError = "" }
+        lock.unlock()
+        AppLog.log("guard: egress recovered -> re-applied system proxy ok=\(active)")
+        queue.async { [weak self] in self?.refreshUIFlags() }
+    }
+
+    /// 智能选优先把主组切到 AUTO 安全兜底：随后即使全部实测失败，也不会停留在 cache.db 里已被恢复出来的旧死节点。
+    @discardableResult
+    private func preselectAutoGroupForSafety() -> Bool {
+        guard pinnedNodeName().isEmpty else { return false }
+        guard let p = ControllerHTTP.jsonObject("GET", "/proxies", timeout: 5) else { return false }
+        let dict = p["proxies"] as? [String: Any] ?? [:]
+        let gName = selectorGroupName(proxies: dict)
+        guard let grp = dict[gName] as? [String: Any], (grp["type"] as? String) == "Selector",
+              let all = grp["all"] as? [String], all.contains("AUTO") else { return false }
+        let old = (grp["now"] as? String) ?? ""
+        if old == "AUTO" { return true }
+        guard selectProxyNode(group: gName, name: "AUTO") else { return false }
+        ControllerHTTP.invalidateCaches()
+        lock.lock(); groupNow = gName; currentNode = "AUTO"; lock.unlock()
+        AppLog.log("smart-pick: preselect AUTO for safety (was \(old))")
+        return true
     }
 
     /// 是否需要动系统网络设置：只有本会话显式开过系统代理、存在本应用快照，或系统当前确实指向本应用端口时才调用 networksetup。
@@ -838,6 +906,7 @@ final class NativeEngine: NSObject, ObservableObject {
                 lock.lock(); coreRunning = true; corePid = findCorePid() > 0 ? findCorePid() : readSavedPid(); coreVersion = ((v0?["version"] as? String) ?? ""); lock.unlock()
                 savePid(corePid)
                 applyPostCoreConnectedState(s, tunOn: tunOn)
+                scheduleSmartPickIfNeeded()
                 return true
             }
         }
@@ -890,6 +959,7 @@ final class NativeEngine: NSObject, ObservableObject {
         lock.unlock()
         publishFlags(lastErr: "")
         AppLog.log("connected corePid=\(corePid) tun=\(tunOn)")
+        scheduleSmartPickIfNeeded()
         return true
     }
 
@@ -946,12 +1016,14 @@ final class NativeEngine: NSObject, ObservableObject {
             proxyRestores += 1
             sysProxyActive = false
             tunActive = actualTunActive
+            egressProxySuspended = false
             lock.unlock()
         } else {
             // 用户本次运行中显式开启过系统代理才写入；否则只拉起本地代理端口，绝不改 macOS 网络代理设置
             lock.lock()
             let userWantsSysProxy = sysProxyOn
             tunActive = false
+            egressProxySuspended = false
             lock.unlock()
             if userWantsSysProxy {
                 let ok = SysProxyManager.shared.apply(port: sysProxyApplyPort())
@@ -1753,8 +1825,12 @@ final class NativeEngine: NSObject, ObservableObject {
 
         // 系统代理接管核验（切网/关 Wi-Fi 后自动重开）
         if !tunOn && sysOn {
-            lock.lock(); sysProxyActive = ownAny; lock.unlock()
-            if !ownActiveSvc {
+            lock.lock(); let egressSuspended = egressProxySuspended; sysProxyActive = ownAny && !egressSuspended; lock.unlock()
+            if egressSuspended {
+                // 出口节点失效期间已主动撤下系统代理保命，绝不自动重新接管回去
+                proxyReapplyStreak = 0
+                lastProxyReapplyAt = 0
+            } else if !ownActiveSvc {
                 // 系统代理重写也要确认：连续 2 个守卫周期缺失才补，且指数退避（15s → 30s → … 上限 5min）
                 proxyReapplyStreak += 1
                 let nowSec = Date().timeIntervalSince1970
@@ -1783,8 +1859,8 @@ final class NativeEngine: NSObject, ObservableObject {
             lock.lock(); tunActive = tunProbeActive; lock.unlock()
         }
 
-        // 当前节点延迟探测与自动切换（每 60s 一次；冷却 90s 防频繁抖动）
-        if (tickNum % 2 == 1 || wasEmptyNode) && !currentNodeNameSnapshot().isEmpty {
+        // 当前节点延迟探测与自动切换（每 30s 探测一次；出口失效时立即撤下系统代理并切到可用节点）
+        if !currentNodeNameSnapshot().isEmpty {
             probeQueue.async { [weak self] in self?.probeCurrentNodeAndSwitchIfDead() }
         }
 
@@ -1868,14 +1944,27 @@ final class NativeEngine: NSObject, ObservableObject {
     }
 
     private func probeCurrentNodeAndSwitchIfDead() {
-        // 用户已固定节点：不自动测速切换，保持出口 IP 稳定（节点失效由用户手动解除固定或重新选优）
-        if !pinnedNodeName().isEmpty { return }
-        let cur = currentNodeNameSnapshot()
-        let d = delayOf(cur, timeoutMs: 3500)
+        var cur = currentNodeNameSnapshot()
+        // 以控制器实时解析结果为准（AUTO/fallback 组可能已由内核切到另一个成员，内存 currentNode 会滞后）
+        if let p = ControllerHTTP.jsonObject("GET", "/proxies", timeout: 5) {
+            let dict = p["proxies"] as? [String: Any] ?? [:]
+            let gName = selectorGroupName(proxies: dict)
+            let grp = dict[gName] as? [String: Any] ?? [:]
+            let resolved = resolveNodeChain(dict, group: gName, now: (grp["now"] as? String) ?? "").leaf
+            if !resolved.isEmpty { cur = resolved }
+            lock.lock(); if !resolved.isEmpty { currentNode = resolved; groupNow = gName }; lock.unlock()
+        }
+        guard !cur.isEmpty else { return }
+        let pin = pinnedNodeName()
+        let d = delayOf(cur, timeoutMs: 3000)
         recordNodeQuality(name: cur, delayMs: d)
         let now = Date().timeIntervalSince1970
         let smart = smartPickEnabled()
         if d > 0 {
+            // 出口恢复：如果之前因节点失效临时撤下过系统代理，这里接回来
+            resumeSystemProxyIfSuspended()
+            // 用户已固定节点：不自动测速切换，保持出口 IP 稳定
+            if !pin.isEmpty { return }
             // 节点存活：智能选优开启时按长冷却（默认 10 分钟）重新评估；不重建配置、不全池重测
             let pendingConfirm = !smartPickPendingNode.isEmpty
             let interval: TimeInterval = pendingConfirm ? 60 : 600
@@ -1890,14 +1979,27 @@ final class NativeEngine: NSObject, ObservableObject {
             }
             return
         }
+        // 固定节点无响应：绝不清除 pinnedNode（锁 IP 语义不变），但先还原系统代理保命，节点恢复后自动重新接管
+        if !pin.isEmpty {
+            suspendSystemProxyForDeadEgress("固定节点无响应")
+            if now - lastEgressDeadLogAt < 60 || lastEgressDeadLogAt == 0 {
+                AppLog.log("guard: pinned node dead -> keep pin, system proxy suspended until node recovers")
+            }
+            return
+        }
         // 未开启智能选优且主组是内核自动测速组：由其自身测速切换，守护不再做一次无意义的“切回当前节点”
         if !smart && !mainGroupIsSelector() { return }
-        if now - lastSwitchAt < 90 { return }
+        if now - lastSwitchAt < 30 { return }
         lastSwitchAt = now
         lastSmartPickAt = now
+        // 选优可能耗时十几秒，先撤下系统代理，避免用户在选优期间整机网页打不开
+        suspendSystemProxyForDeadEgress("当前节点无响应")
         let (ok, name, ms) = pickFastestSync()
         if ok && !name.isEmpty {
             AppLog.log("guard: switched \(cur) -> \(name) (\(ms)ms)")
+            resumeSystemProxyIfSuspended()
+        } else if preselectAutoGroupForSafety() {
+            AppLog.log("guard: no live candidate, fallback to AUTO group instead of dead leaf")
         }
     }
 
@@ -2905,6 +3007,10 @@ final class NativeEngine: NSObject, ObservableObject {
                 _ = self.hotReloadOrRestart()
                 Thread.sleep(forTimeInterval: 0.4)
             }
+            if self.coreRunningSnapshot() {
+                // 热载会从 cache.db 恢复旧选中节点：先切回 AUTO 安全兜底，再实测选优；实测全失败也不会停在死节点
+                _ = self.preselectAutoGroupForSafety()
+            }
             if self.smartPickEnabled(), self.coreRunningSnapshot() {
                 _ = self.pickFastestSync()
             }
@@ -2918,6 +3024,7 @@ final class NativeEngine: NSObject, ObservableObject {
         probeQueue.async { [weak self] in
             guard let self = self, self.coreRunningSnapshot() else { return }
             Thread.sleep(forTimeInterval: 0.4)
+            _ = self.preselectAutoGroupForSafety()
             _ = self.pickFastestSync()
             self.refreshUIFlags()
         }
@@ -3302,7 +3409,7 @@ final class NativeEngine: NSObject, ObservableObject {
         }
     }
 
-    /// 解除节点锁定：重建配置恢复 simpleMode/智能选优；若智能选优开启则立即按策略选一次
+    /// 解除节点锁定：重建配置恢复 simpleMode/智能选优；先切回 AUTO 安全兜底，再按策略选一次最快节点
     func unpinCurrentNode() {
         ioQueue.async { [weak self] in
             guard let self = self else { return }
@@ -3314,8 +3421,26 @@ final class NativeEngine: NSObject, ObservableObject {
                 Thread.sleep(forTimeInterval: 0.4)
                 self.applyPinnedNodeIfNeeded()
             }
+            // 关键：热载/启动会从 cache.db 恢复旧选中节点（可能是已失效的固定节点）。
+            // 解锁后先显式切回 AUTO，再执行组内/跨组智能选优；选优无结果时保留 AUTO，绝不继续挂在旧死节点上。
+            var autoSafe = false
+            if self.coreRunningSnapshot() {
+                autoSafe = self.preselectAutoGroupForSafety()
+            }
+            var picked = false
+            var pickedName = ""
             if self.smartPickEnabled(), self.coreRunningSnapshot() {
-                _ = self.pickFastestSync()
+                let (ok, name, _) = self.pickFastestSync()
+                picked = ok && !name.isEmpty
+                pickedName = name
+            }
+            if picked {
+                AppLog.log("unpin: cleared pin -> smart-pick \(pickedName)")
+                self.resumeSystemProxyIfSuspended()
+            } else if autoSafe {
+                AppLog.log("unpin: cleared pin -> smart-pick unavailable, kept AUTO fallback")
+            } else {
+                AppLog.log("unpin: cleared pin -> auto selection restored")
             }
             self.refreshUIFlags()
         }
@@ -3425,17 +3550,50 @@ final class NativeEngine: NSObject, ObservableObject {
         let cache = pickDelayCache
         pickCacheLock.unlock()
         let scorer = nodeQualitySnapshot()
-        let scored: [(String, Double, Double, Int)] = names.enumerated().map { idx, n in
-            var known = 0
-            if let c = cache[n], now - c.1 < 600 { known = c.0 }
-            return (n, scorer.score(node: n, freshDelayMs: known, at: now), embeddedSpeedKB(n), idx)
+        // 1) 明确健康的节点（近期实测成功且延迟合理 / 10 分钟内刚测通）必须优先入围，
+        //    不能被上千条历史失败记录按分数挤掉；2) 其余名额按等距抽样覆盖整个节点池，
+        //    避免短名单永远落在节点列表开头同一批免费节点上、漏掉后面订阅里真正可用的快节点。
+        var healthy: [(String, Double)] = []
+        var healthySet = Set<String>()
+        for n in names {
+            if let c = cache[n], now - c.1 < 600, c.0 > 0 {
+                healthy.append((n, Double(c.0))); healthySet.insert(n)
+            } else if let q = scorer.nodes[n], q.samples > 0, q.ewmaSuccess >= 0.6, q.ewmaDelayMs > 0, q.ewmaDelayMs < 4000 {
+                healthy.append((n, q.ewmaDelayMs + 200.0)); healthySet.insert(n)
+            }
         }
-        let sorted = scored.sorted { a, b in
-            if abs(a.1 - b.1) > 0.001 { return a.1 < b.1 }
-            if a.2 != b.2 { return a.2 > b.2 }
-            return a.3 < b.3
+        healthy.sort { $0.1 < $1.1 }
+        var chosen: [String] = []
+        var seen = Set<String>()
+        let healthyCap = max(1, min(limit - 4, limit / 2))
+        for (n, _) in healthy where chosen.count < healthyCap {
+            if seen.insert(n).inserted { chosen.append(n) }
         }
-        return Array(sorted.prefix(limit)).map { $0.0 }
+        // 自带速度标注的节点也优先补入（通常来自订阅里质量较好的节点）
+        let fastMarked = names.filter { !seen.contains($0) && embeddedSpeedKB($0) > 0 }
+            .sorted { embeddedSpeedKB($0) > embeddedSpeedKB($1) }
+        for n in fastMarked where chosen.count < min(limit, healthyCap + 8) {
+            if seen.insert(n).inserted { chosen.append(n) }
+        }
+        // 剩余名额等距抽样：首尾兼顾，覆盖所有分组/订阅
+        if chosen.count < limit {
+            let pool = names.filter { !seen.contains($0) }
+            let need = limit - chosen.count
+            if pool.count <= need {
+                for n in pool where chosen.count < limit { chosen.append(n) }
+            } else {
+                let step = Double(pool.count) / Double(need)
+                for i in 0..<need {
+                    let idx = min(pool.count - 1, Int(Double(i) * step))
+                    let n = pool[idx]
+                    if seen.insert(n).inserted { chosen.append(n) }
+                }
+                for n in pool where chosen.count < limit {
+                    if seen.insert(n).inserted { chosen.append(n) }
+                }
+            }
+        }
+        return Array(chosen.prefix(limit))
     }
 
     private func smartPickFlagsEnabled() -> Bool {

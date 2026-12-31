@@ -10,6 +10,7 @@
 - **Windows 弹窗**：非 macOS 主窗口/高级工具箱未指定位置时居中（源码同步）。
 - **文档与仓库清理**：新增 `docs/STABLE-BASELINE.md` 冻结规则；重写 `docs/PERFORMANCE.md`、`docs/TUN-ACCEPTANCE.md`、`docs/SOAK-72H-STATUS.md`、`docs/VERSIONING.md`，更新 README、功能矩阵、跨平台说明与用户指南；删除过时的 v0.2/v0.5/v2.0.1 审计报告与失效视频说明；删除旧版 DMG/临时生成物与过期本地分支。
 - **GitHub Release 清理**：下架旧提交构建的 macOS/Windows/Linux 资产与旧 `latest.json`，重新上传当前稳定版 macOS Universal DMG 与对应 `latest.json`；`v2.0.12` 标签指向当前稳定版提交。
+- **启动与解锁后断网修复**：定位到热重载/重启会从 `cache.db` 恢复旧固定节点（实测为已失效的俄罗斯节点），解锁后若智能选优全部失败就继续挂在死节点上，系统代理又把全机流量导向死节点，看起来像整机断网。现在：① 启动连接、解锁固定、切换选优开关时先显式切回 `AUTO` 安全兜底，再实测选优，失败也保留 `AUTO`；② 守护每 30s 校验当前出口真实可用性，发现死节点且系统代理由本应用接管时立即还原系统代理保命，固定节点只暂停接管、不清 `pinnedNode`，节点恢复或切到活节点后自动重新接管系统代理；③ 设置页「解除固定」改走 `unpinCurrentNode()` 完整重建+选优链路；④ 智能选优短名单优先纳入近期实测健康节点，再等距抽样覆盖整个节点池，修复上千条历史失败记录挤掉可用快节点的问题。真机验证日志：`smart-pick: preselect AUTO for safety (was 免费·github.com/freefq - 俄罗斯  1)`、`guard: egress dead (当前节点无响应) -> suspended system proxy restored=true`、`unpin: cleared pin -> smart-pick unavailable, kept AUTO fallback`、`guard: switched 免费·http-node -> 免费·http-node-85 (243ms)`、`guard: egress recovered -> re-applied system proxy ok=true`，恢复后 `generate_204` 返回 204、出口 IP 正常、`scutil --proxy` 三项为 0 或指向 7897 与应用状态一致。
 - **验证**：`npm run typecheck:node` rc=0；`group-params` 21/0、`parity-batch` 6/0、`node-pin` 19/0、`health-guard` 15/0、`tun-guard` 30/0、`proxy-guard` 16/0、`lifecycle-guard` 5/0、`docs-consistency` 9/0。
 
 ## 2026-12-31 — v2.0.12 全量门禁修复与自治迭代流程落地

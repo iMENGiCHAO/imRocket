@@ -4183,10 +4183,9 @@ struct SettingsTabView: View {
                             }
                             Spacer()
                             Button("解除固定") {
-                                _ = engine.updateSettings(["pinnedNode": ""])
+                                engine.unpinCurrentNode()
                                 pinnedNode = ""
-                                engine.refreshSmartPickAfterToggle()
-                                notice = "已解除固定 · 恢复自动"
+                                notice = "已解除固定 · 恢复自动选优"
                             }
                             .buttonStyle(.bordered).controlSize(.small)
                         }

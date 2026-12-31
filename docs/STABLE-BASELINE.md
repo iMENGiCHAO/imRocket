@@ -41,8 +41,8 @@
   - `node tests/docs-consistency.test.cjs` PASS=9 FAIL=0、`node tests/native-soak-cards.test.cjs` PASS=9 FAIL=0、`node tests/hardening.test.cjs` PASS=21 FAIL=0。
 - **重新打包与安装（2026-12-31）**
   - 重新编译 arm64 原生壳并与同源码 x86_64 产物 `lipo` 合成 Universal 二进制；`electron-builder --mac --universal --dir` + `package-native-app.cjs` 完成重构、嵌套 ad-hoc 签名并通过 `codesign --verify --deep --strict`、`hdiutil verify`。
-  - 产物：`dist/iMrocket-2.0.12-universal.dmg`，大小 `348743821` B，sha256 `18d5758d0a13eebdc03c6cb17b615dc34f4c541af715eb4471cdd3eaa5ab73b6`。
-  - 已替换安装到 `/Applications/iMrocket.app`：外层 `iMrocketNative` 为 `x86_64 arm64`，sha256 `fcc27eb3592de775740eecfff6534bfe3726b2033f36bcb1cbc883aff8d22f24`；实际启动后检查 `pinnedNode=免费·http-node-86` 保持，`sysProxyOn=true`，`scutil --proxy` 显示 HTTP/HTTPS 代理 `127.0.0.1:7897`。
+  - 产物：`dist/iMrocket-2.0.12-universal.dmg`，大小 `349154280` B，sha256 `482ad4731420ed2b873e97d981726f62157de817a40def6f9df2fbdc973daf8d`。
+  - 已替换安装到 `/Applications/iMrocket.app`：外层 `iMrocketNative` 为 `x86_64 arm64`，sha256 `589f92f7afab20a3857a045c60b075a2916b502324ccd6ac84a2087a9f82ddfc`；真机启动验证：旧 `cache.db` 中已失效的固定节点会被 `preselect AUTO` 覆盖，出口失效时守护自动撤下系统代理，切到可用节点后重新接管；实测 `unpin: cleared pin -> ...`、`guard: egress dead -> suspended system proxy restored=true`、`guard: egress recovered -> re-applied system proxy ok=true`，`generate_204` 返回 204、`scutil --proxy` 三项为 0 或指向 `127.0.0.1:7897` 与应用状态一致。
   - 随包 `Contents/Resources/bin/imrocket-worker.cjs` 与仓库 `resources/bin/imrocket-worker.cjs` sha256 一致：`399d472db76c592974a9f22eaf3b4186955ff7d6dc417c5bc01693ce7dc00481`。
 
 ## 3. 本次清理记录（不要回流旧文件）

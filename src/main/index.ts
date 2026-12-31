@@ -1301,8 +1301,19 @@ async function syncPinnedNodeState(pinRaw: string): Promise<void> {
   }
   await applyConfigIfRunning()
   const st: any = loadSettings()
+  if (coreState.running) {
+    // 热载/重启会从 cache.db 恢复旧选中节点（可能是刚解锁的死节点）：先切回 AUTO 安全兜底，再实测选优
+    try {
+      const all: any = await apiGet('/proxies')
+      const g = all && all.proxies ? all.proxies['PROXY'] : null
+      if (g && g.type === 'Selector' && Array.isArray(g.all) && g.all.includes('AUTO') && String(g.now || '') !== 'AUTO') {
+        await apiRequest('PUT', '/proxies/PROXY', { name: 'AUTO' })
+        await syncProxiesAfterSwitch(false)
+      }
+    } catch { /* AUTO 预设失败不阻断后续选优 */ }
+  }
   if (coreState.running && (st.smartPickGroup || st.smartPickCross)) {
-    try { await smartPickNow(true) } catch { /* 选优失败不阻断解锁 */ }
+    try { await smartPickNow(true) } catch { /* 选优失败不阻断解锁，保留 AUTO 兜底 */ }
   }
   await syncProxiesAfterSwitch(true, 'unpin', 'PROXY', '')
 }
