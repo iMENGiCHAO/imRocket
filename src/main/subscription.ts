@@ -2440,11 +2440,11 @@ export function buildConfig(allProxies: any[], subRules: string[], settings: any
     delete out.__subId
     return out
   }).filter((p) => {
-    // 实机排查：AmneziaWG 节点在本机内核里会为每个节点建立多组 connected UDP socket，
-    // 节点不可达时读循环对 ICMP port-unreachable 立即重试，4 个线程持续打满 CPU（实测 60–110%）。
-    // 这些节点属于免费池且当前网络全部不可用，生成配置时剔除，避免内核空转烧 CPU 与断网。
-    // 节点仍保留在订阅数据中，后续内核修复后重新订阅/重建即可恢复。
-    return !/^AmneziaWG-/i.test(String(p.name || ''))
+    // 实机排查：AmneziaWG 与实验性 MASQUE 节点会被 mihomo 在启动时全部初始化：
+    // AmneziaWG 为每个节点建立多组 connected UDP socket 且失败后忙重试，实测 4 线程打满 60–110% CPU；
+    // MASQUE 节点在不可达网络下持续输出 EOF / closed 错误（一次运行日志可涨 1.7 万行、拖慢内核冷启动并多吃内存）。
+    // 两类节点当前均不可用，生成配置时剔除，避免内核空转烧 CPU、写爆日志与拖慢 TUN 启动；订阅数据本身保留。
+    return !/^(AmneziaWG-|MASQUE_)/i.test(String(p.name || ''))
   })
   // Hosts 自定义解析（[Host] 语法）
   const modHostLines = moduleHosts(Array.isArray((settings as any).modules) ? (settings as any).modules : [])
@@ -2679,12 +2679,35 @@ export function buildConfig(allProxies: any[], subRules: string[], settings: any
     incoming.push(g)
     incomingNames.add(nm)
   }
+  // 先按订阅节点/内置目标/其它订阅组名筛出候选成员，再做迭代裁剪：
+  // 某个订阅组若因节点被剔除（如实验性协议过滤）而为空，必须删掉该组并同步移除其它组对它的引用，
+  // 否则会出现「组 A 引用已被删掉的组 B」导致 mihomo 预校验失败（proxy group[0]: ... not found）。
+  const candidates = new Map<string, any>()
   for (const g of incoming) {
-    const members = Array.from(new Set((g.proxies || []).filter((m: string) =>
+    let members = Array.from(new Set((g.proxies || []).filter((m: string) =>
       nameSet.has(m) || baseTargets.has(m) || incomingNames.has(m) || reservedGroupNames.has(m)
     )))
     if (!members.length) continue
-    const extra: any = { ...g, proxies: members }
+    candidates.set(String(g.name), { ...g, proxies: members })
+  }
+  let pruned = true
+  while (pruned) {
+    pruned = false
+    for (const [nm, g] of Array.from(candidates.entries())) {
+      const members = Array.from(new Set((g.proxies || []).filter((m: string) =>
+        nameSet.has(m) || baseTargets.has(m) || reservedGroupNames.has(m) || candidates.has(m)
+      )))
+      if (!members.length) {
+        candidates.delete(nm)
+        pruned = true
+      } else if (members.length !== (g.proxies || []).length) {
+        g.proxies = members
+      }
+    }
+  }
+  for (const g of incoming) {
+    const extra = candidates.get(String(g.name))
+    if (!extra) continue
     // 自动组默认懒测速：仅在该组被实际使用/手动测速时再请求，避免订阅自带 url-test 组常驻探测上百个节点
     if (extra.type === 'url-test' || extra.type === 'fallback' || extra.type === 'load-balance') {
       extra.lazy = true

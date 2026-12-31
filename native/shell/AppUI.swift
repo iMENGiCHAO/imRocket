@@ -1493,7 +1493,8 @@ struct HomeTabView: View {
     @State private var refreshSpin = false
     @State private var detailNode: NodeItem? = nil
 
-    private var visibleNodes: [NodeItem] { Array(previewNodes.prefix(wideMode ? 14 : 8)) }
+    /// 首页「服务器」区：统一展示所有分组中延迟最快的 6 条节点（按延迟升序），控制首屏长度，与节点页分组浏览互补
+    private var visibleNodes: [NodeItem] { Array(previewNodes.prefix(6)) }
 
     var body: some View {
         ScrollView {
@@ -1616,11 +1617,12 @@ struct HomeTabView: View {
                     HStack(spacing: 8) {
                         Text("服务器")
                             .font(.system(size: 14, weight: .semibold)).foregroundStyle(.secondary)
-                        Text("\(previewNodes.count)")
+                        Text(visibleNodes.isEmpty ? "最快" : "最快 \(visibleNodes.count)")
                             .font(.system(size: 11, weight: .semibold).monospacedDigit())
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 7).padding(.vertical, 2)
                             .background(Color.primary.opacity(0.06), in: Capsule())
+                            .help("按实时延迟从所有分组中选出最快的 6 个节点")
                         Spacer()
                         Button {
                             refreshPreviewAndSubs()
@@ -1835,11 +1837,26 @@ struct HomeTabView: View {
         previewNodes = previewNodes.map { var c = $0; c.isCurrent = (c.name == cur); return c }
     }
 
+    /// 延迟变化后重新按最快排序，保证首页「最快 6」始终按最新延迟升序展示（未测出延迟的排最后）
+    private func resortPreview() {
+        previewNodes.sort { a, b in
+            switch (a.delay, b.delay) {
+            case let (x?, y?) where x != y: return x < y
+            case (_?, nil): return true
+            case (nil, _?): return false
+            default: return a.name.localizedCompare(b.name) == .orderedAscending
+            }
+        }
+    }
+
     private func reloadPreview() {
         loadingPreview = true
         engine.fetchNodes { items, _, _ in
             self.previewNodes = items.map { var c = $0; c.isCurrent = (c.name == self.engine.uiCurrentNode); return c }
+            self.resortPreview()
             self.loadingPreview = false
+            // 自动补齐实时延迟：跨全部分组挑候选测速，完成后通过 dataRevision 刷新最快 6 列表
+            self.engine.refreshFastestDelays()
         }
     }
 
@@ -1878,7 +1895,8 @@ struct HomeTabView: View {
         engine.testSingleDelay(item.name) { d in
             testingNames.remove(item.id)
             if let idx = previewNodes.firstIndex(where: { $0.id == item.id }) {
-                previewNodes[idx].delay = d > 0 ? d : 0
+                previewNodes[idx].delay = d > 0 ? d : nil
+                resortPreview()
             }
         }
     }
@@ -1890,9 +1908,11 @@ struct HomeTabView: View {
         for n in previewNodes where names.contains(n.name) { testingNames.insert(n.id) }
         engine.testDelays(names) { map in
             for i in previewNodes.indices where names.contains(previewNodes[i].name) {
-                previewNodes[i].delay = map[previewNodes[i].name] ?? 0
+                let d = map[previewNodes[i].name] ?? 0
+                previewNodes[i].delay = d > 0 ? d : nil
                 testingNames.remove(previewNodes[i].id)
             }
+            resortPreview()
         }
     }
 
@@ -4416,22 +4436,23 @@ struct SettingsTabView: View {
         .contentShape(Rectangle())
     }
 
-    /// 仅由用户实际拨动开关触发：进入设置页回填状态不得清除 pinnedNode 固定节点
+    /// 仅由用户实际拨动开关触发：进入设置页回填状态不会调用 setter；即使被系统联动调用，值未变直接忽略。
+    /// 开关智能选优绝不顺带解除固定节点：解锁只能由用户点击「已锁定/解除固定」明确触发。
     private func setSmartPickGroup(_ v: Bool) {
+        guard v != smartPickGroup else { return }
         smartPickGroup = v
-        _ = engine.updateSettings(v ? ["smartPickGroup": v, "pinnedNode": ""] : ["smartPickGroup": v])
-        if v { pinnedNode = "" }
+        _ = engine.updateSettings(["smartPickGroup": v])
         engine.refreshSmartPickAfterToggle()
-        notice = v ? "已开启组内自动选优 · 已解除固定并应用" : "已关闭组内自动选优 · 正在应用"
+        notice = v ? "已开启组内自动选优 · 固定节点锁定优先" : "已关闭组内自动选优 · 正在应用"
     }
 
-    /// 仅由用户实际拨动开关触发：进入设置页回填状态不得清除 pinnedNode 固定节点
+    /// 同上：切换跨组选优不改变 pinnedNode 锁定状态
     private func setSmartPickCross(_ v: Bool) {
+        guard v != smartPickCross else { return }
         smartPickCross = v
-        _ = engine.updateSettings(v ? ["smartPickCross": v, "pinnedNode": ""] : ["smartPickCross": v])
-        if v { pinnedNode = "" }
+        _ = engine.updateSettings(["smartPickCross": v])
         engine.refreshSmartPickAfterToggle()
-        notice = v ? "已开启跨组合并选优 · 已解除固定并应用" : "已关闭跨组合并选优 · 正在应用"
+        notice = v ? "已开启跨组合并选优 · 固定节点锁定优先" : "已关闭跨组合并选优 · 正在应用"
     }
 
     private func switchKernel(_ k: String) {

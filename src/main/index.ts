@@ -674,7 +674,8 @@ function createWindow(): void {
   const devUrl = process.env.ELECTRON_RENDERER_URL
   if (devUrl) win.loadURL(devUrl + (isStudio ? (devUrl.includes('?') ? '&' : '?') + 'toolbox=1' : ''))
   else win.loadFile(path.join(__dirname, '../renderer/index.html'), isStudio ? { query: { toolbox: '1' } } : undefined)
-  if (isStudio && !studioFrame) { try { win.center() } catch { /* ignore */ } }
+  // 未显式指定位置时居中显示：高级工具箱与 Windows/Linux 主窗口首次启动都居中，避免弹在最左上角
+  if ((isStudio || process.platform !== 'darwin') && !studioFrame) { try { win.center() } catch { /* ignore */ } }
   // 隐藏创建 → 首帧绘制完成后显示，避免白屏/默认底色闪现；兜底 2 秒后必显示，防止异常时窗口永不出现
   let revealed = false
   const revealWindow = (): void => {
