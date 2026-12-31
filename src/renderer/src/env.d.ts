@@ -17,12 +17,6 @@ declare global {
       addSub: (p: { name?: string; url?: string; content?: string }) => Promise<any>
       refreshSub: (id: string) => Promise<any>
       updateAllSubs: (via?: 'auto' | 'proxy' | 'direct') => Promise<any>
-      freePoolStatus: () => Promise<any>
-      freePoolRefresh: (opts?: { maxDelayMs?: number; probe?: boolean }) => Promise<any>
-      freeSources: () => Promise<any>
-      freeSaveSources: (payload: { sources?: any[]; maxDelayMs?: number }) => Promise<any>
-      freeResetSources: () => Promise<any>
-      freeTestSource: (url: string) => Promise<any>
       removeSub: (id: string) => Promise<any>
       updateSubMeta: (p: { id: string; name?: string; url?: string; userAgent?: string; headers?: Record<string, string> }) => Promise<any>
       reorderSubs: (ids: string[]) => Promise<any>

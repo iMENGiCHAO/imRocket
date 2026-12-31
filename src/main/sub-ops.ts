@@ -116,7 +116,7 @@ export async function fetchSubContentSmart(
 }
 
 /** 编辑订阅元信息：改备注名 / 订阅链接 / 订阅级 UA 与请求头（不重新下载，点更新时才拉取）
- *  订阅链接变更时清掉旧的失败退避与错误信息；free-pool 等本地订阅允许清空链接但保留节点内容。 */
+ *  订阅链接变更时清掉旧的失败退避与错误信息；本地订阅允许清空链接但保留节点内容。 */
 export function updateSubscriptionMetaCore(payload: {
   id?: string; name?: string; url?: string; userAgent?: string; headers?: Record<string, string>
 }): { ok: boolean; sub: Subscription } {
@@ -159,30 +159,6 @@ export function updateSubscriptionMetaCore(payload: {
     subs.splice(idx, 1, next)
     return { ok: true, sub: next }
   })
-}
-
-/** 免费节点源抓取：代理优先（内核在跑时走本机 mixed 端口，直连 raw.githubusercontent 常被墙/超时），失败回退直连。
- *  与订阅下载的 fetchSubUrlSmart 同语义，但带超时参数（免费源多、需并发）。 */
-export async function fetchFreeSourceText(
-  url: string,
-  settings: any,
-  coreRunning: boolean,
-  timeoutMs = 20000
-): Promise<string> {
-  const ua = String(settings?.subUserAgent || DEFAULT_SUB_USER_AGENT)
-  const mixedPort = Number(settings?.mixedPort) || DEFAULT_MIXED_PORT
-  const proxyUrl = 'http://127.0.0.1:' + mixedPort
-  const tryDirect = async () => (await fetchUrlWithMeta(url, ua, { timeoutMs })).text
-  if (coreRunning) {
-    try {
-      return (await fetchUrlWithMeta(url, ua, { proxyUrl, timeoutMs })).text
-    } catch (proxyErr: any) {
-      try { return await tryDirect() } catch (directErr: any) {
-        throw new Error('代理抓取失败（' + String((proxyErr && proxyErr.message) || proxyErr) + '）；直连也失败（' + String((directErr && directErr.message) || directErr) + '）')
-      }
-    }
-  }
-  return tryDirect()
 }
 
 function filteredCount(parsedProxies: any[], sub: any): number {

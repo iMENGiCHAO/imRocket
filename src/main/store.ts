@@ -143,11 +143,6 @@ export interface Settings {
   sortByPing: boolean
   folders: { id: string; name: string; names: string[]; source?: string }[]
   subUserAgent: string
-  /** 免费节点池设置：sources 为空/缺省时使用内置默认源；用户可增删改源与开关 */
-  freePool?: {
-    sources?: { id: string; name: string; url: string; enabled?: boolean }[]
-    maxDelayMs?: number
-  }
   /** 订阅下载附加请求头（全局默认，每行 Name: Value；Host/UA/Connection 等由传输层管理） */
   subHeaders?: Record<string, string>
   /** 全局 Mux 多路复用设置（支持 smux 的 TCP 类协议生效） */

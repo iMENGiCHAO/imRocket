@@ -7,7 +7,7 @@ import yaml from 'js-yaml'
 import fs from 'node:fs'
 import net from 'node:net'
 import { writeWithBackup, writeJsonAtomic } from './atomic-file'
-import {startCore, stopCore, startCoreElevated, stopCoreElevated, apiGet, apiRequest, coreState, coreBin, coreHome, configPath, validateConfigText, reloadConfig, ensureGeoData, setCoreExitHook, setCoreCrashHook, setCoreBeforeSpawnHook, setCoreReadyHook, setTunLive, isElevatedRunning, getControllerPort, setControllerPort, setMixedPort, getControllerSecret, setKernel, getKernel, isPersistentHelperActive, markElevatedCoreLost } from './core'
+import {startCore, stopCore, startCoreElevated, stopCoreElevated, apiGet, apiRequest, coreState, coreBin, coreHome, configPath, validateConfigText, reloadConfig, ensureGeoData, setCoreExitHook, setCoreCrashHook, setCoreBeforeSpawnHook, setCoreReadyHook, setTunLive, isElevatedRunning, setControllerPort, setMixedPort, getControllerSecret, setKernel, getKernel, isPersistentHelperActive, markElevatedCoreLost } from './core'
 import { helperPing, helperSetKillSwitch, helperStatus as readHelperStatus, buildHelperUninstallCommand } from './persistent-helper'
 import { normalizeKernel } from './kernel'
 import { loadSettings, saveSettings, replaceSettings, updateSettings, DEFAULTS } from './store'
@@ -77,8 +77,7 @@ import { getAuditLog, recordAudit } from './audit-log'
 import { settingsPatchNeedsNativeApply, settingsPatchNeedsNativeReload } from './settings-sync'
 import { traceStartup } from './startup-trace'
 import { startMenubar, stopMenubar, syncMenubar } from './menubar'
-import { addSubscriptionCore, refreshSubscriptionCore, updateSubscriptionsCore, fetchSubUrlSmart, fetchFreeSourceText, updateSubscriptionMetaCore } from './sub-ops'
-import { fetchFreePool, buildFreeSubContent, filterByDelay, probeDelaysStrict, FREE_NODE_SOURCES, FREE_POOL_SUB_ID, FREE_POOL_SUB_NAME, resolveFreeSources, normalizeFreeSources, isAllowedFreeSourceUrl } from './free-nodes'
+import { addSubscriptionCore, refreshSubscriptionCore, updateSubscriptionsCore, fetchSubUrlSmart, updateSubscriptionMetaCore } from './sub-ops'
 import { callNativeAction, nativeControlRequest } from './studio-bridge'
 import { DEFAULT_DELAY_TEST_URL, DEFAULT_SUB_USER_AGENT, DEFAULT_MIXED_PORT, DEFAULT_MITM_PORT } from './defaults'
 import { analyzeNodeTls } from './node-edit'
@@ -3921,114 +3920,6 @@ function registerIpc(): void {
     }
   })
   ipcMain.handle('sub:updateAll', async (_e, via?: 'auto' | 'proxy' | 'direct') => updateAllSubscriptions(via === 'proxy' || via === 'direct' ? via : 'auto'))
-
-  // ---- v1.7.1 免费节点池：聚合公开免费订阅源 → 去重校验 → 测活过滤 → 内置「免费节点池」订阅 ----
-  ipcMain.handle('free:status', () => {
-    const subs = loadSubs()
-    const st: any = loadSettings()
-    const maxDelayMs = Number(st?.freePool?.maxDelayMs) || 0
-    const s: any = subs.find((x) => x.id === FREE_POOL_SUB_ID)
-    if (!s) return { exists: false, count: 0, nodeCount: 0, updatedAt: '', pool: null, maxDelayMs }
-    return { exists: true, count: s.nodeCount || 0, nodeCount: s.nodeCount || 0, updatedAt: s.updatedAt || '', pool: s.pool || null, maxDelayMs }
-  })
-
-  ipcMain.handle('free:sources', () => {
-    const st: any = loadSettings()
-    const configured = !!(st.freePool && Array.isArray(st.freePool.sources))
-    const sources = resolveFreeSources(st)
-    const pool = (loadSubs().find((x) => x.id === FREE_POOL_SUB_ID) as any)?.pool
-    const lastByUrl: Record<string, any> = {}
-    for (const r of (pool && Array.isArray(pool.sources) ? pool.sources : [])) lastByUrl[r.url] = r
-    return {
-      configured,
-      custom: configured,
-      sources: sources.map((s) => ({ ...s, last: lastByUrl[s.url] || null })),
-      defaults: FREE_NODE_SOURCES.map((s) => ({ id: s.id, name: s.name, url: s.url })),
-      maxDelayMs: Number(st?.freePool?.maxDelayMs) || 0
-    }
-  })
-  ipcMain.handle('free:saveSources', (_e, payload: { sources?: any[]; maxDelayMs?: number }) => {
-    // sources 未传 = 只改 maxDelayMs，不动源列表（否则会误把源清空）；传了才归一化保存
-    const hasSources = !!payload && Array.isArray(payload.sources)
-    let next: any[] = []
-    updateSettings((st: any) => {
-      next = hasSources ? normalizeFreeSources(payload!.sources) : resolveFreeSources(st)
-      st.freePool = { ...(st.freePool || {}), ...(hasSources ? { sources: next } : {}), ...(payload && payload.maxDelayMs !== undefined ? { maxDelayMs: Number(payload.maxDelayMs) || 0 } : {}) }
-      return st
-    })
-    return { ok: true, sources: next }
-  })
-  ipcMain.handle('free:resetSources', () => {
-    const st = updateSettings((cur: any) => {
-      const next = { ...cur, freePool: { ...(cur.freePool || {}) } }
-      if (next.freePool) delete next.freePool.sources
-      return next
-    })
-    return { ok: true, sources: resolveFreeSources(st) }
-  })
-  ipcMain.handle('free:testSource', async (_e, urlOrSource: any) => {
-    const st = loadSettings()
-    const url = typeof urlOrSource === 'string' ? urlOrSource : String(urlOrSource && urlOrSource.url || '')
-    if (!isAllowedFreeSourceUrl(url)) return { ok: false, count: 0, error: '链接不合法（需 http(s) 公网地址）' }
-    const started = Date.now()
-    try {
-      const text = await fetchFreeSourceText(url, st, coreState.running, 20000)
-      const parsed = parseSubscriptionText(text)
-      const count = Array.isArray(parsed.proxies) ? parsed.proxies.length : 0
-      return { ok: count > 0, count, ms: Date.now() - started, error: count ? undefined : '解析后没有节点' }
-    } catch (e: any) {
-      return { ok: false, count: 0, ms: Date.now() - started, error: String((e && e.message) || e) }
-    }
-  })
-  ipcMain.handle('free:refresh', async (_e, opts?: { maxDelayMs?: number; probe?: boolean }) => {
-    const st = loadSettings()
-    // 用户可配置的源（设置 freePool.sources），未配置时用内置默认源
-    const sources = resolveFreeSources(st)
-    const r = await fetchFreePool((url, timeoutMs) => fetchFreeSourceText(url, st, coreState.running, timeoutMs), sources, 20000)
-    if (!r.proxies.length) {
-      return { ok: false, error: sources.length ? '所有免费源都未取到可用节点（可能被墙或源已失效）' : '没有启用的免费源，请先在「管理免费源」里启用或添加', rawCount: r.rawCount, duplicateCount: r.duplicateCount, invalidCount: r.invalidCount, excludedCount: r.excludedCount, sources: r.sources, count: 0 }
-    }
-    const savePool = async (proxies: any[], probed: number): Promise<void> => {
-      const now = new Date().toISOString()
-      const content = buildFreeSubContent(proxies)
-      const poolMeta = {
-        rawCount: r.rawCount, duplicateCount: r.duplicateCount, invalidCount: r.invalidCount,
-        excludedCount: r.excludedCount, sources: r.sources, probed, updatedAt: now,
-        maxDelayMs: Number(opts?.maxDelayMs) || 0
-      }
-      updateSubs((subs) => {
-        let s: any = subs.find((x) => x.id === FREE_POOL_SUB_ID)
-        if (!s) { s = { id: FREE_POOL_SUB_ID, name: FREE_POOL_SUB_NAME, nodeCount: 0 } as any; subs.push(s) }
-        s.name = FREE_POOL_SUB_NAME
-        s.content = content
-        s.nodeCount = proxies.length
-        s.updatedAt = now
-        s.lastError = ''
-        s.pool = poolMeta
-      })
-      await applyConfigHot()
-      if (win && !win.isDestroyed()) win.webContents.send('evt:subs-updated')
-    }
-    await savePool(r.proxies, 0)
-    let finalProxies = r.proxies
-    let probed = 0
-    const maxDelayMs = Number(opts?.maxDelayMs) || 0
-    if (opts?.probe !== false && coreState.running && finalProxies.length) {
-      const st2: any = loadSettings()
-      const { delays, aliveCount } = await probeDelaysStrict(finalProxies.map((p) => String(p.name || '')), {
-        controllerPort: getControllerPort(), secret: getControllerSecret(), testUrl: st2.delayTestUrl || DEFAULT_DELAY_TEST_URL, timeoutMs: Math.min(5000, Number(st2.delayTestTimeout || 5) * 1000)
-      })
-      probed = Object.keys(delays).length
-      // 真实测活：配置了延迟阈值就按阈值筛；没配阈值也剔除全部测不通的死节点（不再只测不筛）
-      const alive = maxDelayMs > 0
-        ? filterByDelay(finalProxies, delays, maxDelayMs)
-        : finalProxies.filter((p) => Number(delays[String(p.name || '')]) > 0)
-      if (alive.length) { finalProxies = alive; await savePool(finalProxies, probed) }
-      const note = alive.length ? '' : (maxDelayMs > 0 ? '无节点达到延迟阈值 ' + maxDelayMs + 'ms，已保留全部节点未过滤' : '测活未通过任何节点，已保留全部节点未过滤')
-      return { ok: true, rawCount: r.rawCount, duplicateCount: r.duplicateCount, invalidCount: r.invalidCount, excludedCount: r.excludedCount, count: finalProxies.length, probed, aliveCount, filteredByDelay: alive.length > 0, note, sources: r.sources }
-    }
-    return { ok: true, rawCount: r.rawCount, duplicateCount: r.duplicateCount, invalidCount: r.invalidCount, excludedCount: r.excludedCount, count: finalProxies.length, probed, sources: r.sources }
-  })
 
   ipcMain.handle('sub:remove', async (_e, id: string) => {
     updateSubs((subs) => {

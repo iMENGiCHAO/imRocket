@@ -156,7 +156,12 @@ function loadSubsCore(insideLock: boolean): Subscription[] {
   try {
     const parsed = JSON.parse(raw)
     if (!Array.isArray(parsed)) throw new Error('订阅数据不是数组')
-    return parsed as Subscription[]
+    // 一次性迁移：免费节点池已下线，读盘时清掉旧版内置的 free-pool 订阅，避免旧池失效节点继续参与配置生成与智能选优
+    const kept = (parsed as Subscription[]).filter((x: any) => !(x && (x.id === 'free-pool' || x.name === '免费节点池')))
+    if (kept.length !== parsed.length) {
+      try { writeFileAtomic(file, JSON.stringify(kept, null, 2) + '\n') } catch { /* 迁移落盘失败不阻断读取 */ }
+    }
+    return kept
   } catch (e: any) {
     // 保留损坏现场供排查，再尝试从上一份完整备份恢复
     try {

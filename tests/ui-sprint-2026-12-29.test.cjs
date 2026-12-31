@@ -21,7 +21,7 @@ ok(ui.includes('完整链接请用菜单复制') || ui.includes('help('), '原�
 
 // 2. Studio 免费源列表脱敏
 ok(subsVue.includes('function maskUrl(raw: string)') && subsVue.includes('?•••'), 'Studio 新增 maskUrl 脱敏函数')
-ok(subsVue.includes('maskUrl(s.url)') && !subsVue.includes('{{ s.url }}</span>'), 'Studio 免费源列表用 maskUrl 渲染 URL')
+ok(subsVue.includes('maskUrl(s.url)') && !subsVue.includes('{{ s.url }}</span>'), 'Studio 订阅列表用 maskUrl 渲染脱敏 URL')
 
 // 3. 悬浮底栏使用 safeAreaInset 自动避让，不再硬编码 92/96
 ok(ui.includes('.safeAreaInset(edge: .bottom, spacing: 0)'), 'CompactShellHost 用 safeAreaInset 给悬浮底栏做真实占位')

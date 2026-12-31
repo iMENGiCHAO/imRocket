@@ -547,9 +547,49 @@ final class NativeEngine: NSObject, ObservableObject {
 
     // MARK: - 生命周期与定时器
 
+    /// 一次性迁移：免费节点池已下线，清掉旧版本写入的内置订阅（id=free-pool / 名称=免费节点池）与 settings.freePool 配置，
+    /// 避免旧池里的失效节点继续参与配置生成与智能选优；用户手动添加的普通订阅与节点不受影响。
+    private func purgeLegacyFreePoolData() -> Bool {
+        var changed = false
+        let subsPath = userData + "/subscriptions.json"
+        let subs = JSONFile.readArray(subsPath)
+        let kept = subs.filter { item in
+            let id = String((item["id"] as? String) ?? "")
+            let name = String((item["name"] as? String) ?? "")
+            return id != "free-pool" && name != "免费节点池"
+        }
+        if kept.count != subs.count {
+            if JSONFile.write(subsPath, kept) {
+                changed = true
+                AppLog.log("migrate: removed legacy free-pool subscription (\(subs.count - kept.count) entry)")
+            }
+        }
+        settingsWriteLock.lock()
+        var cur = JSONFile.readDict(settingsPath)
+        if cur["freePool"] != nil {
+            cur.removeValue(forKey: "freePool")
+            let fileLock = acquireSettingsFileLock()
+            if JSONFile.write(settingsPath, cur, permissions: 0o600) {
+                changed = true
+                invalidateSettingsCache()
+                ControllerHTTP.invalidateCaches()
+                AppLog.log("migrate: removed legacy settings.freePool")
+            }
+            releaseSettingsFileLock(fileLock)
+        }
+        settingsWriteLock.unlock()
+        return changed
+    }
+
     func bootstrap() {
         // 单实例锁在 applicationWillFinishLaunching 中已提前获取
         if lockFD < 0 { _ = acquireInstanceLock() }
+        let migratedFreePool = purgeLegacyFreePoolData()
+        // 旧免费池清理后立即从剩余订阅重建配置，绝不能让含旧池节点（含已失效节点）的 config.yaml 继续被拉起内核使用
+        if migratedFreePool {
+            let rebuilt = runWorkerWrite(["rebuild"], timeout: 90)
+            AppLog.log("migrate: free-pool cleanup rebuild ok=\(rebuilt)")
+        }
         lock.lock()
         let s = settings()
         // 启动策略：启动即自动运行本地内核并按规则模式分流；macOS 系统代理由本应用临时接管，
@@ -2549,13 +2589,7 @@ final class NativeEngine: NSObject, ObservableObject {
             }
             // sing-box 或 scene 模式：更新设置后走 worker 全量重建 + 热重载/重启
             self.fastWorkerQueue.async {
-                self.withWorkerWriteLock { _ = self.updateSettings(["mode": normalized]) }
-                let rebuilt: (ok: Bool, obj: [String: Any]?)
-                if let fast = self.callPersistentWorker(["rebuild"], timeout: 30) {
-                    rebuilt = fast
-                } else {
-                    rebuilt = self.runWorkerRaw(["rebuild"], timeout: 120)
-                }
+                let rebuilt: (ok: Bool, obj: [String: Any]?) = self.withWorkerWriteLock { self.callPersistentWorker(["rebuild"], timeout: 30) ?? self.runWorkerRaw(["rebuild"], timeout: 120) }
                 if rebuilt.ok {
                     self.queue.async {
                         var applyOk = true
@@ -4501,7 +4535,8 @@ final class NativeEngine: NSObject, ObservableObject {
 
     func addSubscription(url: String, name: String, completion: ((Bool, String) -> Void)? = nil) {
         let cr = coreRunningSnapshot()
-        var args = ["import-sub", "--url", url, "--core-running", cr ? "1" : "0"]
+        // 统一走 --content：由 addSubscriptionCore 识别订阅地址 / 单节点分享链接 / Base64 内容，避免节点链接被当成 HTTP 订阅下载
+        var args = ["import-sub", "--content", url, "--core-running", cr ? "1" : "0"]
         if !name.isEmpty { args += ["--name", name] }
         runSlowWorkerTask(args, timeout: 120, busy: "正在拉取订阅…") { [weak self] ok, obj in
             guard let self = self else { return }
@@ -4666,94 +4701,6 @@ final class NativeEngine: NSObject, ObservableObject {
                 DispatchQueue.main.async { self.dataRevision += 1 }
                 finish(false, self.workerErr(obj, fallback: "移除订阅失败"))
             }
-        }
-    }
-
-    /// 免费节点预筛选池采集（复用一次性 worker 的 free-pool 子命令，与 Electron 工具箱同一实现）
-    func refreshFreePool(maxDelayMs: Int = 0, completion: ((Bool, String, Int, String) -> Void)? = nil) {
-        let cr = coreRunningSnapshot()
-        runSlowWorkerTask(["free-pool", "--max-delay", String(max(0, maxDelayMs)), "--core-running", cr ? "1" : "0"], timeout: 300, busy: "正在采集并筛选免费节点…") { [weak self] ok, obj in
-            guard let self = self else { return }
-            let o = obj ?? [:]
-            let count = (o["count"] as? Int) ?? (o["count"] as? NSNumber)?.intValue ?? 0
-            let srcs = (o["sources"] as? [[String: Any]]) ?? []
-            let srcOk = srcs.filter { (($0["ok"] as? Bool) ?? false) }.count
-            let note = String((o["note"] as? String) ?? "")
-            let detail = srcs.isEmpty ? "" : "（\(srcOk)/\(srcs.count) 个源可用）" + (note.isEmpty ? "" : " · " + note)
-            let finish: (Bool, String) -> Void = { okFinal, msg in
-                DispatchQueue.main.async { completion?(okFinal, msg, count, detail) }
-            }
-            if !ok {
-                finish(false, self.workerErr(obj, fallback: "免费节点采集失败"))
-                return
-            }
-            self.queue.async {
-                _ = self.reloadAfterWorkerChange()
-                finish(true, "")
-            }
-        }
-    }
-
-    /// 读取免费源配置（缺省时由 worker 回落内置默认源，并附带每个源上次采集结果）
-    func loadFreeSources(completion: @escaping ([String: Any]?, String) -> Void) {
-        runFastWorker(["free-sources"], timeout: 10) { [weak self] ok, obj in
-            let err = ok ? "" : (self?.workerErr(obj, fallback: "读取采集源失败") ?? "读取采集源失败")
-            completion(ok ? obj : nil, err)
-        }
-    }
-
-    /// 保存免费源列表与/或延迟过滤阈值（sources 传 nil 时只改阈值；worker 统一校验公网地址与去重）
-    func saveFreeSources(_ sources: [[String: Any]]? = nil, maxDelayMs: Int? = nil, completion: ((Bool, String) -> Void)? = nil) {
-        var args: [String] = ["free-save-sources"]
-        if let list = sources {
-            let clean: [[String: Any]] = list.map { item in
-                let enabled = (item["enabled"] as? Bool) ?? true
-                return [
-                    "id": String((item["id"] as? String) ?? ""),
-                    "name": String((item["name"] as? String) ?? ""),
-                    "url": String((item["url"] as? String) ?? ""),
-                    "enabled": enabled
-                ]
-            }
-            guard JSONSerialization.isValidJSONObject(clean),
-                  let data = try? JSONSerialization.data(withJSONObject: clean),
-                  let json = String(data: data, encoding: .utf8) else {
-                DispatchQueue.main.async { completion?(false, "免费源参数编码失败") }
-                return
-            }
-            args += ["--json", json]
-        }
-        if let md = maxDelayMs { args += ["--max-delay", String(max(0, md))] }
-        if sources == nil && maxDelayMs == nil {
-            DispatchQueue.main.async { completion?(false, "没有需要保存的免费源设置") }
-            return
-        }
-        runFastWorker(args, timeout: 10, write: true) { [weak self] ok, obj in
-            let err = ok ? "" : (self?.workerErr(obj, fallback: "保存采集源失败") ?? "保存采集源失败")
-            completion?(ok, err)
-        }
-    }
-
-    /// 恢复内置默认免费源（删除用户自定义 sources，让 worker 回落默认源）
-    func resetFreeSources(completion: ((Bool, String) -> Void)? = nil) {
-        runFastWorker(["free-reset-sources"], timeout: 10, write: true) { [weak self] ok, obj in
-            let err = ok ? "" : (self?.workerErr(obj, fallback: "恢复默认采集源失败") ?? "恢复默认采集源失败")
-            completion?(ok, err)
-        }
-    }
-
-    /// 测试单个免费源：真实抓取并解析节点数，不修改任何订阅或当前节点（独立 worker，不阻塞快速 worker）
-    func testFreeSource(url: String, completion: ((Bool, Int, Int, String) -> Void)? = nil) {
-        let u = url.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !u.isEmpty else { DispatchQueue.main.async { completion?(false, 0, 0, "请填写免费源链接") }; return }
-        runSlowWorkerTask(["free-test-source", "--url", u], timeout: 45, busy: "", write: false) { [weak self] okIn, obj in
-            guard let self = self else { return }
-            let o = obj ?? [:]
-            let count = (o["count"] as? Int) ?? (o["count"] as? NSNumber)?.intValue ?? 0
-            let ms = (o["ms"] as? Int) ?? (o["ms"] as? NSNumber)?.intValue ?? 0
-            let ok = okIn && ((o["ok"] as? Bool) ?? true) && count > 0
-            let msg = ok ? "" : self.workerErr(o, fallback: "测源失败")
-            DispatchQueue.main.async { completion?(ok, count, ms, msg) }
         }
     }
 

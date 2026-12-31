@@ -12,7 +12,7 @@
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Personal%20Use%20%C2%B7%20Commercial%20by%20permission-2ea44f"></a>
 </p>
 
-**iMrocket** 是一款桌面代理客户端：macOS 采用 SwiftUI / AppKit 原生常驻壳作为当前发布主版本；Windows / Linux 桌面端源码保留并沿用同一套信息架构与视觉语言，需在目标平台真机验收通过后才会重新发布安装包。内置 **mihomo + sing-box 双内核**、规则分流、系统代理自动接管与退出还原、TUN 增强、固定节点锁 IP 与智能选优、按订阅来源分组的节点列表、免费节点池、流量账本，以及开放的本地 MCP / AI 智能体控制面。
+**iMrocket** 是一款桌面代理客户端：macOS 采用 SwiftUI / AppKit 原生常驻壳作为当前发布主版本；Windows / Linux 桌面端源码保留并沿用同一套信息架构与视觉语言，需在目标平台真机验收通过后才会重新发布安装包。内置 **mihomo + sing-box 双内核**、规则分流、系统代理自动接管与退出还原、TUN 增强、固定节点锁 IP 与智能选优、按订阅来源分组的节点列表、订阅与单节点分享链接直接导入、流量账本，以及开放的本地 MCP / AI 智能体控制面。
 
 当前稳定版为 **v2.0.12（冻结基线）**，不自动升级小版本，旧版本与有问题的安装包已清理，说明见 [docs/STABLE-BASELINE.md](docs/STABLE-BASELINE.md)。逐版变更与实测记录见 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -74,7 +74,7 @@
 - **固定节点 / 智能优选**：手动选定节点后会固定当前出口 IP，不再自动跳转；首页当前节点后显示「已锁定」状态，只有用户显式解除后才恢复自动选优，进入设置页或重建配置不会误解锁。
 - **组内 / 跨组选优**：可单独启用组内选优，也可交叉启用跨组选优（相当于把各组节点合并后统一挑选更快节点），两种模式可同时运行。
 - **智能节点优选**：结合实时延迟与历史质量分（成功率、延迟 EWMA、时间衰减）选路，带滞回与双次确认，避免节点抖动时来回切换。
-- **免费节点池**：公开免费源聚合（去重 → 代理优先抓取 → 真内核测活 → 写入内置订阅），支持自动 / 手动采集、自定义采集源管理。
+- **订阅与单节点直接导入**：在「添加订阅 / 节点」粘贴订阅链接、`vless://` / `vmess://` / `trojan://` / `ss://` 等单节点分享链接或 Base64 内容即可入库；不内置需要逐条维护的公开免费节点池，旧版 `free-pool` 订阅与 `freePool` 配置会在升级启动时自动清理。
 - **订阅格式兼容**：自动识别 Clash / mihomo YAML、sing-box、V2Ray / Xray JSON、Surge、Quantumult X、Loon、SSD、多层 base64 与裸 URI；抓取遇 UA 拦截或 HTML 自动切换 UA 重试，失败保留旧节点。
 - **单节点详情与编辑**：可改名称、服务器、端口、凭据、TLS / SNI / UDP 并热重载；TLS 用 IP 且无 SNI 时给出告警并支持从节点名补全 SNI。
 
@@ -87,7 +87,7 @@
 
 ### 自动化与开放能力
 
-- **本地 MCP Server**：**19 工具 / 2 资源 / 5 提示词**，包含 `imrocket_flow_query`、`imrocket_rule_attribution`、`imrocket_audit_log`，直接读取本机账本与控制器。
+- **本地 MCP Server**：**15 工具 / 2 资源 / 4 提示词**，包含 `imrocket_flow_query`、`imrocket_rule_attribution`、`imrocket_audit_log`，直接读取本机账本与控制器。
 - **CLI / URL Scheme**：`imrocket` CLI 与 `imrocket://` 深度链接，支持连接 / 断开 / 切换节点 / 更新订阅等动作。
 - **AI 安全护栏**：MCP 工具标注只读 / 破坏性；高风险操作（断开连接、切换 rule / global / direct）需用户确认并携带 `confirm: true`。
 - **一键健康自愈**：体检 → 修复 → 反馈；局域网 iPhone 伴侣 RemoteLink（HTTPS + 证书指纹固定）。
@@ -98,7 +98,7 @@
 | --- | :---: | :---: | :---: |
 | 主窗口与高级工具箱 | 原生 SwiftUI 常驻壳 | Electron 桌面端 | Electron 桌面端 |
 | 系统代理接管与退出还原 | ✅ | ✅ 注册表 / WinINET | ✅ GNOME gsettings |
-| 规则分流 / 双内核 / 订阅 / 免费节点池 | ✅ | ✅ | ✅ |
+| 规则分流 / 双内核 / 订阅 / 单节点导入 | ✅ | ✅ | ✅ |
 | 智能节点优选与固定节点 | ✅ | ✅ | ✅ |
 | 应用内自动更新 | ✅ DMG | ✅ zip | ✅ AppImage |
 | 内核独立更新与回滚 | ✅ | ✅ | ✅ |
@@ -151,14 +151,14 @@ npx electron-builder --linux --x64 --config electron-builder.linux.yml --publish
 |---|---|---|
 | 原生常驻壳（macOS） | `native/shell/*.swift` | 主窗口 UI、菜单栏、内核生命周期、TUN / 代理守护、RemoteLink 服务 |
 | Electron 桌面端 | `src/main/` + `src/renderer/` | Windows / Linux 主界面、跨平台系统代理、更新安装、高级工具箱 |
-| 一次性 worker | `src/worker/index.ts` | 订阅导入 / 刷新、免费节点池采集、配置预校验与写盘（跑完即退） |
+| 一次性 worker | `src/worker/index.ts` | 订阅导入 / 刷新、配置预校验与写盘（跑完即退） |
 | 特权助手（macOS） | `native/helperd.c` + `src/main/persistent-helper.ts` | root 守护 TUN 内核与 pf 断网保护（uid 校验 + 固定命令白名单） |
 | iOS 伴侣 | `ios/iMrocketLink/` | iPhone 局域网控制伴侣（HTTPS + 证书指纹固定） |
 
 ## 安全与隐私
 
 - 代理密钥、节点配置与控制器密钥仅存储在本机用户目录（文件权限 0600）。
-- 免费节点池中的节点来自公开互联网共享，稳定性与隐私无法保证，**请勿用于登录账号、支付或处理敏感信息**。
+- 不内置公开免费节点池：节点仅来自用户主动添加的订阅或单节点分享链接，未经验证的公开节点不会默认进入配置。
 - 本项目为独立开发的开源客户端，与任何第三方代理客户端官方均无关联。
 
 ## 文档导航

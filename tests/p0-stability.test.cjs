@@ -27,7 +27,6 @@ function loadBundle(entry, userDataDir) {
 const netmon = loadBundle('src/main/netmon.ts')
 const flow = loadBundle('src/main/flow-ledger.ts')
 const audit = loadBundle('src/main/rule-audit.ts')
-const free = loadBundle('src/main/free-nodes.ts')
 const share = loadBundle('src/main/share-protocols.ts')
 const read = (rel) => fs.readFileSync(path.join(base, rel), 'utf-8')
 
@@ -71,20 +70,6 @@ async function main() {
     eq(r.summary.matched, 1, 'matched=1')
     eq(r.summary.unmatched, 1, '空 rule 计入 unmatched')
     ok(!r.flowSuggestions.some((s) => s.index === 2 && s.action === 'delete'), '兜底 MATCH 不出删除建议')
-  })
-
-  await test('免费池协议白名单：masque/wireguard/openvpn 入库前剔除并计数', () => {
-    const proxies = [
-      { name: 'vmess-ok', type: 'vmess', server: '1.1.1.1', port: 443, uuid: 'u' },
-      { name: 'wg', type: 'wireguard', server: '2.2.2.2', port: 51820, 'private-key': 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=', 'public-key': 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=', ip: '10.0.0.2/32' },
-      { name: 'masque', type: 'masque', server: '3.3.3.3', port: 443, 'private-key': 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=', 'public-key': 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=', ip: '10.0.0.3/32' }
-    ]
-    const r = free.dedupeAndValidate(proxies)
-    eq(r.proxies.length, 1, '只保留 vmess')
-    eq(r.proxies[0].name, 'vmess-ok')
-    eq(r.excludedCount, 2, '剔除 2 个异常协议')
-    ok(free.isFreePoolSupportedType({ type: 'trojan' }) === true)
-    ok(free.isFreePoolSupportedType({ type: 'openvpn' }) === false)
   })
 
   await test('源码接线：DNS 53 显式直连 · 选优滞回 · 守护退避', () => {

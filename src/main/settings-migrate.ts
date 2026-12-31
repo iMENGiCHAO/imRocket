@@ -89,8 +89,14 @@ const MIGRATIONS: Record<number, (s: Record<string, any>) => Record<string, any>
 export function migrateSettings(raw: unknown): MigrationResult {
   const src = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? { ...(raw as Record<string, any>) } : {}
   const from = typeof src.schemaVersion === 'number' && Number.isFinite(src.schemaVersion) ? src.schemaVersion : 1
+  // 免费节点池已下线：清掉旧版遗留的 freePool 配置（采集源与延迟阈值），避免死配置继续留在设置文件里
+  let removedLegacy = false
+  if (Object.prototype.hasOwnProperty.call(src, 'freePool')) {
+    delete src.freePool
+    removedLegacy = true
+  }
   if (from >= SETTINGS_SCHEMA_VERSION) {
-    return { settings: src, changed: false, from, to: SETTINGS_SCHEMA_VERSION }
+    return { settings: src, changed: removedLegacy, from, to: SETTINGS_SCHEMA_VERSION }
   }
   let cur = src
   for (let v = from; v < SETTINGS_SCHEMA_VERSION; v++) {

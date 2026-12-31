@@ -111,107 +111,7 @@ async function consumeSubsIntent() {
   el.focus({ preventScroll: true })
 }
 watch(() => S.subsIntent, (v) => { if (v) void consumeSubsIntent() })
-// ---- 免费节点池（v1.7.1）：聚合公开免费源 → 去重 → 测活过滤 → 内置订阅 ----
-const freeStatus = ref<any>(null)
-const freeBusy = ref(false)
-const freeMaxDelay = ref(0)
-// 延迟过滤下拉变化即保存（只传 maxDelayMs，不改源列表）；初始加载回填不触发保存
-let freeDelayLoaded = false
-watch(freeMaxDelay, (v) => {
-  if (!freeDelayLoaded) return
-  void window.api.freeSaveSources({ maxDelayMs: Number(v) || 0 }).catch(() => {})
-})
-async function loadFreeStatus() {
-  try {
-    const st = await window.api.freePoolStatus()
-    freeStatus.value = st
-    if (st && st.maxDelayMs) freeMaxDelay.value = Number(st.maxDelayMs) || 0
-    freeDelayLoaded = true
-  } catch { /* 旧版后端无此接口时忽略 */ }
-}
-async function refreshFreePool() {
-  if (freeBusy.value) return
-  freeBusy.value = true
-  try {
-    const r = await window.api.freePoolRefresh({ maxDelayMs: Number(freeMaxDelay.value) || 0, probe: true })
-    if (!r?.ok) { toast(r?.error || '免费节点采集失败', true); return }
-    const srcOk = (r.sources || []).filter((x: any) => x.ok).length
-    toast('免费节点池已更新：' + r.count + ' 个节点（' + srcOk + '/' + (r.sources || []).length + ' 个源可用）' + (r.note ? ' · ' + r.note : ''), !!r.note)
-    await loadSubs(); await loadProxies(); await loadFreeStatus()
-  } catch (e: any) { toast('免费节点采集失败：' + (e.message || e), true) }
-  finally { freeBusy.value = false }
-}
-
-// ---- 免费源管理（可配置，不再硬编码）：增删改源 / 开关 / 单源测试 / 恢复默认 ----
-const freeSourcesOpen = ref(false)
-const freeSources = ref<any[]>([])
-const freeSourcesDefaults = ref<any[]>([])
-const freeSourcesCustom = ref(false)
-const freeNewName = ref('')
-const freeNewUrl = ref('')
-const freeTestingUrl = ref('')
-const freeTestResult = ref<Record<string, any>>({})
-async function openFreeSources() {
-  freeSourcesOpen.value = true
-  await loadFreeSources()
-}
-async function loadFreeSources() {
-  try {
-    const r = await window.api.freeSources()
-    freeSources.value = (r?.sources || []).map((s: any) => ({ ...s }))
-    freeSourcesDefaults.value = r?.defaults || []
-    freeSourcesCustom.value = !!r?.custom
-    if (r?.maxDelayMs) freeMaxDelay.value = Number(r.maxDelayMs) || 0
-  } catch (e: any) { toast('读取免费源失败：' + (e.message || e), true) }
-}
-async function saveFreeSources() {
-  try {
-    await window.api.freeSaveSources({ sources: freeSources.value, maxDelayMs: Number(freeMaxDelay.value) || 0 })
-    toast('免费源已保存')
-    await loadFreeSources()
-  } catch (e: any) { toast('保存免费源失败：' + (e.message || e), true) }
-}
-async function resetFreeSources() {
-  try {
-    await window.api.freeResetSources()
-    toast('已恢复默认免费源')
-    await loadFreeSources()
-  } catch (e: any) { toast('恢复默认失败：' + (e.message || e), true) }
-}
-async function addFreeSource() {
-  const url = freeNewUrl.value.trim()
-  if (!url) { toast('请填写免费源链接', true); return }
-  const dup = freeSources.value.some((s: any) => s.url === url)
-  if (dup) { toast('该链接已在源列表中', true); return }
-  try {
-    const r = await window.api.freeTestSource(url)
-    if (!r?.ok) { toast('该链接不可用：' + (r?.error || '未解析到节点'), true); return }
-    freeSources.value.push({ id: 'src-' + Date.now(), name: freeNewName.value.trim() || url, url, enabled: true, last: { ok: r.ok, count: r.count, ms: r.ms } })
-    freeNewName.value = ''; freeNewUrl.value = ''
-    await saveFreeSources()
-    toast('已添加免费源：' + r.count + ' 个节点')
-  } catch (e: any) { toast('添加失败：' + (e.message || e), true) }
-}
-async function removeFreeSource(i: number) {
-  freeSources.value.splice(i, 1)
-  await saveFreeSources()
-}
-async function toggleFreeSource(s: any) {
-  s.enabled = s.enabled === false ? true : false
-  await saveFreeSources()
-}
-async function testFreeSource(url: string) {
-  freeTestingUrl.value = url
-  freeTestResult.value = { ...freeTestResult.value, [url]: null }
-  try {
-    const r = await window.api.freeTestSource(url)
-    freeTestResult.value = { ...freeTestResult.value, [url]: r }
-    toast(r?.ok ? ('该源可用：' + r.count + ' 个节点（' + (r.ms || 0) + 'ms）') : ('该源不可用：' + (r?.error || '')), !r?.ok)
-  } catch (e: any) { toast('测试失败：' + (e.message || e), true) }
-  finally { freeTestingUrl.value = '' }
-}
-
-onMounted(() => { void loadSubs(); void consumeSubsIntent(); void loadFreeStatus() })
+onMounted(() => { void loadSubs(); void consumeSubsIntent() })
 
 async function importQr() {
   const p = qrPreview.value
@@ -409,7 +309,7 @@ async function confirmRemove() {
         <div class="icon"><Icon name="cloud" :size="18" /></div>
         <div class="row-main">
           <div class="row-title" data-no-i18n>{{ s.name }}</div>
-          <div class="row-sub">{{ s.url ? '远程订阅' : '本地节点' }} · {{ s.updatedAt ? new Date(s.updatedAt).toLocaleString() : '未更新' }}{{ (s.userAgent || (s.headers && Object.keys(s.headers).length)) ? ' · 自定义请求' : '' }}</div>
+          <div class="row-sub">{{ s.url ? '远程订阅' : '本地节点' }} · <span v-if="s.url" data-no-i18n>{{ maskUrl(s.url) }} · </span>{{ s.updatedAt ? new Date(s.updatedAt).toLocaleString() : '未更新' }}{{ (s.userAgent || (s.headers && Object.keys(s.headers).length)) ? ' · 自定义请求' : '' }}</div>
           <div v-if="s.filter" class="row-sub">筛选：{{ s.filter.slice(0, 48) }}{{ s.filter.length > 48 ? '…' : '' }}</div>
           <div v-if="s.lastError" class="row-sub sub-error-line"><span>上次更新失败：</span><span data-no-i18n>{{ s.lastError }}</span></div>
           <div v-if="s.usage" class="sub-usage">
@@ -426,41 +326,6 @@ async function confirmRemove() {
     <div class="section-footer">节点自动更新：{{ autoSubText }} · 拖动订阅可调整顺序</div>
   </div>
 
-
-  <div class="section">
-    <div class="section-header">免费节点池（预筛选）</div>
-    <div class="group">
-      <div class="row">
-        <div class="icon blue"><Icon name="tower" :size="18" /></div>
-        <div class="row-main">
-          <div class="row-title">免费节点池（预筛选）</div>
-          <div class="row-sub" v-if="freeStatus?.exists">{{ freeStatus.count }} 个节点 · 更新于 {{ freeStatus.updatedAt ? new Date(freeStatus.updatedAt).toLocaleString() : '—' }}</div>
-          <div class="row-sub" v-else>预筛选池：从你维护的采集源抓取、去重并用内核真实测活</div>
-        </div>
-        <button class="btn btn-sm" :disabled="freeBusy" @click="openFreeSources" aria-label="手动采集免费节点">手动采集</button>
-        <button class="btn btn-sm primary" :disabled="freeBusy" @click="refreshFreePool" aria-label="自动采集免费节点">{{ freeBusy ? '采集中…' : '自动采集' }}</button>
-      </div>
-      <div class="row">
-        <div class="row-main"><div class="row-sub">延迟过滤（筛选时用当前内核真实测活剔除超时节点；选择阈值会同时限制延迟上限）</div></div>
-        <select class="sr-inline-input" v-model.number="freeMaxDelay" aria-label="免费节点延迟过滤">
-          <option :value="0">仅测活（不限延迟）</option>
-          <option :value="300">≤ 300ms</option>
-          <option :value="500">≤ 500ms</option>
-          <option :value="800">≤ 800ms</option>
-          <option :value="1500">≤ 1500ms</option>
-        </select>
-      </div>
-      <div role="button" tabindex="0" v-kb class="row clickable" @click="openFreeSources" @keydown.enter.prevent="openFreeSources" aria-label="管理免费源">
-        <div class="icon"><Icon name="server" :size="18" /></div>
-        <div class="row-main">
-          <div class="row-title">管理免费源</div>
-          <div class="row-sub">手动维护采集源（增删改 / 开关 / 单源测试 / 恢复默认），不做全网自动发现</div>
-        </div>
-        <span class="chev"><Icon name="chevron-right" :size="18" /></span>
-      </div>
-    </div>
-    <div class="section-footer">免费节点来自公开共享，稳定性与隐私无法保证，请勿用于登录或支付等敏感场景。</div>
-  </div>
 
   <div class="section">
     <div class="section-header">添加订阅 / 节点</div>
@@ -495,52 +360,6 @@ async function confirmRemove() {
       <button class="ctx-item danger" @click="menuRemove(subMenu.sub)" aria-label="删除订阅菜单">删除</button>
     </div>
   </div>
-
-  <!-- 管理免费源（可配置） -->
-  <AppSheet v-if="freeSourcesOpen" @close="freeSourcesOpen = false">
-    <div class="sr-sheet-title">管理免费源</div>
-    <div class="section-footer" style="text-align:left;margin:6px 0 10px">勾选启用；每个源会单独显示最近一次采集结果。留空/删光时不会回落默认源（可用「恢复默认」一键复原）。</div>
-    <div class="group">
-      <div v-for="(s, i) in freeSources" :key="s.id || s.url" class="row" :class="{ disabled: s.enabled === false }">
-        <label class="free-src-check" style="display:flex;align-items:center;gap:8px;flex:1;min-width:0">
-          <input type="checkbox" :checked="s.enabled !== false" @change="toggleFreeSource(s)" :aria-label="'启用免费源 ' + s.name" />
-          <span style="min-width:0">
-            <span class="row-title" style="display:block">{{ s.name }}</span>
-            <span class="row-sub" style="display:block;word-break:break-all">{{ maskUrl(s.url) }}</span>
-            <span v-if="s.last" class="row-sub" style="display:block">{{ s.last.ok ? ('上次：' + s.last.count + ' 个节点 · ' + (s.last.ms || 0) + 'ms') : ('上次失败：' + (s.last.error || '无节点')) }}</span>
-            <span v-if="freeTestResult[s.url]" class="row-sub" style="display:block">{{ freeTestResult[s.url].ok ? ('测试：' + freeTestResult[s.url].count + ' 个节点') : ('测试失败：' + (freeTestResult[s.url].error || '')) }}</span>
-          </span>
-        </label>
-        <button class="btn btn-sm" :disabled="freeTestingUrl === s.url" @click.stop="testFreeSource(s.url)" :aria-label="'测试免费源 ' + s.name">{{ freeTestingUrl === s.url ? '…' : '测试' }}</button>
-        <button class="row-act" @click.stop="removeFreeSource(i)" :aria-label="'删除免费源 ' + s.name"><Icon name="trash" :size="16" /></button>
-      </div>
-      <div v-if="!freeSources.length" class="empty">没有免费源，请添加或点「恢复默认源」</div>
-    </div>
-    <div class="free-add-card">
-      <div class="free-add-head">
-        <div class="free-add-icon"><Icon name="plus" :size="16" /></div>
-        <div>
-          <div class="free-add-title">添加免费采集源</div>
-          <div class="free-add-sub">支持订阅链接 / Base64 节点列表 / Clash YAML，保存前会真实抓取测试</div>
-        </div>
-      </div>
-      <div class="free-add-field">
-        <label class="free-add-label" for="free-new-name">名称（可选）</label>
-        <input id="free-new-name" class="field-box" v-model="freeNewName" placeholder="例如：公开节点合集" aria-label="新免费源名称" />
-      </div>
-      <div class="free-add-field">
-        <label class="free-add-label" for="free-new-url">源链接</label>
-        <input id="free-new-url" class="field-box" v-model="freeNewUrl" placeholder="https:// 免费节点源链接" aria-label="新免费源链接" />
-      </div>
-      <button class="btn primary free-add-submit" @click="addFreeSource" aria-label="添加免费源">测试并添加采集源</button>
-    </div>
-    <div class="sr-sheet-btns">
-      <button class="sr-sheet-btn" @click="resetFreeSources" aria-label="恢复默认免费源">恢复默认源</button>
-    </div>
-    <div class="sr-sheet-btns">
-      <button class="sr-sheet-btn" @click="freeSourcesOpen = false" aria-label="关闭免费源管理">关闭</button>
-    </div>
-  </AppSheet>
 
   <!-- 扫码识别结果确认 -->
   <AppSheet v-if="qrPreview" @close="qrPreview = null">
@@ -592,16 +411,6 @@ async function confirmRemove() {
 </template>
 
 <style scoped>
-.free-add-card { margin-top: 12px; padding: 14px; border-radius: 16px; background: var(--lg-surface); border: 1px solid var(--hairline, rgba(128,128,128,.18)); display: flex; flex-direction: column; gap: 10px; }
-.free-add-head { display: flex; align-items: center; gap: 10px; }
-.free-add-icon { width: 30px; height: 30px; border-radius: 9px; background: rgba(10,132,255,.14); color: var(--blue); display: flex; align-items: center; justify-content: center; flex: none; }
-.free-add-title { font-size: 14px; font-weight: 600; }
-.free-add-sub { font-size: 11.5px; color: var(--text-2, #8e8e93); margin-top: 2px; line-height: 1.4; }
-.free-add-field { display: flex; flex-direction: column; gap: 5px; }
-.free-add-label { font-size: 11.5px; font-weight: 600; color: var(--text-2, #8e8e93); padding-left: 2px; }
-.free-add-card .field-box { width: 100%; box-sizing: border-box; min-height: 40px; border-radius: 11px; padding: 0 12px; background: var(--bg, rgba(128,128,128,.08)); border: 1px solid var(--hairline, rgba(128,128,128,.18)); color: inherit; font-size: 14px; }
-.free-add-card .field-box:focus { outline: none; border-color: var(--blue); }
-.free-add-submit { width: 100%; min-height: 40px; border-radius: 12px; font-weight: 600; }
 </style>
 <style scoped>
 .sub-row .row-act {

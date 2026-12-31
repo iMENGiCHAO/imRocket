@@ -36,7 +36,6 @@
     "dist:arm64": "node scripts/prepare-arch-bins.cjs && electron-vite build && electron-builder --mac --arm64 --config electron-builder.arm64.yml",
     "build:worker": "node scripts/build-worker.cjs",
     "build:native-shell": "bash scripts/build-native-shell.sh",
-    "e2e:free-pool": "node tests/e2e-free-pool-isolated.cjs",
     "e2e:native": "node tests/e2e-native-isolated.cjs"
   },
   "devDependencies": {

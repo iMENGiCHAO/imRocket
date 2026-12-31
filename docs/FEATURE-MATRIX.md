@@ -13,7 +13,7 @@
 | 系统代理防漂移 | ✅ | `native/shell/Support.swift`、`Engine.swift`、`src/main/sysproxy.ts` | 启动前快照原代理、退出还原、外部覆盖保护，异常退出自动还原网络；Windows 走注册表 / WinINET，Linux 走 GNOME gsettings |
 | 订阅更新与筛选 | ✅ | `src/main/subscription.ts`、`src/main/streams.ts`、`src/worker/index.ts`（list-nodes） | 代理优先抓取、失败回退直连、退避重试、正则筛选、节点排序；原生壳未连接时也能浏览已导入节点，导入后首页 / 节点页立即刷新，点击自动连接并切换 |
 | 单节点详情与编辑 | ✅ | `native/shell/AppUI.swift`、`native/shell/Engine.swift`、`src/worker/index.ts`（node-detail / node-update）、`src/main/node-edit.ts` | 原生详情卡片随侧边栏展开/收起自适应居中或底部形态；可编辑名称、服务器、端口、UUID/密码/用户名/加密/flow/传输、SNI、TLS、跳过证书校验、UDP；写回订阅并热重载，改名同步引用；仅保留底部关闭入口；TLS 走 IP 且无 SNI 时告警并支持从节点名一键补全 SNI |
-| 免费节点池 | ✅ | `src/main/free-nodes.ts`、`src/worker/index.ts`（free-sources / free-save-sources / free-reset-sources / free-test-source）、`native/shell/AppUI.swift` | 公开源聚合去重 → 真内核测活过滤（默认“仅测活”也会剔除超时节点，可选延迟上限）→ 写入内置订阅；原生与工具箱均可手动添加/编辑/启停/单源测试/删除/恢复默认采集源，保存前真实抓取验证，拒绝私网与非 http(s) 链接 |
+| 订阅与单节点直接导入 | ✅ | `native/shell/AppUI.swift`（添加订阅表单）、`native/shell/Engine.swift`（import-sub --content）、`src/main/sub-ops.ts`、`src/main/subscription.ts` | 支持订阅链接、vless/vmess/trojan/ss/ssr/hysteria2/tuic 等单节点分享链接与 Base64 内容；后台自动识别类型并入库，不再内置需要手动维护的免费节点池；旧 free-pool 订阅与 freePool 配置启动时自动清理 |
 | 协议覆盖 | ✅ 主流 | mihomo / sing-box | SS / SSR / VMess / VLESS / Trojan / Hysteria2 / TUIC / AnyTLS / WireGuard / AmneziaWG / ZeroTier / Mieru / Snell / SSH 等；Mieru 支持订阅配置与 `mieru://` 分享链接解析/回写；AmneziaWG / ZeroTier / Mieru 仅 mihomo（sing-box 跳过并给出原因） |
 
 ## 二、分流与规则
@@ -49,7 +49,7 @@
 | 原生 SwiftUI / AppKit 常驻壳（macOS） | ✅ | 主窗口、菜单栏、内核生命周期、TUN 与代理守护均在原生层；后台常驻 RSS 约 35MB 量级 |
 | Windows / Linux 桌面端 | ⚠️ 源码保留、待真机发布 | Electron 主窗口与高级工具箱源码保留；系统代理自动接管与还原；旧 NSIS / zip 与 AppImage / tar.gz / deb 安装包因未完成目标平台真机验收已从当前 Release 下架 |
 | 跨平台应用内更新 | ✅ | latest.json 分平台资产；Windows zip 辅助脚本覆盖并重启，Linux AppImage 原位替换并重启；内核更新安装到用户目录并写指针 |
-| 原生「连接」页 | ✅ | 直读内核 `/connections`：规则命中、节点链、进程、上下行；搜索、单条断开；规则编辑弹窗可选匹配方式（域名后缀/精确域名/域名关键字/IPv4/IPv6/进程名）与去向（代理/直连/拦截），支持命中自定义规则时直接改去向，保存后置顶热载，重建失败完整回滚；原生订阅与免费源弹窗统一随侧边栏自适应 |
+| 原生「连接」页 | ✅ | 直读内核 `/connections`：规则命中、节点链、进程、上下行；搜索、单条断开；规则编辑弹窗可选匹配方式（域名后缀/精确域名/域名关键字/IPv4/IPv6/进程名）与去向（代理/直连/拦截），支持命中自定义规则时直接改去向，保存后置顶热载，重建失败完整回滚；原生订阅弹窗统一随侧边栏自适应 |
 | ⌘K 命令面板 | ✅ | 模糊搜索页面 / 节点 / 开关 / 模式并一步执行 |
 | 首页服务器列表 | ✅ | 从全部策略组汇总节点、按实时/缓存延迟升序展示最快 6 条（标题「最快 6」）；含实时速率曲线、国旗头像、延迟胶囊、下拉刷新、左滑操作 |
 | 紧凑悬浮底栏 | ✅ | 滚动收缩为首页图标胶囊（仅图标不显示文字），回顶展开（AppKit `boundsDidChange` 驱动） |
@@ -63,7 +63,7 @@
 
 | 能力 | 状态 | 说明 |
 | --- | --- | --- |
-| 本地 MCP Server | ✅ | 19 工具 / 2 资源 / 5 提示词；含 `imrocket_flow_query`、`imrocket_rule_attribution`、`imrocket_audit_log`，直读本机账本与审计文件，打包态原生壳下也可用 |
+| 本地 MCP Server | ✅ | 15 工具 / 2 资源 / 4 提示词；含 `imrocket_flow_query`、`imrocket_rule_attribution`、`imrocket_audit_log`，直读本机账本与审计文件，打包态原生壳下也可用 |
 | `imrocket` CLI | ✅ | 与 MCP 共用 worker 能力 |
 | URL Scheme | ✅ | `imrocket://` 动作（连接、选节点、加订阅、切路由、配色等），同时兼容历史 deep link 前缀 |
 | 本地 HTTP 控制接口 | ✅ | Unix Socket 控制面：`/status`、`/show`、`/quit`、`/app-update` 等 |
