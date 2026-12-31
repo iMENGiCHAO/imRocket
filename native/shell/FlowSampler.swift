@@ -59,6 +59,13 @@ final class NativeFlowSampler {
         }
     }
 
+    /// 退出专用：只取消定时器、不等待采样队列里可能正在写大量账本记录的 flush，避免退出被磁盘慢 IO 卡住数十秒。
+    func cancelAtQuit() {
+        timer?.cancel()
+        timer = nil
+        stopped = true
+    }
+
     func stop() {
         queue.sync {
             if self.stopped { return }

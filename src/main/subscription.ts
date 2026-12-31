@@ -2371,12 +2371,22 @@ export function buildDnsConfig(settings: any): any {
     return Array.isArray(v) && v.length ? v.map(String) : fallback.slice()
   }
   const nameserver = pick('nameserver', ['https://dns.alidns.com/dns-query', 'https://doh.pub/dns-query'])
-  const fallback = pick('fallback', ['https://cloudflare-dns.com/dns-query', 'https://dns.google/dns-query'])
   const defaultNameserver = pick('defaultNameserver', ['223.5.5.5', '119.29.29.29'])
   const respectRules = dnsIn.respectRules === true
+  const enhancedMode = dnsIn.enhancedMode || 'fake-ip'
+  // respect-rules + fake-ip 模式下，境外 DoH fallback（cloudflare-dns.com / dns.google）会被规则送进代理组；
+  // 一旦当前节点较慢或免费节点失效，每次回退解析都要等 4-8 秒超时，TUN 首包访问被明显拖慢并刷大量重试日志。
+  // fake-ip 下代理连接本身按域名交给远端解析，本地不依赖境外 fallback；仅在 fake-ip + respect-rules 时剔除这两个境外回退地址。
+  const fallbackRaw = pick('fallback', ['https://cloudflare-dns.com/dns-query', 'https://dns.google/dns-query'])
+  const fallback = (respectRules && enhancedMode === 'fake-ip')
+    ? fallbackRaw.filter((u) => {
+        const authority = String(u).split('#')[0].split('://')[1] || ''
+        const host = authority.split('/')[0].split(':')[0].toLowerCase().replace(/\.$/, '')
+        return host !== 'cloudflare-dns.com' && host !== 'dns.google'
+      })
+    : fallbackRaw
   // respect-rules 需要 proxy-server-nameserver 解析节点域名，缺失时补国内 IP DNS 兜底
   const proxyServerNameserver = pick('proxyServerNameserver', respectRules ? ['223.5.5.5', '119.29.29.29'] : [])
-  const enhancedMode = dnsIn.enhancedMode || 'fake-ip'
   const fakeRangeRes = validateFakeIpRange(dnsIn.fakeIpRange)
   const fakeIpRange = fakeRangeRes.ok ? fakeRangeRes.value : '198.18.0.1/16'
   // 进阶字段与 UI/主进程共用同一套校验；旧配置或手工改坏的设置不直接透传给内核
@@ -2429,6 +2439,12 @@ export function buildConfig(allProxies: any[], subRules: string[], settings: any
     if (sid) (subNames[sid] || (subNames[sid] = [])).push(out.name)
     delete out.__subId
     return out
+  }).filter((p) => {
+    // 实机排查：AmneziaWG 节点在本机内核里会为每个节点建立多组 connected UDP socket，
+    // 节点不可达时读循环对 ICMP port-unreachable 立即重试，4 个线程持续打满 CPU（实测 60–110%）。
+    // 这些节点属于免费池且当前网络全部不可用，生成配置时剔除，避免内核空转烧 CPU 与断网。
+    // 节点仍保留在订阅数据中，后续内核修复后重新订阅/重建即可恢复。
+    return !/^AmneziaWG-/i.test(String(p.name || ''))
   })
   // Hosts 自定义解析（[Host] 语法）
   const modHostLines = moduleHosts(Array.isArray((settings as any).modules) ? (settings as any).modules : [])
@@ -2440,6 +2456,12 @@ export function buildConfig(allProxies: any[], subRules: string[], settings: any
   for (const p of proxies) {
     const via = chains[p.name]
     if (via && via !== p.name) p['dialer-proxy'] = via
+  }
+  // 关闭所有出站的隧道内 DNS 解析：订阅里的 MASQUE / WireGuard / OpenVPN 节点常带 remote-dns-resolve: true，
+  // mihomo 会向隧道内 DNS（1.1.1.1/8.8.8.8）发 UDP 查询，该查询再被 TUN 送回并命中同一代理组，
+  // 造成递归 DNS 风暴（日志刷屏、CPU/内存持续上涨、测速失败、系统卡顿）
+  for (const p of proxies) {
+    if (p['remote-dns-resolve'] === true) p['remote-dns-resolve'] = false
   }
   // WireGuard 兼容旧字段：统一成 mihomo 的 ip / public-key（旧数据带 address / peer-public-key）
   for (const p of proxies) {
@@ -2637,6 +2659,8 @@ export function buildConfig(allProxies: any[], subRules: string[], settings: any
       gg.interval = g.interval || testInterval
       gg.tolerance = settings.gentlePolicy === false ? 0 : (typeof g.tolerance === 'number' ? g.tolerance : testTolerance)
       gg.lazy = g.lazy !== false
+      // 健康检查超时默认 5s，免费/失效节点会让首次测速拖到几分钟；1.2s 对可用节点足够，失效节点尽快失败
+      gg.timeout = Math.min(Number(g.timeout) > 0 ? Number(g.timeout) : 5000, 1200)
     }
     customGroups.push(gg)
   }
@@ -2660,7 +2684,16 @@ export function buildConfig(allProxies: any[], subRules: string[], settings: any
       nameSet.has(m) || baseTargets.has(m) || incomingNames.has(m) || reservedGroupNames.has(m)
     )))
     if (!members.length) continue
-    extraGroups.push({ ...g, proxies: members })
+    const extra: any = { ...g, proxies: members }
+    // 自动组默认懒测速：仅在该组被实际使用/手动测速时再请求，避免订阅自带 url-test 组常驻探测上百个节点
+    if (extra.type === 'url-test' || extra.type === 'fallback' || extra.type === 'load-balance') {
+      extra.lazy = true
+      extra.timeout = 1200
+      // 订阅自带自动组动辄上百成员：缩短周期测速会把 CPU 定期打满，改为小时级重新校准（首次仍会校准一次）
+      const iv = Number(extra.interval) || testInterval
+      extra.interval = Math.max(iv, 3600)
+    }
+    extraGroups.push(extra)
   }
   const proxyGroupNames = [...customGroups.map((g) => g.name), ...extraGroups.map((g) => g.name)]
   // 智能选优（组内/跨组合并）需要由原生引擎精确控制当前节点，必须把 PROXY 设为 select；
@@ -2671,12 +2704,39 @@ export function buildConfig(allProxies: any[], subRules: string[], settings: any
   const pinnedRaw = typeof (settings as any).pinnedNode === 'string' ? String((settings as any).pinnedNode).trim() : ''
   const manualPin = !!pinnedRaw && names.includes(pinnedRaw)
   const simpleMode = !!settings.simpleMode && !smartPick && !manualPin
+  // mihomo 的懒测速组在启动时仍会对全部成员做一次健康检查：免费池上千节点会让内核占满 CPU 数分钟；
+  // 自动选择组只保留最多 120 个候选（优先非免费池节点），其余节点仍保留在 PROXY 选择组里可手动切换。
+  const autoNames = (() => {
+    const cap = 48
+    // 重型协议（WireGuard/MASQUE）握手慢、失败时内核会反复重试占 CPU，不放进自动测速组，仍保留在 PROXY 里可手选
+    const heavy = (n: string) => /^(AmneziaWG-|MASQUE_)/i.test(n)
+    const pool = names.filter((n) => !heavy(n))
+    if (pool.length <= cap) return pool
+    let quality: Record<string, any> = {}
+    try {
+      const qf = path.join(app.getPath('userData'), 'node-quality.json')
+      if (fs.existsSync(qf)) quality = JSON.parse(fs.readFileSync(qf, 'utf8')).nodes || {}
+    } catch { /* 质量文件缺失/损坏时回退到名称排序 */ }
+    const good = pool.filter((n) => {
+      const q = quality[n]
+      return q && (q.samples || 0) >= 1 && (q.ewmaSuccess || 0) >= 0.5 && (q.ewmaDelayMs || 9999) < 2500
+    }).sort((a, b) => (quality[a].ewmaDelayMs || 9999) - (quality[b].ewmaDelayMs || 9999))
+    const chosen: string[] = []
+    const seen = new Set<string>()
+    const add = (n: string) => { if (!seen.has(n) && chosen.length < cap) { seen.add(n); chosen.push(n) } }
+    good.forEach(add)
+    // 其次补轻量 HTTP/SOCKS 节点（测速快、失败即断），再补其它普通节点
+    pool.filter((n) => /^免费·(http|socks5)-node/.test(n)).forEach(add)
+    pool.filter((n) => String(n).startsWith('免费·')).forEach(add)
+    pool.forEach(add)
+    return chosen.length ? chosen : names.slice(0, cap)
+  })()
   const proxyGroup = simpleMode
-    ? { name: 'PROXY', type: 'url-test', proxies: names, url: testUrl, interval: testInterval, tolerance: testTolerance, lazy: false }
+    ? { name: 'PROXY', type: 'url-test', proxies: autoNames, url: testUrl, interval: testInterval, tolerance: testTolerance, lazy: true, timeout: 1200 }
     : { name: 'PROXY', type: 'select', proxies: ['AUTO', ...proxyGroupNames, ...names] }
   cfg['proxy-groups'] = [
     proxyGroup,
-    ...(simpleMode ? [] : [{ name: 'AUTO', type: settings.enableFallback ? 'fallback' : 'url-test', proxies: names, url: testUrl, interval: testInterval, tolerance: testTolerance, lazy: false }]),
+    ...(simpleMode ? [] : [{ name: 'AUTO', type: settings.enableFallback ? 'fallback' : 'url-test', proxies: autoNames, url: testUrl, interval: testInterval, tolerance: testTolerance, lazy: true, timeout: 1200 }]),
     ...customGroups,
     ...extraGroups
   ]

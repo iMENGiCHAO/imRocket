@@ -106,6 +106,9 @@ final class NativeEngine: NSObject, ObservableObject {
     private var proxyReapplyStreak = 0
     private var lastProxyReapplyAt: TimeInterval = 0
     private var lastCoreRestartAt: TimeInterval = 0
+    /// 内核启动/TUN 切换期间暂停失败计数与自动重启，避免与正在进行的切换互相打断
+    private var guardSuppressUntil: TimeInterval = 0
+    private let qualityIOQueue = DispatchQueue(label: "imrocket.nodequality.io", qos: .utility)
     private var lastSwitchAt: TimeInterval = 0
     private var lastExitProbeAt: TimeInterval = 0
     private var prevUpload: Int = 0
@@ -536,16 +539,31 @@ final class NativeEngine: NSObject, ObservableObject {
         RemoteLinkManager.shared.syncFromSettings(settings())
         if wantConnected {
             queue.async {
-                // 先还原上次本应用未完成还原的旧系统代理（有快照才动）；本次运行由 connectInternal 完成自动连接与临时接管
-                SysProxyManager.shared.reconcileStaleOnLaunch(port: self.mixedPort(), extraPorts: Array(self.allOwnProxyPorts().dropFirst()))
-                // 上次遗留 TUN 开关被复位后需先重建配置，避免拉起带 TUN 段的旧配置
-                if bootNeedsRebuild { _ = self.runWorkerRaw(["rebuild"], timeout: 90) }
+                // 先还原上次本应用未完成还原的旧系统代理（有快照才动）；与配置重建并行，避免启动被串行拖慢
+                let reconcileGroup = DispatchGroup()
+                reconcileGroup.enter()
+                self.slowWorkerQueue.async {
+                    SysProxyManager.shared.reconcileStaleOnLaunch(port: self.mixedPort(), extraPorts: Array(self.allOwnProxyPorts().dropFirst()))
+                    reconcileGroup.leave()
+                }
+                // 上次遗留 TUN 开关被复位后需重建配置：放到 slowWorkerQueue 异步执行，绝不阻塞启动连接；
+                // 普通直连配置由 writeDirectConfig 强制关闭 TUN 段，旧配置不会带 TUN 拉起。
+                if bootNeedsRebuild {
+                    self.slowWorkerQueue.async {
+                        _ = self.runWorkerWrite(["rebuild"], timeout: 90)
+                    }
+                }
+                _ = reconcileGroup.wait(timeout: .now() + 15)
                 _ = self.connectInternal()
             }
         } else {
             queue.async {
                 SysProxyManager.shared.reconcileStaleOnLaunch(port: self.mixedPort(), extraPorts: Array(self.allOwnProxyPorts().dropFirst()))
-                if bootNeedsRebuild { _ = self.runWorkerRaw(["rebuild"], timeout: 90) }
+                if bootNeedsRebuild {
+                    self.slowWorkerQueue.async {
+                        _ = self.runWorkerWrite(["rebuild"], timeout: 90)
+                    }
+                }
                 self.refreshCoreState()
             }
         }
@@ -666,7 +684,7 @@ final class NativeEngine: NSObject, ObservableObject {
     func forceQuitCleanup() {
         AppLog.log("forceQuitCleanup: begin")
         lock.lock(); terminating = true; wantConnected = false; guardRunning = false; lock.unlock()
-        flowSampler?.stop()
+        flowSampler?.cancelAtQuit()
         stopPersistentWorker()
         // 1) 最优先：停内核 + 退 Studio（必须快，绝不能被 networksetup 的 15 秒超时拖死）
         _ = HelperBridge.command("STOP", timeout: 4)
@@ -708,7 +726,7 @@ final class NativeEngine: NSObject, ObservableObject {
         guardTimer = nil
         lock.unlock()
         gt?.cancel()
-        flowSampler?.stop()
+        flowSampler?.cancelAtQuit()
         stopPersistentWorker()
         AppLog.log("shutdownForQuit: begin")
         let s = settings()
@@ -805,6 +823,7 @@ final class NativeEngine: NSObject, ObservableObject {
         let s = updateSettings(["nativeConnected": true])
         let tunOn = ((s["tun"] as? [String: Any])?["enable"] as? Bool) ?? false
         // sysProxyOn 由启动策略（自动接管）或用户手动开关决定；applyPostCoreConnectedState 按它写入/跳过系统代理
+        guardSuppressUntil = Date().timeIntervalSince1970 + 45
         setBusy("正在连接…")
         defer { setBusy("") }
 
@@ -825,7 +844,7 @@ final class NativeEngine: NSObject, ObservableObject {
 
         // 需要拉起内核：配置缺失或内核类型变更时先跑一次性 worker 生成并预校验
         if !FileManager.default.fileExists(atPath: configFilePath()) {
-            if !runWorker(["rebuild"], timeout: 120) { return false }
+            if !runWorkerWrite(["rebuild"], timeout: 120) { return false }
         }
         // 清理残留的同 userData 内核（旧进程/切换内核/控制器不可达），避免占住 mixed/controller 端口导致新内核被误判启动失败
         stopStaleCoreProcesses()
@@ -835,7 +854,8 @@ final class NativeEngine: NSObject, ObservableObject {
             updateSysProxyAndCoreFlags()
             return false
         }
-        let ready = waitForCore(timeout: 22)
+        // 1300+ 节点配置冷启动加载 geosite 约 9-15s，等待上限需留足余量，否则会把刚起好的内核杀掉并触发守卫重启
+        let ready = waitForCore(timeout: 35, helperExpected: tunOn)
         lock.lock(); let aborted = terminating; lock.unlock()
         if aborted {
             if tunOn { _ = HelperBridge.command("STOP", timeout: 6) } else { stopDirectChild() }
@@ -889,6 +909,7 @@ final class NativeEngine: NSObject, ObservableObject {
     private func syncTunKillSwitch(tunOn: Bool) {
         let hs = HelperBridge.status()
         guard hs.ok else { return }
+        // 只有 TUN 路由确实接管系统流量时才允许开启 pf 断网保护；TUN 没起来就开保护会把整台电脑锁成断网
         let want = tunOn && killSwitchWantedFromSettings()
         if want {
             if !hs.ksEnabled || !hs.ksActive {
@@ -918,10 +939,11 @@ final class NativeEngine: NSObject, ObservableObject {
             if proxyActiveAny() {
                 _ = restoreSysProxy()
             }
+            let actualTunActive = waitForTunActive(timeout: 6)
             lock.lock()
             proxyRestores += 1
             sysProxyActive = false
-            tunActive = checkTunActive()
+            tunActive = actualTunActive
             lock.unlock()
         } else {
             // 用户本次运行中显式开启过系统代理才写入；否则只拉起本地代理端口，绝不改 macOS 网络代理设置
@@ -942,7 +964,7 @@ final class NativeEngine: NSObject, ObservableObject {
                 AppLog.log("connected local-only port=\(mixedPort()) sysProxyTouched=false")
             }
         }
-        syncTunKillSwitch(tunOn: tunOn)
+        syncTunKillSwitch(tunOn: tunOn && tunActive)
         syncNodeAndModeFromCore()
         refreshExitIp(force: true)
         publishFlags(lastErr: lastErrorSnapshot())
@@ -1078,9 +1100,72 @@ final class NativeEngine: NSObject, ObservableObject {
 
     // MARK: - 内核进程托管（直接子进程 或 特权 helper TUN）
 
+    private func directConfigPath() -> String {
+        return userData + (kernelKind() == "sing-box" ? "/config-direct.json" : "/config-direct.yaml")
+    }
+
+    /// 生成普通内核专用配置（控制器端口与 root 内核错开，并强制关闭 TUN 段）：
+    /// 即使上次遗留的 config.yaml 仍带 tun.enable=true，普通用户内核也绝不会尝试拉起 TUN 导致启动失败。
+    private func writeDirectConfig() -> String {
+        let src = configFilePath()
+        guard let raw = try? String(contentsOfFile: src, encoding: .utf8) else { return src }
+        let p = ControllerHTTP.directControllerPort
+        var out = raw
+        if kernelKind() == "sing-box" {
+            out = raw.replacingOccurrences(of: "127.0.0.1:\(ControllerHTTP.helperControllerPort)", with: "127.0.0.1:\(p)")
+            if var obj = (try? JSONSerialization.jsonObject(with: Data(out.utf8))) as? [String: Any],
+               var tun = obj["tun"] as? [String: Any] {
+                tun["enable"] = false
+                tun["enabled"] = false
+                obj["tun"] = tun
+                if let d = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]),
+                   let s = String(data: d, encoding: .utf8) { out = s }
+            }
+        } else {
+            var lines = raw.components(separatedBy: "\n")
+            var replaced = false
+            var inTun = false
+            for i in lines.indices {
+                let line = lines[i]
+                if line.trimmingCharacters(in: .whitespaces).hasPrefix("external-controller:") {
+                    lines[i] = "external-controller: 127.0.0.1:\(p)"
+                    replaced = true
+                    continue
+                }
+                // 顶层键（无缩进）判断 tun: 段；段内缩进行关闭 enable
+                if !line.hasPrefix(" ") && !line.hasPrefix("\t") {
+                    inTun = line.trimmingCharacters(in: .whitespaces).hasPrefix("tun:")
+                } else if inTun {
+                    let t = line.trimmingCharacters(in: .whitespaces)
+                    if t == "enable: true" || t == "enable: yes" {
+                        lines[i] = line.replacingOccurrences(of: "enable: true", with: "enable: false")
+                            .replacingOccurrences(of: "enable: yes", with: "enable: false")
+                    }
+                }
+            }
+            out = lines.joined(separator: "\n")
+            if !replaced { out += "\nexternal-controller: 127.0.0.1:\(p)\n" }
+        }
+        let dst = directConfigPath()
+        do {
+            try out.write(toFile: dst, atomically: true, encoding: .utf8)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: dst)
+            return dst
+        } catch {
+            return src
+        }
+    }
+
     private func startCoreDirect() -> Bool {
+        // 普通内核请求一律走非 root 专用控制器端口，避免与 root helper 内核的 9090 TIME_WAIT 冲突
+        ControllerHTTP.setActivePort(ControllerHTTP.directControllerPort)
+        // 已有存活内核时直接复用，绝不重复拉起第二个实例争抢同一个 mixed/controller 端口
+        if let existing = childProc, existing.isRunning {
+            lock.lock(); corePid = existing.processIdentifier; coreRunning = true; lock.unlock()
+            return true
+        }
         let bin = coreBinPath()
-        let cfg = configFilePath()
+        let cfg = writeDirectConfig()
         let home = userData
         guard FileManager.default.fileExists(atPath: bin) else {
             lock.lock(); lastError = "内核二进制不存在：" + bin; lock.unlock()
@@ -1101,12 +1186,14 @@ final class NativeEngine: NSObject, ObservableObject {
         } else {
             p.arguments = ["-d", home, "-f", cfg]
         }
-        // 内存优化：给 Go 内核设置软性堆上限与积极 GC（软上限不会中断服务，仅促使回收临时对象，防止长时间运行堆翻倍膨胀）
+        // Go 内核堆上限：64MiB 低于 1242 节点配置的真实存活堆，会触发持续 GC 抖动（实测单核吃满一个 CPU、启动 22s+、等待超时后重复拉起内核并拖垮网络）。
+        // 保留软上限但给足工作集（384MiB），只回收临时对象，不把运行时逼进无休止 GC。
         var env = ProcessInfo.processInfo.environment
-        env["GOMEMLIMIT"] = env["GOMEMLIMIT"] ?? "64MiB"
-        env["GOGC"] = env["GOGC"] ?? "50"
+        env["GOMEMLIMIT"] = env["GOMEMLIMIT"] ?? "384MiB"
+        env["GOGC"] = env["GOGC"] ?? "100"
         p.environment = env
         if let fh = FileHandle(forWritingAtPath: logPath) {
+            _ = try? fh.seekToEnd()
             p.standardOutput = fh
             p.standardError = fh
         }
@@ -1206,6 +1293,8 @@ final class NativeEngine: NSObject, ObservableObject {
     }
 
     private func startCoreViaHelper() -> Bool {
+        // root 内核始终使用 settings.controllerPort（9090）
+        ControllerHTTP.setActivePort(ControllerHTTP.helperControllerPort)
         // 确保 helper 已安装且绑定当前内核 bin/home
         var hs = HelperBridge.status()
         if !hs.ok || hs.corePid < 0 {
@@ -1226,15 +1315,15 @@ final class NativeEngine: NSObject, ObservableObject {
             publishFlags(lastErr: lastErrorSnapshot())
             return false
         }
-        // 等 helper 拉起 core 子进程（系统高负载时内核完成初始化和规则加载可能较慢）
-        let deadline = Date().addingTimeInterval(30)
+        // 等 helper 拉起 core 子进程：START 已确认 fork 后短时间存活，通常 <1 秒；不在这里空等 30 秒
+        let deadline = Date().addingTimeInterval(10)
         while Date() < deadline {
             let st = HelperBridge.status()
             if st.coreAlive && st.corePid > 0 {
                 lock.lock(); corePid = Int32(st.corePid); lock.unlock()
                 return true
             }
-            Thread.sleep(forTimeInterval: 0.3)
+            Thread.sleep(forTimeInterval: 0.15)
         }
         return false
     }
@@ -1250,14 +1339,35 @@ final class NativeEngine: NSObject, ObservableObject {
         return Shell.run("/bin/ps", ["-p", String(p), "-o", "comm="], timeout: 3).stdout.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func waitForCore(timeout: Double) -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
+    private func waitForCore(timeout: Double, helperExpected: Bool = false) -> Bool {
+        let started = Date()
+        let deadline = started.addingTimeInterval(timeout)
         while Date() < deadline {
-            let r = ControllerHTTP.request("GET", "/version", timeout: 2.5)
+            let r = ControllerHTTP.request("GET", "/version", timeout: 1.5)
             if r.status == 200 { return true }
-            Thread.sleep(forTimeInterval: 0.4)
+            // 内核进程已退出时立即返回失败，不能把「TUN 启动失败」拖成 75 秒断网等待
+            if helperExpected {
+                if Date().timeIntervalSince(started) > 0.5 {
+                    let hs = HelperBridge.status()
+                    if !hs.ok || !hs.coreAlive { return false }
+                }
+            } else if let p = childProc {
+                if !p.isRunning { return false }
+            }
+            Thread.sleep(forTimeInterval: 0.15)
         }
         return false
+    }
+
+    /// TUN 路由接管确认：mihomo 创建 utun 与路由略晚于控制器就绪，轮询等待但设上限，不能只看 API enable 就当作系统已接管
+    private func waitForTunActive(timeout: Double = 6) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if checkTunActive() { return true }
+            if Date() >= deadline { break }
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        return checkTunActive()
     }
 
     private func hotReloadOrRestart() -> Bool {
@@ -1266,12 +1376,22 @@ final class NativeEngine: NSObject, ObservableObject {
                 // root 提权内核不可由普通用户直接 SIGHUP（EPERM），走 helper STOP + START 重启
                 return restartCoreInternal()
             }
-            if corePid > 0 { kill(corePid, SIGHUP) }
+            if corePid > 0 {
+                ControllerHTTP.setActivePort(ControllerHTTP.directControllerPort)
+                _ = writeDirectConfig()
+                kill(corePid, SIGHUP)
+            }
             Thread.sleep(forTimeInterval: 0.8)
             return waitForCore(timeout: 10)
         }
         // mihomo PUT /configs?force=true
-        let cfg = configFilePath()
+        var cfg = configFilePath()
+        if HelperBridge.status().coreAlive {
+            ControllerHTTP.setActivePort(ControllerHTTP.helperControllerPort)
+        } else {
+            ControllerHTTP.setActivePort(ControllerHTTP.directControllerPort)
+            cfg = writeDirectConfig()
+        }
         let body = "{\"path\":\"\(cfg)\"}"
         let r = ControllerHTTP.request("PUT", "/configs?force=true", body: body, contentType: "application/json", timeout: 20)
         if r.status == 204 || r.status == 200 {
@@ -1286,22 +1406,32 @@ final class NativeEngine: NSObject, ObservableObject {
 
     private func restartCoreInternal() -> Bool {
         lastCoreRestartAt = Date().timeIntervalSince1970
+        guardSuppressUntil = Date().timeIntervalSince1970 + 45
         let wasConnected = wantConnected
         _ = wasConnected
         let s = settings()
         let tunOn = ((s["tun"] as? [String: Any])?["enable"] as? Bool) ?? false
+        if !tunOn {
+            // 重启期间旧系统代理指向的内核端口即将失效：先还原系统代理，成功后按 sysProxyOn 再接管，避免浏览器断网
+            _ = restoreSysProxy()
+        }
         if tunOn || HelperBridge.status().coreAlive { _ = HelperBridge.command("STOP", timeout: 10) }
         stopDirectChild()
         corePid = 0
         let started = tunOn ? startCoreViaHelper() : startCoreDirect()
         if !started { return false }
-        let ok = waitForCore(timeout: 20)
+        let ok = waitForCore(timeout: tunOn ? 20 : 15, helperExpected: tunOn)
         if ok {
             if tunOn { corePid = helperCorePid() } else if corePid <= 0 { corePid = findCorePid() }
             savePid(corePid)
             if !tunOn {
                 lock.lock(); let spOn = sysProxyOn; lock.unlock()
                 if spOn { _ = SysProxyManager.shared.apply(port: sysProxyApplyPort()) }
+            }
+            if tunOn {
+                let ta = waitForTunActive(timeout: 6)
+                lock.lock(); tunActive = ta; lock.unlock()
+                syncTunKillSwitch(tunOn: ta)
             }
             syncNodeAndModeFromCore()
             publishFlags(lastErr: "")
@@ -1539,13 +1669,28 @@ final class NativeEngine: NSObject, ObservableObject {
     /// 守卫探测结果统一回到引擎队列落地（串行修改核心/代理状态，不并发竞态）
     private func applyGuardProbe(tickNum: Int, versionStatus: Int, tunOn: Bool, sysOn: Bool, ownAny: Bool, ownActiveSvc: Bool, tunProbeActive: Bool, syncedMode: String?, syncedGroup: String?, syncedNode: String?, wasEmptyNode: Bool) {
         if versionStatus != 200 {
+            let nowSec = Date().timeIntervalSince1970
+            // 刚启动/正在切换 TUN 时控制器短暂不可达是正常过程，不能被守卫判成故障并重启内核
+            if nowSec < guardSuppressUntil {
+                guardFailStreak = 0
+                if let node = syncedNode { lock.lock(); if !node.isEmpty { currentNode = node }; lock.unlock() }
+                return
+            }
             let hs = HelperBridge.status()
             let childAlive = childProc?.isRunning == true
             let coreProcessAlive = childAlive || (hs.ok && hs.coreAlive)
-            let nowSec = Date().timeIntervalSince1970
             let sinceRestart = nowSec - lastCoreRestartAt
             // 连续失败确认：进程还在但控制器超时要连续 3 次（约 90s）才重启；进程确实不在也要 2 次确认，避免瞬断误杀
             guardFailStreak += 1
+            if guardFailStreak == 1 {
+                // 内核不可达第一秒就先撤掉断网保护与本应用系统代理，避免浏览器继续指向失效端口；重启成功后会重新接管
+                if tunOn { syncTunKillSwitch(tunOn: false) }
+                if sysOn && !tunOn {
+                    let restored = restoreSysProxy()
+                    lock.lock(); sysProxyActive = false; lock.unlock()
+                    AppLog.log("guard: core unreachable, restored system proxy ok=\(restored)")
+                }
+            }
             let neededFailures = coreProcessAlive ? 3 : 2
             // 指数退避：连续重启越多，冷却越长（120s→240s→…上限 30min；进程已死时从 30s 起）
             let baseCooldown: Double = coreProcessAlive ? 120 : 30
@@ -1700,7 +1845,7 @@ final class NativeEngine: NSObject, ObservableObject {
         // 请求超时比内核 delay 的 timeout 多预留 2.5s：WireGuard / OpenVPN / MASQUE 冷启动握手可能超过 4s
         let r = ControllerHTTP.request("GET", path, timeout: Double(timeoutMs) / 1000.0 + 2.5)
         guard r.status == 200, let obj = (try? JSONSerialization.jsonObject(with: r.data)) as? [String: Any], let d = (obj["delay"] as? Int) ?? (obj["delay"] as? NSNumber)?.intValue else {
-            AppLog.log("delay test failed node=\(name) status=\(r.status)")
+            // 批量测速时失败是可预期的常态；逐节点同步写日志会在上千节点测速时引发磁盘/锁竞争，汇总日志在批次结束时写一次
             return -1
         }
         return d > 0 ? d : -1
@@ -1963,6 +2108,18 @@ final class NativeEngine: NSObject, ObservableObject {
         return res.ok
     }
 
+    /// 写入型命令优先复用常驻快速 worker（毫秒级热执行），只有常驻 worker 起不来时才冷启动一次性 worker。
+    /// 用于启动重建、TUN 切换、设置保存等高频路径，避免每次切换都冷启动 Electron 拖慢十余秒。
+    private func runWorkerWrite(_ args: [String], timeout: Double) -> Bool {
+        let res = withWorkerWriteLock { () -> (Bool, [String: Any]?) in
+            // 常驻 worker 首次请求给短超时：某些启动态下可能无响应，超时即改走一次性 worker 兜底，绝不干等满 90 秒
+            let fastTimeout = min(timeout, 20)
+            if let r = self.callPersistentWorker(args, timeout: fastTimeout) { return r }
+            return self.runWorkerRaw(args, timeout: timeout)
+        }
+        return res.0
+    }
+
     private func runWorkerRaw(_ args: [String], timeout: Double) -> (ok: Bool, obj: [String: Any]?) {
         let electron = EnvPaths.workerElectron
         let script = EnvPaths.workerPath
@@ -2169,13 +2326,14 @@ final class NativeEngine: NSObject, ObservableObject {
             pWorkerPendingResult = nil
             pWorkerLastUse = Date()
             pWorkerStateLock.unlock()
-            // 进程在请求途中退出且无结果时，视作失败（不自动重放写操作，避免重复落盘）
+            // 进程在请求途中退出且无结果时返回 nil，由调用方回退一次性 worker（rebuild 幂等）
             if let res { return res }
-            return (false, ["ok": false, "error": "后台 worker 异常退出"])
+            return nil
         }
         resetPersistentWorker()
         lock.lock(); lastError = "后台快速任务超时"; lock.unlock()
-        return (false, ["ok": false, "error": "后台快速任务超时"])
+        // 返回 nil 让调用方回退一次性 worker（rebuild 幂等；恢复类只读命令也可安全重试）
+        return nil
     }
 
     /// 在 fastWorkerQueue 上执行快速命令：优先常驻 worker，首次启动失败时回退一次性 worker
@@ -2424,8 +2582,11 @@ final class NativeEngine: NSObject, ObservableObject {
     }
 
     private func setTunSync(_ on: Bool, stack: String? = nil) -> Bool {
+        let tunT0 = Date()
+        func tunElapsed() -> String { String(format: "%.2fs", Date().timeIntervalSince(tunT0)) }
         lock.lock(); let quitting = terminating; lock.unlock()
         if quitting { return false }
+        AppLog.log("tun: begin on=\(on) stack=\(stack ?? "-")")
         let prevTun = (self.settings()["tun"] as? [String: Any]) ?? [:]
         let prevEnabled = (prevTun["enable"] as? Bool) ?? false
         var tunDict = prevTun
@@ -2441,7 +2602,9 @@ final class NativeEngine: NSObject, ObservableObject {
             }
             // 2. 先落盘设置并重建 config.yaml（这是此前根因：只改 settings 不 rebuild，内核读的还是无 tun 段的旧配置）
             _ = self.updateSettings(["tun": tunDict])
-            guard runWorker(["rebuild"], timeout: 60) else {
+            let rebuildOK = runWorkerWrite(["rebuild"], timeout: 60)
+            AppLog.log("tun: rebuild(on) ok=\(rebuildOK) elapsed=\(tunElapsed())")
+            guard rebuildOK else {
                 _ = self.updateSettings(["tun": prevTun])
                 let msg = lastErrorSnapshot()
                 lock.lock(); lastError = msg.isEmpty ? "TUN 配置生成或预校验失败" : msg; lock.unlock()
@@ -2450,7 +2613,9 @@ final class NativeEngine: NSObject, ObservableObject {
             }
         } else {
             _ = self.updateSettings(["tun": tunDict])
-            guard runWorker(["rebuild"], timeout: 120) else {
+            let rebuildOK = runWorkerWrite(["rebuild"], timeout: 120)
+            AppLog.log("tun: rebuild(off) ok=\(rebuildOK) elapsed=\(tunElapsed())")
+            guard rebuildOK else {
                 // 关闭 TUN 时即便 rebuild 失败也优先还原系统代理保证不断网
                 _ = self.updateSettings(["tun": ["enable": false, "stack": tunDict["stack"] ?? "mixed"]])
                 return restoreSystemProxyAfterTunClose()
@@ -2464,6 +2629,7 @@ final class NativeEngine: NSObject, ObservableObject {
         let hs = HelperBridge.status()
         let directAlive = self.coreRunning && (self.corePid > 0 && self.pidAlive(self.corePid)) && !hs.coreAlive
         if hs.coreAlive && on {
+            ControllerHTTP.setActivePort(ControllerHTTP.helperControllerPort)
             let body = "{\"path\":\"\(configFilePath())\"}"
             let r = ControllerHTTP.request("PUT", "/configs?force=true", body: body, contentType: "application/json", timeout: 25)
             if r.status == 200 || r.status == 204 {
@@ -2475,11 +2641,13 @@ final class NativeEngine: NSObject, ObservableObject {
                     }
                     self.lock.lock()
                     self.wantConnected = true; self.coreRunning = true; self.sysProxyOn = false; self.sysProxyActive = false
-                    self.tunActive = checkTunActive()
-                    let ok = self.tunActive
-                    if !ok { self.lastError = "TUN 配置已加载但系统路由尚未生效，请稍候查看状态" }
                     self.lock.unlock()
-                    self.syncTunKillSwitch(tunOn: true)
+                    let ok = waitForTunActive(timeout: 6)
+                    self.lock.lock()
+                    self.tunActive = ok
+                    if !ok { self.lastError = "TUN 配置已加载但系统路由尚未生效，已关闭断网保护避免锁网" }
+                    self.lock.unlock()
+                    self.syncTunKillSwitch(tunOn: ok)
                     self.refreshUIFlags()
                     return ok
                 } else {
@@ -2490,6 +2658,7 @@ final class NativeEngine: NSObject, ObservableObject {
         }
 
         if on {
+            guardSuppressUntil = Date().timeIntervalSince1970 + 120
             _ = self.updateSettings(["sysProxyOn": false])
             if directAlive {
                 // 从普通用户内核切到 TUN：先优雅停普通内核，再由 helper 拉 root 内核
@@ -2499,30 +2668,35 @@ final class NativeEngine: NSObject, ObservableObject {
                 _ = HelperBridge.command("STOP", timeout: 10)
             }
             _ = restoreSysProxy()
+            AppLog.log("tun: system proxy restored elapsed=\(tunElapsed())")
             lock.lock(); corePid = 0; self.sysProxyActive = false; self.sysProxyOn = false; lock.unlock()
-            let started = startCoreViaHelper() && waitForCore(timeout: 75)
+            // 提权内核起始加载受系统负载影响，1300+ 节点配置冷启动可达 30-45s；等待超时过短会把正常启动误杀并回滚 TUN
+            let started = startCoreViaHelper() && waitForCore(timeout: 60, helperExpected: true)
+            AppLog.log("tun: helper core ready=\(started) elapsed=\(tunElapsed())")
             if started {
                 corePid = helperCorePid()
                 savePid(corePid)
                 lock.lock(); coreRunning = true; wantConnected = true; lock.unlock()
-                Thread.sleep(forTimeInterval: 1.2)
-                let ta = checkTunActive() || tunStatusEnableFromCore() == true
+                let ta = waitForTunActive(timeout: 6)
+                AppLog.log("tun: routes active=\(ta) elapsed=\(tunElapsed())")
                 lock.lock(); tunActive = ta; lock.unlock()
                 applyPostCoreConnectedState(loadSettingsAfter(), tunOn: true)
                 lock.lock()
                 let ok = tunActive
                 if !ok { lastError = "TUN 内核已启动但未检测到系统接管路由，已回退系统代理" }
                 lock.unlock()
-                if ok { publishFlags(lastErr: ""); return true }
+                if ok { publishFlags(lastErr: ""); AppLog.log("tun: enabled ok elapsed=\(tunElapsed())"); return true }
             }
-            // 失败回滚：停掉未生效的 TUN 内核，回退到普通本地内核；不写入系统代理，保持本机网络设置原样
+            AppLog.log("tun: enable failed elapsed=\(tunElapsed()) starting rollback")
+            // 失败回滚：停掉未生效的 TUN 内核与任何残余断网保护，回退普通本地内核；不把整机锁在断网状态
+            syncTunKillSwitch(tunOn: false)
             _ = HelperBridge.command("STOP", timeout: 10)
             stopDirectChild()
             tunDict["enable"] = false
             _ = self.updateSettings(["tun": tunDict, "sysProxyOn": false, "nativeConnected": true])
             lock.lock(); tunEnabled = false; wantConnected = true; sysProxyOn = false; lock.unlock()
-            let rebuildBack = runWorker(["rebuild"], timeout: 60)
-            let restoredCore = rebuildBack && (startCoreDirect() && waitForCore(timeout: 60))
+            let rebuildBack = runWorkerWrite(["rebuild"], timeout: 60)
+            let restoredCore = rebuildBack && (startCoreDirect() && waitForCore(timeout: 20))
             if restoredCore {
                 corePid = findCorePid()
                 savePid(corePid)
@@ -2551,15 +2725,20 @@ final class NativeEngine: NSObject, ObservableObject {
             if hs.coreAlive {
                 _ = HelperBridge.command("STOP", timeout: 12)
                 Thread.sleep(forTimeInterval: 0.8)
+                AppLog.log("tun: helper stopped elapsed=\(tunElapsed())")
             }
             lock.lock(); coreRunning = false; corePid = 0; tunActive = false; lock.unlock()
             _ = prevEnabled
-            return restoreSystemProxyAfterTunClose()
+            let offOK = restoreSystemProxyAfterTunClose()
+            AppLog.log("tun: disabled ok=\(offOK) elapsed=\(tunElapsed())")
+            return offOK
         }
     }
 
     private func restoreSystemProxyAfterTunClose() -> Bool {
         syncTunKillSwitch(tunOn: false)
+        // helper root 内核已停：后续普通内核与所有控制器请求立即切到非 root 专用端口（避开 9090 的 root TIME_WAIT）
+        ControllerHTTP.setActivePort(ControllerHTTP.directControllerPort)
         if !wantConnected && !((settings()["nativeConnected"] as? Bool) ?? false) {
             _ = restoreSysProxy()
             _ = updateSettings(["sysProxyOn": false])
@@ -2569,7 +2748,15 @@ final class NativeEngine: NSObject, ObservableObject {
         }
         // 确保非提权内核在跑（root 内核退出后普通直连内核接管系统代理）
         if !coreRunning || corePid <= 0 || !pidAlive(corePid) {
-            if startCoreDirect() && waitForCore(timeout: 60) {
+            // helper 内核退出后端口可能还要几百毫秒才释放；不等待就拉起普通内核会撞 9090 端口并卡到超时
+            let portDeadline = Date().addingTimeInterval(6)
+            while Date() < portDeadline && (isTcpPortBusy(ControllerHTTP.controllerPort) || isTcpPortBusy(mixedPort())) {
+                Thread.sleep(forTimeInterval: 0.12)
+            }
+            let directStarted = startCoreDirect()
+            let directReady = directStarted && waitForCore(timeout: 20)
+            AppLog.log("tun: fallback direct core started=\(directStarted) ready=\(directReady)")
+            if directStarted && directReady {
                 corePid = findCorePid() > 0 ? findCorePid() : corePid
                 savePid(corePid)
                 lock.lock(); coreRunning = true; lock.unlock()
@@ -2580,7 +2767,11 @@ final class NativeEngine: NSObject, ObservableObject {
             // 进程还在但控制器没响应：清掉卡死内核后重启一次，避免关闭 TUN 直接失败
             stopDirectChild()
             lock.lock(); coreRunning = false; corePid = 0; lock.unlock()
-            if startCoreDirect() && waitForCore(timeout: 60) {
+            let retryDeadline = Date().addingTimeInterval(4)
+            while Date() < retryDeadline && (isTcpPortBusy(ControllerHTTP.controllerPort) || isTcpPortBusy(mixedPort())) {
+                Thread.sleep(forTimeInterval: 0.12)
+            }
+            if startCoreDirect() && waitForCore(timeout: 20) {
                 corePid = findCorePid() > 0 ? findCorePid() : 0
                 savePid(corePid)
                 lock.lock(); coreRunning = true; lock.unlock()
@@ -2619,7 +2810,7 @@ final class NativeEngine: NSObject, ObservableObject {
         if smartPickFlagsEnabled() { _ = updateSettings(["pinnedNode": ""]) }
         probeQueue.async { [weak self] in
             guard let self = self else { return }
-            let built = self.withWorkerWriteLock { self.runWorkerRaw(["rebuild"], timeout: 100) }
+            let built: (ok: Bool, obj: [String: Any]?) = (self.runWorkerWrite(["rebuild"], timeout: 100), nil)
             if built.ok, self.coreRunningSnapshot() {
                 _ = self.hotReloadOrRestart()
                 Thread.sleep(forTimeInterval: 0.4)
@@ -2661,7 +2852,7 @@ final class NativeEngine: NSObject, ObservableObject {
             return (true, "")
         }
         DispatchQueue.main.async { [weak self] in self?.onSettingsChanged?() }
-        let built = runWorkerRaw(["rebuild"], timeout: 100)
+        let built: (ok: Bool, obj: [String: Any]?) = (self.runWorkerWrite(["rebuild"], timeout: 100), nil)
         guard built.ok else {
             let msg = lastErrorSnapshot()
             return (false, msg.isEmpty ? "配置构建失败" : msg)
@@ -2948,6 +3139,7 @@ final class NativeEngine: NSObject, ObservableObject {
         ioQueue.async { [weak self] in
             let map = self?.parallelDelays(names, concurrency: 14, timeoutMs: 6000) ?? [:]
             for n in names { self?.recordNodeQuality(name: n, delayMs: map[n] ?? -1) }
+            AppLog.log("delay batch done: \(map.count)/\(names.count) alive")
             DispatchQueue.main.async { completion(map) }
         }
     }
@@ -2958,7 +3150,7 @@ final class NativeEngine: NSObject, ObservableObject {
             guard let self = self else { return }
             guard !self.pinnedNodeName().isEmpty else { return }
             _ = self.updateSettings(["pinnedNode": ""])
-            let built = self.withWorkerWriteLock { self.runWorkerRaw(["rebuild"], timeout: 100) }
+            let built: (ok: Bool, obj: [String: Any]?) = (self.runWorkerWrite(["rebuild"], timeout: 100), nil)
             if built.ok, self.coreRunningSnapshot() {
                 _ = self.hotReloadOrRestart()
                 Thread.sleep(forTimeInterval: 0.4)
@@ -3019,8 +3211,8 @@ final class NativeEngine: NSObject, ObservableObject {
     private func recordNodeQuality(name: String, delayMs: Int) {
         guard !name.isEmpty else { return }
         let now = Date().timeIntervalSince1970
+        var toPersist: SmartNodeScorer? = nil
         nodeQualityLock.lock()
-        defer { nodeQualityLock.unlock() }
         ensureNodeQualityLoadedLocked()
         nodeQualityScorer.record(node: name, delayMs: delayMs, at: now)
         nodeQualityDirty = true
@@ -3028,8 +3220,12 @@ final class NativeEngine: NSObject, ObservableObject {
             nodeQualityScorer.prune()
             lastNodeQualitySaveAt = now
             nodeQualityDirty = false
-            // 持锁写盘保证并发探测时旧快照不会后写覆盖新快照（每 60 秒最多一次）
-            persistNodeQuality(nodeQualityScorer)
+            toPersist = nodeQualityScorer
+        }
+        nodeQualityLock.unlock()
+        // 编码与原子写放到串行 IO 队列，不在探测线程/锁内做，避免阻塞测速与界面刷新
+        if let snapshot = toPersist {
+            qualityIOQueue.async { [weak self] in self?.persistNodeQuality(snapshot) }
         }
     }
 
@@ -3693,7 +3889,7 @@ final class NativeEngine: NSObject, ObservableObject {
                 let ok = restartCoreInternal()
                 return (ok ? 200 : 500, ["ok": ok])
             case "rebuild":
-                let ok = runWorker(["rebuild"], timeout: 120)
+                let ok = runWorkerWrite(["rebuild"], timeout: 120)
                 let applied = ok ? (coreRunning ? hotReloadOrRestart() : true) : false
                 return (applied ? 200 : 500, ["ok": applied, "message": applied ? "" : lastErrorSnapshot()])
             case "apply-settings":
@@ -3766,7 +3962,7 @@ final class NativeEngine: NSObject, ObservableObject {
             }
         }
         _ = updateSettings(["mode": normalized])
-        if runWorker(["rebuild"], timeout: 60) {
+        if runWorkerWrite(["rebuild"], timeout: 60) {
             if coreRunning && !hotReloadOrRestart() {
                 return (false, "模式配置已写入，但应用到内核失败：" + lastErrorSnapshot())
             }

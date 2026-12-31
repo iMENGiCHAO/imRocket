@@ -486,10 +486,14 @@ struct MainStatusIcon: View {
     @ObservedObject var engine: NativeEngine
     var size: CGFloat = 52
 
+    /// NSImage 静态缓存：状态图标在首页/设置页/侧栏每次 body 求值都会出现，
+    /// 旧实现每帧都从磁盘新建 NSImage，空闲重绘也会产生大量解码与内存分配。
+    private static var imageCache: [String: NSImage] = [:]
     private static func image(named name: String) -> NSImage? {
+        if let cached = imageCache[name] { return cached }
         let path = EnvPaths.resourcesDir + "/" + name + ".png"
-        if let img = NSImage(contentsOfFile: path), img.size.width > 0 { return img }
-        if let url = Bundle.main.url(forResource: name, withExtension: "png"), let img = NSImage(contentsOf: url), img.size.width > 0 { return img }
+        if let img = NSImage(contentsOfFile: path), img.size.width > 0 { imageCache[name] = img; return img }
+        if let url = Bundle.main.url(forResource: name, withExtension: "png"), let img = NSImage(contentsOf: url), img.size.width > 0 { imageCache[name] = img; return img }
         return nil
     }
 
@@ -896,7 +900,9 @@ private struct CompactShellHost: View {
                     ForEach(AppTab.allCases) { tab in
                         let selected = tabs.tab == tab
                         Button {
-                            withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) { tabs.tab = tab }
+                            // 页面切换不做整树 spring 动画：旧实现会把新页面整棵 SwiftUI 视图放进动画事务，
+                            // 400px 紧凑窗口切到设置页实测耗时 1–14 秒；按钮按压缩放仍由 PressScaleButtonStyle 提供。
+                            tabs.tab = tab
                         } label: {
                             VStack(spacing: 3) {
                                 Image(systemName: selected ? tab.selectedIcon : tab.icon)
@@ -1977,7 +1983,11 @@ struct NodesTabView: View {
     @Binding var sortOrder: NodeSortOrder
     @State private var items: [NodeItem] = []
     @State private var groups: [NodeGroupData] = []
-    @State private var collapsedGroups: Set<String> = []
+    // 默认只展开当前节点所在分组；其余分组折叠，避免上千个节点的分组在进入页面时一次性建完整视图树
+    @State private var expandedGroups: Set<String> = []
+    @State private var didInitGroups = false
+    // 单个分组分批渲染，首屏最多 60 行，展开更多再追加；防止超大订阅组把 SwiftUI 主线程和内存打满
+    @State private var groupRowLimits: [String: Int] = [:]
     @State private var query = ""
     @State private var loading = true
     @State private var groupName = "PROXY"
@@ -2105,13 +2115,23 @@ struct NodesTabView: View {
     }
 
     private func groupCard(_ group: NodeGroupViewData) -> some View {
-        let collapsed = collapsedGroups.contains(group.id)
+        // 搜索时强制展开所有命中的分组，避免结果藏在折叠组里
+        let collapsed = queryText.isEmpty && !expandedGroups.contains(group.id)
         let locked = !engine.uiPinnedNode.isEmpty
         let tint: Color = locked ? .orange : XTheme.blue
+        let pageSize = 60
+        let limit = groupRowLimits[group.id] ?? pageSize
+        var visibleItems = Array(group.items.prefix(limit))
+        // 当前节点若排在 60 行之后，用当前节点替换本批最后一行，保证锁定/当前状态始终可见
+        if visibleItems.count >= limit, let cur = group.items.first(where: { $0.isCurrent }),
+           !visibleItems.contains(where: { $0.id == cur.id }), !visibleItems.isEmpty {
+            visibleItems[visibleItems.count - 1] = cur
+        }
         return VStack(spacing: 0) {
             Button {
-                withAnimation(.easeInOut(duration: 0.18)) {
-                    if collapsed { collapsedGroups.remove(group.id) } else { collapsedGroups.insert(group.id) }
+                if queryText.isEmpty {
+                    if expandedGroups.contains(group.id) { expandedGroups.remove(group.id) }
+                    else { expandedGroups.insert(group.id) }
                 }
             } label: {
                 HStack(spacing: 8) {
@@ -2148,11 +2168,25 @@ struct NodesTabView: View {
             .help(collapsed ? "展开分组 \(group.name)" : "收起分组 \(group.name)")
             if !collapsed {
                 Divider().overlay(XTheme.hairline).padding(.leading, 12)
-                ForEach(Array(group.items.enumerated()), id: \.element.id) { idx, item in
+                ForEach(Array(visibleItems.enumerated()), id: \.element.id) { idx, item in
                     nodeRow(item)
-                    if idx < group.items.count - 1 {
+                    if idx < visibleItems.count - 1 || group.items.count > visibleItems.count {
                         Divider().overlay(XTheme.hairline).padding(.leading, 62)
                     }
+                }
+                if group.items.count > visibleItems.count {
+                    Button {
+                        groupRowLimits[group.id] = limit + pageSize
+                    } label: {
+                        Text("展开更多 · 还有 \(group.items.count - visibleItems.count) 个节点")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(XTheme.blue)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 11)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("再显示 \(min(pageSize, group.items.count - visibleItems.count)) 个节点")
                 }
             }
         }
@@ -2228,7 +2262,16 @@ struct NodesTabView: View {
                 return copy
             }
             self.groups = newGroups
-            self.collapsedGroups = self.collapsedGroups.intersection(Set(newGroups.map { $0.id }))
+            let ids = Set(newGroups.map { $0.id })
+            if !self.didInitGroups && !newGroups.isEmpty {
+                let cur = engine.uiCurrentNode
+                let active = newGroups.first(where: { g in g.nodeNames.contains(cur) || (!g.nowLeaf.isEmpty && g.nowLeaf == cur) })
+                    ?? newGroups.first
+                self.expandedGroups = active.map { Set([$0.id]) } ?? []
+                self.didInitGroups = true
+            } else {
+                self.expandedGroups = self.expandedGroups.intersection(ids)
+            }
             self.groupName = group
             self.loading = false
         }
@@ -2281,13 +2324,14 @@ struct NodesTabView: View {
         guard engine.uiCoreRunning else { toastMsg = "请先开启连接再测速"; return }
         testingGroup = true
         let names = filtered.map { $0.name }
-        for n in items where names.contains(n.name) { testingIds.insert(n.id) }
+        let nameSet = Set(names)
+        testingIds.formUnion(items.filter { nameSet.contains($0.name) }.map { $0.id })
         engine.testDelays(names) { map in
             testingGroup = false
             testingIds.removeAll()
             items = items.map { it in
                 var c = it
-                if names.contains(it.name) { c.delay = map[it.name] ?? 0 }
+                if nameSet.contains(it.name) { c.delay = map[it.name] ?? 0 }
                 return c
             }
             let alive = map.count
@@ -3935,6 +3979,7 @@ struct SettingsTabView: View {
     @State private var smartPickGroup = false
     @State private var smartPickCross = false
     @State private var pinnedNode = ""
+    @State private var shortcutsEnabled = false
 
     private var kernelUpdating: Bool {
         let ph = String(describing: engine.kernelUpdateStatus["phase"] ?? "idle")
@@ -4204,8 +4249,9 @@ struct SettingsTabView: View {
                         Text("启用全局快捷键")
                         Spacer()
                         Toggle("启用全局快捷键", isOn: Binding(
-                            get: { ((engine.settings()["shortcuts"] as? [String: Any])?["enable"] as? Bool) ?? false },
+                            get: { shortcutsEnabled },
                             set: { on in
+                                shortcutsEnabled = on
                                 var sc = (engine.settings()["shortcuts"] as? [String: Any]) ?? [:]
                                 sc["enable"] = on
                                 _ = engine.updateSettings(["shortcuts": sc])
@@ -4333,6 +4379,7 @@ struct SettingsTabView: View {
             smartPickGroup = (cfg["smartPickGroup"] as? Bool) ?? false
             smartPickCross = (cfg["smartPickCross"] as? Bool) ?? false
             pinnedNode = (cfg["pinnedNode"] as? String) ?? ""
+            shortcutsEnabled = ((cfg["shortcuts"] as? [String: Any])?["enable"] as? Bool) ?? false
             engine.queue.async {
                 let m = engine.readSubscriptions().autoUpdateMin
                 DispatchQueue.main.async { autoUpdateMin = m }

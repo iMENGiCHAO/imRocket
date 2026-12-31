@@ -137,23 +137,44 @@ enum RouteRuleDraft {
 enum AppLog {
     static let lock = NSLock()
     static var path: String { EnvPaths.userData + "/native.log" }
+    private static let formatter = ISO8601DateFormatter()
+    private static var cachedPath = ""
+    private static var cachedSize = -1
     static func log(_ message: String) {
+        let line = formatter.string(from: Date()) + " " + message + "\n"
+        guard let data = line.data(using: .utf8) else { return }
         lock.lock()
         defer { lock.unlock() }
         let fm = FileManager.default
-        try? fm.createDirectory(atPath: EnvPaths.userData, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        if let attrs = try? fm.attributesOfItem(atPath: path), let size = attrs[.size] as? Int, size > 512 * 1024 {
-            let backup = path + ".1"
-            try? fm.removeItem(atPath: backup)
-            try? fm.moveItem(atPath: path, toPath: backup)
+        let logPath = path
+        if cachedPath != logPath {
+            cachedPath = logPath
+            if let attrs = try? fm.attributesOfItem(atPath: logPath), let size = attrs[.size] as? Int {
+                cachedSize = size
+            } else {
+                cachedSize = 0
+            }
         }
-        let line = ISO8601DateFormatter().string(from: Date()) + " " + message + "\n"
-        if let data = line.data(using: .utf8) {
-            if !fm.fileExists(atPath: path) {
-                fm.createFile(atPath: path, contents: data, attributes: [.posixPermissions: 0o600])
-            } else if let fh = FileHandle(forWritingAtPath: path) {
-                defer { try? fh.close() }
-                do { try fh.seekToEnd(); try fh.write(contentsOf: data) } catch { }
+        // 高频日志不再每次 stat 磁盘；文件大小在内存中累计，超过 512KB 才轮转
+        if cachedSize + data.count > 512 * 1024 {
+            let backup = logPath + ".1"
+            try? fm.removeItem(atPath: backup)
+            try? fm.moveItem(atPath: logPath, toPath: backup)
+            cachedSize = 0
+        }
+        try? fm.createDirectory(atPath: EnvPaths.userData, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        if cachedSize == 0 && !fm.fileExists(atPath: logPath) {
+            if fm.createFile(atPath: logPath, contents: data, attributes: [.posixPermissions: 0o600]) {
+                cachedSize = data.count
+            }
+        } else if let fh = FileHandle(forWritingAtPath: logPath) {
+            defer { try? fh.close() }
+            do {
+                try fh.seekToEnd()
+                try fh.write(contentsOf: data)
+                cachedSize += data.count
+            } catch {
+                cachedSize = -1
             }
         }
     }
@@ -214,8 +235,9 @@ enum Shell {
             }
             if p.isRunning { kill(p.processIdentifier, SIGKILL) }
         }
-        // 确保子进程已退出后读结果，避免截断
-        while p.isRunning { Thread.sleep(forTimeInterval: 0.02) }
+        // 确保子进程已退出后读结果，避免截断；必须有超时上界，Process.isRunning 在极少数被信号终止场景会一直为 true
+        let settleDeadline = Date().addingTimeInterval(1.0)
+        while p.isRunning && Date() < settleDeadline { Thread.sleep(forTimeInterval: 0.02) }
         try? outFH.close()
         try? errFH.close()
         let outData = (try? Data(contentsOf: URL(fileURLWithPath: outPath))) ?? Data()
@@ -385,14 +407,67 @@ enum SoakStore {
         return (startedAt, samples)
     }
 
+    // 进程内缓存：旧实现每分钟把 4320 条样本以 prettyPrinted+sortedKeys 重新解析/编码一次，单次 CPU 超过 1 秒。
+    // 现在仅在文件签名变化时读盘，并改为紧凑 JSON 写盘，避免周期性卡顿。
+    private static let cacheLock = NSLock()
+    private static var cachePath = ""
+    private static var cacheStartedAt: Int64 = 0
+    private static var cacheSamples: [[String: Any]] = []
+    private static var cacheMTime: Date?
+    private static var cacheSize: Int = -1
+    private static var cacheReady = false
+
+    private static func fileSignature(_ path: String) -> (Date?, Int) {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path) else { return (nil, -1) }
+        return (attrs[.modificationDate] as? Date, (attrs[.size] as? NSNumber)?.intValue ?? 0)
+    }
+
+    private static func loadStateLocked(_ path: String, nowMs: Int64) -> (startedAt: Int64, samples: [[String: Any]]) {
+        let sig = fileSignature(path)
+        if cacheReady && cachePath == path && cacheMTime == sig.0 && cacheSize == sig.1 {
+            return (cacheStartedAt, cacheSamples)
+        }
+        let state = sanitizeState(JSONFile.readDict(path), nowMs: nowMs)
+        cachePath = path
+        cacheStartedAt = state.startedAt
+        cacheSamples = state.samples
+        cacheMTime = sig.0
+        cacheSize = sig.1
+        cacheReady = true
+        return state
+    }
+
+    private static func writeStateLocked(_ path: String, startedAt: Int64, samples: [[String: Any]]) -> Bool {
+        let obj: [String: Any] = ["version": 1, "startedAt": startedAt, "samples": samples]
+        guard JSONSerialization.isValidJSONObject(obj),
+              let data = try? JSONSerialization.data(withJSONObject: obj, options: []) else { return false }
+        let fm = FileManager.default
+        try? fm.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        do {
+            try data.write(to: URL(fileURLWithPath: path), options: .atomic)
+            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
+        } catch {
+            return false
+        }
+        cachePath = path
+        cacheStartedAt = startedAt
+        cacheSamples = samples
+        cacheReady = true
+        let sig = fileSignature(path)
+        cacheMTime = sig.0
+        cacheSize = sig.1
+        return true
+    }
+
     @discardableResult
     static func appendSample(path: String, sample raw: [String: Any], nowMs: Int64, maxSamples: Int = maxSamples, retentionMs: Int64 = retentionMs) -> Bool {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
         guard let sample = sanitizeSample(raw) else {
-            let state = sanitizeState(JSONFile.readDict(path), nowMs: nowMs)
-            return JSONFile.write(path, ["version": 1, "startedAt": state.startedAt, "samples": state.samples], permissions: 0o600)
+            let state = loadStateLocked(path, nowMs: nowMs)
+            return writeStateLocked(path, startedAt: state.startedAt, samples: state.samples)
         }
-        let disk = JSONFile.readDict(path)
-        var state = sanitizeState(disk, nowMs: nowMs)
+        let state = loadStateLocked(path, nowMs: nowMs)
         let t = Int64(number(sample["t"]))
         let maxKeep = Swift.max(1, maxSamples)
         let keepRetention = Swift.max(0, retentionMs)
@@ -406,8 +481,7 @@ enum SoakStore {
         if kept.count > maxKeep { kept = Array(kept.suffix(maxKeep)) }
         var startedAt = state.startedAt
         if startedAt <= 0 || t - startedAt > keepRetention { startedAt = t }
-        state = (startedAt, kept)
-        return JSONFile.write(path, ["version": 1, "startedAt": state.0, "samples": state.1], permissions: 0o600)
+        return writeStateLocked(path, startedAt: startedAt, samples: kept)
     }
 
     /// 当前进程常驻内存（MB，保留 1 位）
@@ -461,11 +535,21 @@ enum ControllerHTTP {
     private static let cacheLock = NSLock()
     private static var portCache: (at: Date, controller: Int, mixed: Int)?
     private static var secretCache: (at: Date, value: String)?
+    // 运行期控制器端口：提权内核以 root 绑定 settings.controllerPort（如 9090），普通内核固定用相邻高位端口（如 9091）。
+    // macOS 上 root 进程被杀后 9090 会留下 root 所有的服务端 TIME_WAIT，普通用户 socket 即使带 SO_REUSEADDR 也会 bind EADDRINUSE；
+    // 两个内核分端口可彻底避免 TUN 关闭回退时 9090 被 root TIME_WAIT 卡死 30 秒。控制器客户端请求必须跟随当前实际运行的内核端口。
+    private static var activeControllerPort: Int = 0
 
     static func invalidateCaches() {
         cacheLock.lock()
         portCache = nil
         secretCache = nil
+        cacheLock.unlock()
+    }
+
+    static func setActivePort(_ port: Int) {
+        cacheLock.lock()
+        activeControllerPort = (port >= 1024 && port <= 65535) ? port : 0
         cacheLock.unlock()
     }
 
@@ -487,7 +571,21 @@ enum ControllerHTTP {
         return (ctrl, mix)
     }
 
-    static var controllerPort: Int { cachedPorts().controller }
+    static var helperControllerPort: Int { cachedPorts().controller }
+
+    /// 普通（非 root）内核专用控制器端口：避开 root 内核在 9090 留下的 root TIME_WAIT
+    static var directControllerPort: Int {
+        let base = cachedPorts().controller
+        return base >= 65535 ? 9091 : base + 1
+    }
+
+    static var controllerPort: Int {
+        cacheLock.lock()
+        let active = activeControllerPort
+        cacheLock.unlock()
+        if active >= 1024 && active <= 65535 { return active }
+        return cachedPorts().controller
+    }
 
     static func loadSettings() -> [String: Any] {
         JSONFile.readDict(EnvPaths.userData + "/settings.json")
@@ -751,6 +849,71 @@ final class SysProxyManager {
     /// 测试注入 fake networksetup 时不启动后台守护脚本，避免真机误写系统代理
     private var isIsolatedTest: Bool { ProcessInfo.processInfo.environment["IMROCKET_NETWORKSETUP"] != nil }
 
+    /// 正常运行时直接用 SystemConfiguration 进程内读写系统代理（实测整轮 <50ms）；
+    /// 注入 IMROCKET_NETWORKSETUP 的隔离单测仍走原 networksetup 假脚本路径。
+    private var useSCFramework: Bool { ProcessInfo.processInfo.environment["IMROCKET_NETWORKSETUP"] == nil }
+
+    private func scKeys(_ p: Proto) -> (enable: String, host: String, port: String) {
+        switch p {
+        case .http:
+            return (kSCPropNetProxiesHTTPEnable as String, kSCPropNetProxiesHTTPProxy as String, kSCPropNetProxiesHTTPPort as String)
+        case .https:
+            return (kSCPropNetProxiesHTTPSEnable as String, kSCPropNetProxiesHTTPSProxy as String, kSCPropNetProxiesHTTPSPort as String)
+        case .socks:
+            return (kSCPropNetProxiesSOCKSEnable as String, kSCPropNetProxiesSOCKSProxy as String, kSCPropNetProxiesSOCKSPort as String)
+        }
+    }
+
+    private func scBool(_ v: Any?) -> Bool {
+        if let b = v as? Bool { return b }
+        if let n = v as? NSNumber { return n.intValue != 0 }
+        if let i = v as? Int { return i != 0 }
+        return false
+    }
+
+    private func scInt(_ v: Any?) -> Int {
+        if let n = v as? NSNumber { return n.intValue }
+        if let i = v as? Int { return i }
+        return 0
+    }
+
+    private func scState(_ cfg: [String: Any], _ p: Proto) -> State {
+        let k = scKeys(p)
+        var st = State()
+        st.enabled = scBool(cfg[k.enable])
+        st.server = (cfg[k.host] as? String) ?? ""
+        st.port = scInt(cfg[k.port])
+        return st
+    }
+
+    private func scOpen(lockPrefs: Bool) -> (SCPreferences, [(String, SCNetworkProtocol)])? {
+        guard let prefs = SCPreferencesCreate(nil, "iMrocket" as CFString, nil) else { return nil }
+        if lockPrefs && !SCPreferencesLock(prefs, true) { return nil }
+        let svcs = SCNetworkServiceCopyAll(prefs) as? [SCNetworkService] ?? []
+        var out: [(String, SCNetworkProtocol)] = []
+        for svc in svcs {
+            guard let name = SCNetworkServiceGetName(svc) as String?, !name.isEmpty else { continue }
+            if let proto = SCNetworkServiceCopyProtocol(svc, kSCNetworkProtocolTypeProxies) {
+                out.append((name, proto))
+            }
+        }
+        return (prefs, out)
+    }
+
+    private func scApplyAndWait(_ prefs: SCPreferences, port: Int) -> Bool {
+        let committed = SCPreferencesCommitChanges(prefs)
+        let applied = committed && SCPreferencesApplyChanges(prefs)
+        if !applied {
+            AppLog.log("SysProxyManager(SC): commit/apply failed")
+            return false
+        }
+        for _ in 0..<16 {
+            if ownProxyActive(port) { return true }
+            Thread.sleep(forTimeInterval: 0.04)
+        }
+        return true
+    }
+
     private func nsResult(_ args: [String], timeout: Double = 15) -> Shell.Result {
         Shell.run(EnvPaths.networksetup, args, timeout: timeout)
     }
@@ -762,6 +925,9 @@ final class SysProxyManager {
     func serviceList() -> [String] {
         lock.lock()
         defer { lock.unlock() }
+        if useSCFramework, let (_, svcs) = scOpen(lockPrefs: false), !svcs.isEmpty {
+            return svcs.map { $0.0 }
+        }
         let out = ns(["-listallnetworkservices"])
         return out.components(separatedBy: .newlines).dropFirst().compactMap { line in
             let t = line.trimmingCharacters(in: .whitespaces)
@@ -810,6 +976,13 @@ final class SysProxyManager {
     }
 
     private func getProxyUnlocked(_ proto: Proto, _ service: String) -> State {
+        if useSCFramework, let (_, svcs) = scOpen(lockPrefs: false) {
+            if let item = svcs.first(where: { $0.0 == service }) {
+                let cfg = (SCNetworkProtocolGetConfiguration(item.1) as? [String: Any]) ?? [:]
+                return scState(cfg, proto)
+            }
+            return State()
+        }
         let out = ns([proto.getCmd, service])
         var st = State()
         for line in out.components(separatedBy: .newlines) {
@@ -1059,10 +1232,73 @@ final class SysProxyManager {
         try? FileManager.default.removeItem(atPath: generationPath)
     }
 
+    /// 用 SystemConfiguration 零进程读取主用网络服务与现有代理状态，只对主用服务执行 networksetup 写入。
+    /// SCPreferences 写锁只对 root 开放，普通权限写不了；读锁不需要，所以读取仍走毫秒级通道，写入次数从 27 次压到 6 次并行。
+    private func scActiveService(_ svcs: [(String, SCNetworkProtocol)]) -> String? {
+        guard let store = SCDynamicStoreCreate(nil, "iMrocket.ActiveSvc" as CFString, nil, nil),
+              let raw = SCDynamicStoreCopyValue(store, "State:/Network/Global/IPv4" as CFString) as? [String: Any],
+              let primary = raw["PrimaryService"] as? String, !primary.isEmpty,
+              let prefs = SCPreferencesCreate(nil, "iMrocket.ActiveSvc" as CFString, nil) else {
+            return svcs.first?.0
+        }
+        let all = SCNetworkServiceCopyAll(prefs) as? [SCNetworkService] ?? []
+        for svc in all {
+            if let sid = SCNetworkServiceGetServiceID(svc) as String?, sid == primary {
+                return (SCNetworkServiceGetName(svc) as String?) ?? svcs.first?.0
+            }
+        }
+        return svcs.first?.0
+    }
+
+    private func applyViaSCLocked(port: Int) -> Bool {
+        guard let (_, svcs) = scOpen(lockPrefs: false), !svcs.isEmpty else { return false }
+        guard let active = scActiveService(svcs), let activeItem = svcs.first(where: { $0.0 == active }) else { return false }
+        loadOwnPortsIfNeeded()
+        let known = knownPorts(currentPort: port)
+        let existing = loadSnapshotMap()
+        let cfg = (SCNetworkProtocolGetConfiguration(activeItem.1) as? [String: Any]) ?? [:]
+        var item: [String: Any] = ["service": active]
+        for p in Proto.allCases {
+            let st = scState(cfg, p)
+            if isOwnAnyPort(st, known) {
+                if let prev = existing[active], let ps = prev[p.dictKey] as? [String: Any] {
+                    item[p.dictKey] = ps
+                } else {
+                    item[p.dictKey] = ["enabled": false, "server": "", "port": 0]
+                }
+            } else {
+                item[p.dictKey] = stateDict(st)
+            }
+        }
+        var merged = existing
+        merged[active] = item
+        let snap = Array(merged.values)
+        saveSnapshot(snap)
+        guardPorts.insert(port)
+        saveOwnPorts()
+        recordOwnedCorePidLocked()
+        ensureGuardLocked(pid: getpid(), snapshot: snap, ports: guardPorts)
+        var okAll = true
+        let protos = Proto.allCases
+        runParallel(protos.count) { i in
+            let pr = protos[i]
+            // macOS 的 -setwebproxy/-setsecurewebproxy/-setsocksfirewallproxy 会同时启用该代理，无需再单独调用 -set…state on
+            let r1 = self.nsResult([pr.setCmd, active, "127.0.0.1", String(port)], timeout: 12)
+            if r1.status != 0 || r1.timedOut { okAll = false }
+        }
+        if !okAll { AppLog.log("SysProxyManager.apply: networksetup write failed for \(active)"); return false }
+        for _ in 0..<12 {
+            if ownProxyActive(port) { return true }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        return true
+    }
+
     @discardableResult
     func apply(port: Int) -> Bool {
         lock.lock()
         defer { lock.unlock() }
+        if useSCFramework { return applyViaSCLocked(port: port) }
         let services = serviceList()
         if services.isEmpty { return false }
         loadOwnPortsIfNeeded()
@@ -1118,7 +1354,91 @@ final class SysProxyManager {
         return restoreLocked(currentPort: currentPort, extraPorts: extraPorts)
     }
 
+    private func restoreViaSCLocked(currentPort: Int, extraPorts: [Int] = []) -> Bool {
+        let ports = knownPorts(currentPort: currentPort, extraPorts: extraPorts)
+        let snapArray = JSONFile.readArray(snapshotPath)
+        let existing = loadSnapshotMap()
+        guard let (_, svcs) = scOpen(lockPrefs: false) else { return false }
+        let allNames = svcs.map { $0.0 }
+        if allNames.isEmpty { return false }
+        var protoByName: [String: SCNetworkProtocol] = [:]
+        var cfgByName: [String: [String: Any]] = [:]
+        for (name, proto) in svcs {
+            protoByName[name] = proto
+            cfgByName[name] = (SCNetworkProtocolGetConfiguration(proto) as? [String: Any]) ?? [:]
+        }
+        let fromSnap = snapArray.compactMap { $0["service"] as? String }
+        let services = !existing.isEmpty ? (fromSnap.isEmpty ? allNames : fromSnap.filter { protoByName[$0] != nil }) : allNames
+        struct Op { let svc: String; let proto: Proto; let needOn: Bool; let server: String; let port: Int }
+        var ops: [Op] = []
+        for svc in services {
+            guard let cfg = cfgByName[svc] else { continue }
+            for p in Proto.allCases {
+                let cur = scState(cfg, p)
+                if cur.enabled && !isOwnAnyPort(cur, ports) { continue }
+                let entry = (existing[svc]?[p.dictKey] as? [String: Any]) ?? [:]
+                let eEnabled = (entry["enabled"] as? Bool) ?? false
+                let eServerRaw = (entry["server"] as? String) ?? ""
+                let ePort = (entry["port"] as? Int) ?? ((entry["port"] as? NSNumber)?.intValue ?? 0)
+                let isLoop = eServerRaw.lowercased() == "127.0.0.1" || eServerRaw.lowercased() == "localhost"
+                let ownLoop = isLoop && ports.contains(ePort)
+                let cleanServer = (ownLoop || eServerRaw.isEmpty || ePort <= 0) ? "" : eServerRaw
+                let needOn = eEnabled && !cleanServer.isEmpty && ePort > 0
+                if !needOn {
+                    if !cur.enabled { continue }
+                } else if cur.enabled && cur.server == cleanServer && cur.port == ePort {
+                    continue
+                }
+                ops.append(Op(svc: svc, proto: p, needOn: needOn, server: cleanServer, port: ePort))
+            }
+        }
+        var allOk = true
+        if !ops.isEmpty {
+            var opOK = [Bool](repeating: true, count: ops.count)
+            runParallel(ops.count) { i in
+                let o = ops[i]
+                if o.needOn {
+                    let r1 = self.nsResult([o.proto.setCmd, o.svc, o.server, String(o.port)], timeout: 12)
+                    opOK[i] = r1.status == 0 && !r1.timedOut
+                } else {
+                    let r = self.nsResult([o.proto.stateCmd, o.svc, "off"], timeout: 12)
+                    opOK[i] = r.status == 0 && !r.timedOut
+                }
+            }
+            if opOK.contains(false) { allOk = false }
+            if allOk, let (_, fresh) = scOpen(lockPrefs: false) {
+                for (_, proto) in fresh {
+                    let cfg = (SCNetworkProtocolGetConfiguration(proto) as? [String: Any]) ?? [:]
+                    for p in Proto.allCases where isOwnAnyPort(scState(cfg, p), ports) {
+                        allOk = false
+                    }
+                }
+            }
+        }
+        if !allOk {
+            AppLog.log("SysProxyManager.restore(SC) incomplete: keep snapshot for retry")
+            var guardSnap = snapArray
+            if guardSnap.isEmpty {
+                guardSnap = allNames.map { svc in
+                    var item: [String: Any] = ["service": svc]
+                    for p in Proto.allCases { item[p.dictKey] = ["enabled": false, "server": "", "port": 0] }
+                    return item
+                }
+            }
+            ensureGuardLocked(pid: getpid(), snapshot: guardSnap, ports: ports)
+            return false
+        }
+        try? FileManager.default.removeItem(atPath: snapshotPath)
+        try? FileManager.default.removeItem(atPath: ownPortsPath)
+        try? FileManager.default.removeItem(atPath: ownedCorePidPath)
+        stopGuardLocked()
+        guardPorts.removeAll()
+        guardLoaded = true
+        return true
+    }
+
     private func restoreLocked(currentPort: Int, extraPorts: [Int] = []) -> Bool {
+        if useSCFramework { return restoreViaSCLocked(currentPort: currentPort, extraPorts: extraPorts) }
         let ports = knownPorts(currentPort: currentPort, extraPorts: extraPorts)
         let snapArray = JSONFile.readArray(snapshotPath)
         let existing = loadSnapshotMap()
@@ -1176,11 +1496,11 @@ final class SysProxyManager {
             runParallel(acted) { i in
                 let o = ops[i]
                 if o.needOn {
-                    let r1 = self.nsResult([o.proto.setCmd, o.svc, o.server, String(o.port)], timeout: 5)
-                    let r2 = self.nsResult([o.proto.stateCmd, o.svc, "on"], timeout: 5)
+                    let r1 = self.nsResult([o.proto.setCmd, o.svc, o.server, String(o.port)], timeout: 12)
+                    let r2 = self.nsResult([o.proto.stateCmd, o.svc, "on"], timeout: 12)
                     opOK[i] = r1.status == 0 && !r1.timedOut && r2.status == 0 && !r2.timedOut
                 } else {
-                    let r = self.nsResult([o.proto.stateCmd, o.svc, "off"], timeout: 5)
+                    let r = self.nsResult([o.proto.stateCmd, o.svc, "off"], timeout: 12)
                     opOK[i] = r.status == 0 && !r.timedOut
                 }
             }
