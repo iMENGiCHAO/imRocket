@@ -14,7 +14,9 @@
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Personal%20Use%20%C2%B7%20Commercial%20by%20permission-2ea44f"></a>
 </p>
 
-**iMrocket** 是一款跨平台桌面代理客户端：macOS 采用 SwiftUI / AppKit 常驻壳，Windows / Linux 提供完整 Electron 桌面端。内置 **mihomo + sing-box 双内核**、规则分流、系统代理自动接管与退出还原、智能节点优选、免费节点池、流量账本，以及开放的本地 MCP / AI 智能体控制面。
+**iMrocket** 是一款跨平台桌面代理客户端：macOS 采用 SwiftUI / AppKit 原生常驻壳作为主版本，Windows / Linux 桌面端按同一套信息架构与视觉语言适配，移动端按移动端交互单独设计。内置 **mihomo + sing-box 双内核**、规则分流、系统代理自动接管与退出还原、TUN 增强、固定节点锁 IP 与智能选优、按订阅来源分组的节点列表、免费节点池、流量账本，以及开放的本地 MCP / AI 智能体控制面。
+
+当前对外版本为 **v2.0.12**。仓库只保留通过发布门禁的最新版安装包，历史版本不再分发，逐版变更与实测记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 <p align="center">
   <b><a href="https://github.com/iMENGiCHAO/imRocket/releases/latest">下载最新版本</a></b>
@@ -46,26 +48,21 @@
 ## 界面预览
 
 <p align="center">
-  <img src="docs/images/v2-connections-wide.png" width="760" alt="连接页：规则命中 / 节点链 / 一键断开 / 加规则">
-  <br><sub><b>连接</b> — 每条连接的命中规则、节点链、进程与流量；搜索、单条断开、「＋规则」一键加规则并热载</sub>
+  <img src="docs/images/v2-home-wide.png" width="780" alt="iMrocket 2.0.12 宽屏首页：已连接 TUN 增强、实时速率曲线、出口 IP 与节点服务列表">
+  <br><sub><b>宽屏首页</b> — 已连接 · TUN 增强，实时上下行速率与曲线、出口 IP、当前节点与服务列表；左侧栏在首页 / 节点 / 连接 / 订阅 / 设置之间切换</sub>
 </p>
 
 <p align="center">
-  <img src="docs/images/v2-connections-compact.png" width="330" alt="紧凑连接页">
-  <br><sub><b>紧凑窗口</b> — 400×760 手机比例布局，悬浮胶囊底栏，上滑收缩、下滑展开</sub>
+  <img src="docs/images/v2-home-compact.png" width="300" alt="iMrocket 2.0.12 紧凑窗口首页">
+  <br><sub><b>紧凑窗口</b> — 480×719 手机比例布局，底部胶囊导航；连接状态、当前节点、出口 IP 与 TUN 状态一屏可见</sub>
 </p>
 
 <p align="center">
-  <img src="docs/images/v2-connections-wide-dark.png" width="720" alt="深色模式连接页">
-  <br><sub><b>深色模式</b> — 跟随系统外观</sub>
+  <img src="docs/images/v2-settings-wide.png" width="760" alt="iMrocket 2.0.12 设置页：TUN 网络栈、内核切换、智能选优、外观与启动">
+  <br><sub><b>设置</b> — 系统代理与 TUN 增强、MIPS / gVisor / 系统网络栈、mihomo / sing-box 切换、组内与跨组智能选优、外观与启动项</sub>
 </p>
 
-<p align="center">
-  <img src="docs/images/v2-studio-rules.png" width="420" alt="高级工具箱：分流规则">
-  &nbsp;&nbsp;&nbsp;
-  <img src="docs/images/v2-studio-ledger.png" width="420" alt="高级工具箱：流量账本">
-  <br><sub><b>高级工具箱</b> — 分流规则热载生效；流量账本按域名 / 规则 / 订阅 / 节点 / 进程下钻</sub>
-</p>
+> 以上截图取自 macOS 原生版 v2.0.12 真机运行界面。Windows / Linux 桌面端沿用相同的侧栏结构、卡片层级与配色 token，并按各自平台能力显示 TUN / 系统代理开关。
 
 ## 核心特性
 
