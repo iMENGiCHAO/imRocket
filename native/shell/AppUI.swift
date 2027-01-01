@@ -1074,34 +1074,15 @@ struct ConnectionsTabView: View {
                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(XTheme.hairline, lineWidth: 0.5))
 
                 if !engine.uiCoreRunning {
-                    VStack(spacing: 10) {
-                        ZStack {
-                            Circle().fill(XTheme.blue.opacity(0.1)).frame(width: 58, height: 58)
-                            Image(systemName: "link.badge.plus").font(.system(size: 24, weight: .medium)).foregroundStyle(XTheme.blue)
-                        }
-                        Text("开启连接后，这里会实时显示每条连接的规则命中与节点链")
-                            .font(.system(size: 12.5)).foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
+                    VStack(spacing: 8) {
+                        Image(systemName: "link.badge.plus").font(.system(size: 26)).foregroundStyle(.secondary)
+                        Text("开启连接后，这里会实时显示每条连接的规则命中与节点链").font(.system(size: 12.5)).foregroundStyle(.secondary)
                     }
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.horizontal, 24).padding(.vertical, 36)
-                    .cardSurface()
+                    .frame(maxWidth: .infinity, alignment: .center).padding(.vertical, 36)
                 } else if filtered.isEmpty {
-                    VStack(spacing: 10) {
-                        ZStack {
-                            Circle().fill(Color.primary.opacity(0.055)).frame(width: 52, height: 52)
-                            Image(systemName: query.isEmpty ? "link" : "magnifyingglass")
-                                .font(.system(size: 21, weight: .medium)).foregroundStyle(.secondary)
-                        }
-                        Text(query.isEmpty ? "当前没有活跃连接。打开网页后这里会实时出现。" : "没有匹配的连接")
-                            .font(.system(size: 12.5)).foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.horizontal, 24).padding(.vertical, 36)
-                    .cardSurface()
+                    Text(query.isEmpty ? "当前没有活跃连接。打开网页后这里会实时出现。" : "没有匹配的连接")
+                        .font(.system(size: 12.5)).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .center).padding(.vertical, 36)
                 } else {
                     LazyVStack(spacing: 0) {
                         ForEach(Array(filtered.enumerated()), id: \.element.id) { idx, row in
@@ -1503,7 +1484,6 @@ struct HomeTabView: View {
     @State private var toastMsg = ""
     @State private var subCount = 0
     @State private var subNodeCount = 0
-    @State private var smartModeText = "未开启"
 
     init(engine: NativeEngine, wideMode: Bool, selectedTab: Binding<AppTab>) {
         self._engine = ObservedObject(wrappedValue: engine)
@@ -1514,18 +1494,18 @@ struct HomeTabView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 14) {
                 // 1. 连接主卡：状态层级 + 路由模式 + 实时曲线 + 运行标签
                 connectionCard
 
-                // 当前节点卡片：只展示当前出口与延迟，不重复节点列表；点按进入节点页
-                currentNodeCard
+                // 2. 当前运行：当前节点与运行参数收在一张原生分组卡片里，不在首页堆叠节点列表
+                currentStatusSection
 
-                // 2. 智能工具双卡：一键选优 + 一键体检（原生守护）
+                // 3. 智能工具双卡：一键选优 + 一键体检（原生守护）
                 // 两张卡固定同高、按钮等宽贴底：标题 / 两行说明 / 主按钮形成统一基线
                 HStack(alignment: .top, spacing: 12) {
                     VStack(alignment: .leading, spacing: 9) {
-                        HStack(spacing: 6) {
+                        HStack(spacing: 8) {
                             ZStack {
                                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                                     .fill(XTheme.blue.opacity(0.12)).frame(width: 28, height: 28)
@@ -1534,14 +1514,6 @@ struct HomeTabView: View {
                             }
                             Text("智能选优")
                                 .font(.system(size: 13.5, weight: .semibold))
-                                .lineLimit(1)
-                            Spacer(minLength: 0)
-                            Text(smartBadgeText)
-                                .font(.system(size: 9.5, weight: .semibold))
-                                .foregroundStyle(smartModeText == "未开启" ? Color.secondary : XTheme.blue)
-                                .padding(.horizontal, 5).padding(.vertical, 2)
-                                .background((smartModeText == "未开启" ? Color.primary.opacity(0.06) : XTheme.blue.opacity(0.1)), in: Capsule())
-                                .lineLimit(1)
                         }
                         Text("自动测速并切换到最快节点")
                             .font(.system(size: 11.5)).foregroundStyle(.secondary)
@@ -1561,29 +1533,15 @@ struct HomeTabView: View {
                     .padding(14).frame(maxWidth: .infinity, minHeight: 132, maxHeight: .infinity, alignment: .topLeading).cardSurface()
 
                     VStack(alignment: .leading, spacing: 9) {
-                        HStack(spacing: 5) {
+                        HStack(spacing: 8) {
                             ZStack {
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .fill(Color.green.opacity(0.13)).frame(width: 24, height: 24)
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(Color.green.opacity(0.13)).frame(width: 28, height: 28)
                                 Image(systemName: "stethoscope")
-                                    .font(.system(size: 12, weight: .semibold)).foregroundStyle(.green)
+                                    .font(.system(size: 13, weight: .semibold)).foregroundStyle(.green)
                             }
                             Text("健康自愈")
                                 .font(.system(size: 13.5, weight: .semibold))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.9)
-                                .layoutPriority(1)
-                            Spacer(minLength: 0)
-                            HStack(spacing: 2) {
-                                Circle().fill(engine.uiConnected ? Color.green : Color.secondary.opacity(0.5)).frame(width: 4, height: 4)
-                                Text(engine.uiConnected ? "守护中" : "待命")
-                                    .font(.system(size: 9, weight: .semibold))
-                                    .foregroundStyle(engine.uiConnected ? Color.green : Color.secondary)
-                            }
-                            .padding(.horizontal, 4).padding(.vertical, 2)
-                            .background((engine.uiConnected ? Color.green : Color.primary).opacity(0.09), in: Capsule())
-                            .lineLimit(1)
-                            .fixedSize()
                         }
                         Text(engine.uiConnected ? "30s 自动巡检中 · " + friendlyAction(engine.uiLastAction) : "一键检查内核、代理与节点")
                             .font(.system(size: 11.5)).foregroundStyle(.secondary)
@@ -1599,22 +1557,11 @@ struct HomeTabView: View {
                 }
 
                 if !healNote.isEmpty {
-                    let warn = healNote.contains("仍有问题")
-                    HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: warn ? "exclamationmark.triangle.fill" : "checkmark.seal.fill")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(warn ? Color.orange : XTheme.blue)
-                            .padding(.top, 1)
-                        Text(healNote)
-                            .font(.system(size: 12)).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 12).padding(.vertical, 10)
-                    .background((warn ? Color.orange : XTheme.blue).opacity(0.07), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder((warn ? Color.orange : XTheme.blue).opacity(0.14), lineWidth: 0.5))
+                    Text(healNote)
+                        .font(.system(size: 12)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 4)
                 }
-
                 if !engine.uiBusy.isEmpty || !engine.uiLastError.isEmpty {
                     HStack(spacing: 8) {
                         if !engine.uiBusy.isEmpty {
@@ -1628,34 +1575,6 @@ struct HomeTabView: View {
                     }
                     .font(.system(size: 12)).foregroundStyle(.secondary)
                     .padding(.horizontal, 4)
-                }
-
-                // 3. 运行概览：真实状态数据，不在首页堆叠节点列表
-                VStack(alignment: .leading, spacing: 8) {
-                    SectionHeaderX(title: "运行概览", trailing: engine.uiConnected ? "每 30 秒自动实测" : "连接后自动更新")
-                    LazyVGrid(columns: statColumns, spacing: 10) {
-                        StatBox(icon: "waveform.path.ecg",
-                                label: "当前延迟",
-                                value: engine.uiCurrentDelay > 0 ? "\(engine.uiCurrentDelay) ms" : "—",
-                                tint: XTheme.delayColor(engine.uiCurrentDelay > 0 ? engine.uiCurrentDelay : nil),
-                                sub: delaySubtext,
-                                valueColor: engine.uiCurrentDelay > 0 ? XTheme.delayColor(engine.uiCurrentDelay) : Color.secondary)
-                        StatBox(icon: "arrow.triangle.branch",
-                                label: "路由模式",
-                                value: modeShortTitle,
-                                tint: Color(red: 0.49, green: 0.36, blue: 0.95),
-                                sub: modeShortDetail)
-                        StatBox(icon: "square.stack.3d.up.fill",
-                                label: "订阅节点",
-                                value: subCount > 0 ? NumberFormatter.localizedString(from: NSNumber(value: subNodeCount), number: .decimal) : "—",
-                                tint: XTheme.blue,
-                                sub: subCount > 0 ? "\(subCount) 条订阅" : "尚未添加订阅")
-                        StatBox(icon: "network",
-                                label: "本地端口",
-                                value: "\(engine.uiMixedPort)",
-                                tint: Color(red: 0.15, green: 0.72, blue: 0.58),
-                                sub: localPortSubtext)
-                    }
                 }
             }
             .padding(.horizontal, 16)
@@ -1677,23 +1596,19 @@ struct HomeTabView: View {
     // MARK: - 首页分区
 
     private var connectionCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 13) {
                 MainStatusIcon(engine: engine, size: 54)
                 VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 7) {
-                        Circle()
-                            .fill(engine.uiConnected ? Color.green : Color.secondary.opacity(0.45))
-                            .frame(width: 7, height: 7)
-                        Text(statusTitle)
-                            .font(.system(size: 21, weight: .bold))
-                            .lineLimit(1)
-                    }
+                    Text(statusTitle)
+                        .font(.system(size: 21, weight: .bold))
+                        .lineLimit(1)
                     HStack(spacing: 6) {
                         Text(subtitleText)
                             .font(.system(size: 12.5))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                         if !engine.uiPinnedNode.isEmpty && engine.uiConnected {
                             Button { engine.unpinCurrentNode() } label: {
                                 Label("已锁定", systemImage: "lock.fill")
@@ -1722,22 +1637,16 @@ struct HomeTabView: View {
             if !wideMode {
                 // 紧凑模式没有顶部工具栏模式切换，这里提供同一套路由模式选择；宽屏由顶部工具栏承担，避免双套选择器
                 Divider().overlay(XTheme.hairline)
-                HStack(spacing: 10) {
-                    Text("路由模式")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .fixedSize()
-                    Picker("路由模式", selection: Binding(
-                        get: { engine.uiMode },
-                        set: { engine.switchMode($0) }
-                    )) {
-                        Text("规则").tag("rule")
-                        Text("全局").tag("global")
-                        Text("直连").tag("direct")
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
+                Picker("路由模式", selection: Binding(
+                    get: { engine.uiMode },
+                    set: { engine.switchMode($0) }
+                )) {
+                    Text("规则").tag("rule")
+                    Text("全局").tag("global")
+                    Text("直连").tag("direct")
                 }
+                .pickerStyle(.segmented)
+                .labelsHidden()
             }
 
             // 实时上下行速率与曲线（Apple 极简大字号数字 + 原生柔和分层）
@@ -1774,7 +1683,7 @@ struct HomeTabView: View {
             .background(Color.primary.opacity(0.032), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(XTheme.hairline, lineWidth: 0.5))
 
-            if showsStatusRow {
+            if !engine.uiExitIp.isEmpty || engine.uiKillswitchActive || engine.uiTunActive {
                 HStack(spacing: 7) {
                     if !engine.uiExitIp.isEmpty {
                         Label("出口 \(engine.uiExitIp)", systemImage: "globe")
@@ -1796,50 +1705,51 @@ struct HomeTabView: View {
                             .background(Color.orange.opacity(0.11), in: Capsule())
                     }
                     Spacer(minLength: 0)
-                    if wideMode && engine.uiCoreRunning {
-                        Label(kernelLabel, systemImage: "cpu")
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .padding(.horizontal, 9).padding(.vertical, 5)
-                            .background(Color.primary.opacity(0.04), in: Capsule())
-                    }
                 }
             }
         }
-        .padding(14)
+        .padding(16)
         .cardSurface()
     }
 
-    private var currentNodeCard: some View {
+    private var currentStatusSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SectionHeaderX(title: "当前运行", trailing: engine.uiConnected ? "每 30 秒自动实测" : "连接后自动更新")
+            VStack(spacing: 0) {
+                currentNodeRow
+                Divider().overlay(XTheme.hairline).padding(.leading, 54)
+                HStack(spacing: 0) {
+                    statusMetric("路由模式", modeShortTitle)
+                    Rectangle().fill(XTheme.hairline).frame(width: 0.5, height: 26)
+                    statusMetric(subCount > 0 ? "订阅节点 · \(subCount) 条" : "订阅节点", subNodeCount > 0 ? NumberFormatter.localizedString(from: NSNumber(value: subNodeCount), number: .decimal) : "—")
+                    Rectangle().fill(XTheme.hairline).frame(width: 0.5, height: 26)
+                    statusMetric("本地端口", "\(engine.uiMixedPort)")
+                }
+                .padding(.horizontal, 4).padding(.vertical, 11)
+            }
+            .cardSurface()
+        }
+    }
+
+    private var currentNodeRow: some View {
         let name = engine.uiCurrentNode
         let hasNode = !name.isEmpty
         let pinned = !engine.uiPinnedNode.isEmpty && engine.uiConnected
         return Button { selectedTab = .nodes } label: {
-            HStack(spacing: 12) {
-                NodeAvatar(name: hasNode ? name : "未选择", size: 42)
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text("当前节点")
-                            .font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                NodeAvatar(name: hasNode ? name : "未选择", size: 32)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 5) {
+                        Text(hasNode ? name : (engine.uiCoreRunning ? "尚未选择节点" : "连接后自动选择节点"))
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(hasNode ? Color.primary : Color.secondary)
+                            .lineLimit(1)
                         if pinned {
-                            Label("已锁定", systemImage: "lock.fill")
+                            Image(systemName: "lock.fill")
                                 .font(.system(size: 9, weight: .bold))
                                 .foregroundStyle(.orange)
-                                .padding(.horizontal, 5).padding(.vertical, 1)
-                                .background(Color.orange.opacity(0.13), in: Capsule())
-                        } else if hasNode {
-                            Text("自动选择")
-                                .font(.system(size: 9, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 5).padding(.vertical, 1)
-                                .background(Color.primary.opacity(0.055), in: Capsule())
                         }
                     }
-                    Text(hasNode ? name : (engine.uiCoreRunning ? "尚未选择节点" : "连接后自动选择节点"))
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(hasNode ? Color.primary : Color.secondary)
-                        .lineLimit(1)
                     Text(nodeCardSubtitle(pinned: pinned, hasNode: hasNode))
                         .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
                 }
@@ -1847,33 +1757,29 @@ struct HomeTabView: View {
                 if wideMode && engine.uiCurrentDelay > 0 {
                     DelayPill(delay: engine.uiCurrentDelay)
                 }
-                HStack(spacing: 3) {
-                    Text(hasNode ? "切换" : "选择").font(.system(size: 12, weight: .semibold))
-                    Image(systemName: "chevron.right").font(.system(size: 9.5, weight: .bold))
-                }
-                .foregroundStyle(XTheme.blue)
-                .padding(.horizontal, 10).padding(.vertical, 7)
-                .background(XTheme.blue.opacity(0.1), in: Capsule())
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.tertiary)
             }
-            .padding(12)
-            .cardSurface()
+            .padding(.horizontal, 12).padding(.vertical, 10)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .help("打开节点页查看全部有效有网速节点")
     }
 
-    private var statColumns: [GridItem] {
-        Array(repeating: GridItem(.flexible(minimum: 110), spacing: 10, alignment: .top), count: wideMode ? 4 : 2)
-    }
-
-    private var showsStatusRow: Bool {
-        !engine.uiExitIp.isEmpty || engine.uiTunActive || engine.uiKillswitchActive || (wideMode && engine.uiCoreRunning)
-    }
-
-    private var kernelLabel: String {
-        let v = engine.uiCoreVersion.trimmingCharacters(in: .whitespacesAndNewlines)
-        return v.isEmpty ? engine.uiKernel : "\(engine.uiKernel) \(v.hasPrefix("v") ? v : "v" + v)"
+    private func statusMetric(_ label: String, _ value: String) -> some View {
+        VStack(spacing: 3) {
+            Text(label)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(1).minimumScaleFactor(0.78)
+            Text(value)
+                .font(.system(size: 13.5, weight: .semibold).monospacedDigit())
+                .lineLimit(1).minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 6)
     }
 
     private var statusTitle: String {
@@ -1894,11 +1800,6 @@ struct HomeTabView: View {
         return "点击开关开启连接"
     }
 
-    private var smartBadgeText: String {
-        if smartModeText == "未开启" { return "未开启" }
-        return wideMode ? "自动 · " + smartModeText : "自动"
-    }
-
     private var modeShortTitle: String {
         switch engine.uiMode {
         case "global": return "全局"
@@ -1907,37 +1808,18 @@ struct HomeTabView: View {
         }
     }
 
-    private var modeShortDetail: String {
-        switch engine.uiMode {
-        case "global": return "全部经代理"
-        case "direct": return "全部直连"
-        default: return "按规则分流"
-        }
-    }
-
-    private var delaySubtext: String {
-        if engine.uiCurrentDelay > 0 { return "最近一次实测" }
-        return engine.uiConnected ? "等待下一次实测" : "连接后自动实测"
-    }
-
-    private var localPortSubtext: String {
-        if engine.uiSysProxyActive { return "系统代理已接管" }
-        if engine.uiTunActive { return "TUN 增强转发" }
-        return "本地回环代理"
-    }
-
     private func nodeCardSubtitle(pinned: Bool, hasNode: Bool) -> String {
         if pinned {
             if !wideMode && engine.uiConnected && engine.uiCurrentDelay > 0 {
-                return "已固定出口 IP · \(engine.uiCurrentDelay) ms"
+                return "当前节点 · 已固定出口 IP · \(engine.uiCurrentDelay) ms"
             }
-            return "已固定出口 IP，不会随测速自动切换"
+            return "当前节点 · 已固定出口 IP，不会随测速自动切换"
         }
         if hasNode {
             if !wideMode && engine.uiConnected && engine.uiCurrentDelay > 0 {
-                return "当前出口节点 · \(engine.uiCurrentDelay) ms · 点按切换"
+                return "当前节点 · 自动选择 · \(engine.uiCurrentDelay) ms"
             }
-            return engine.uiConnected ? "当前出口节点 · 点按查看全部有效节点" : "已记住节点 · 点按查看全部有效节点"
+            return engine.uiConnected ? "当前节点 · 自动选择 · 点按查看全部有效节点" : "当前节点 · 点按查看全部有效节点"
         }
         return "连接后自动匹配当前最快可用节点"
     }
@@ -1949,13 +1831,6 @@ struct HomeTabView: View {
             let pc = (item["proxyCount"] as? Int) ?? (item["nodeCount"] as? Int) ?? ((item["nodeCount"] as? NSNumber)?.intValue ?? 0)
             return acc + max(0, pc)
         }
-        let s = engine.settings()
-        let g = (s["smartPickGroup"] as? Bool) ?? false
-        let c = (s["smartPickCross"] as? Bool) ?? false
-        if g && c { smartModeText = "组内 + 跨组" }
-        else if c { smartModeText = "跨组" }
-        else if g { smartModeText = "组内" }
-        else { smartModeText = "未开启" }
     }
 
     private func runHeal() {
@@ -1987,47 +1862,6 @@ struct HomeTabView: View {
     }
 }
 
-struct StatBox: View {
-    let icon: String
-    let label: String
-    let value: String
-    let tint: Color
-    var sub: String = ""
-    var valueColor: Color = Color.primary
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(tint.opacity(0.13)).frame(width: 22, height: 22)
-                    Image(systemName: icon)
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(tint)
-                }
-                Text(label)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-            }
-            Text(value)
-                .font(.system(size: 18, weight: .bold, design: .rounded).monospacedDigit())
-                .foregroundStyle(valueColor)
-                .lineLimit(1)
-                .minimumScaleFactor(0.62)
-            if !sub.isEmpty {
-                Text(sub)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.82)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .cardSurface()
-    }
-}
 // MARK: - 节点页（X / Instagram 搜索、分段排序、左滑动作、详情 Sheet）
 
 enum NodeSortOrder: String, CaseIterable {
@@ -2160,35 +1994,23 @@ struct NodesTabView: View {
                     .padding(.bottom, 12)
                 }
             } else if liveItems.isEmpty {
-                VStack {
-                    Spacer(minLength: 0)
-                    VStack(spacing: 10) {
-                        ZStack {
-                            Circle().fill(XTheme.blue.opacity(0.1)).frame(width: 58, height: 58)
-                            Image(systemName: items.isEmpty ? "server.rack" : "bolt.slash")
-                                .font(.system(size: 25, weight: .medium))
-                                .foregroundStyle(items.isEmpty ? Color.secondary : XTheme.blue)
-                        }
-                        Text(items.isEmpty ? "暂无节点" : (queryText.isEmpty ? "暂无有效测速节点" : "没有匹配的有效节点"))
-                            .font(.headline)
-                        Text(items.isEmpty ? "开启连接后同步订阅节点，或去订阅页导入" : (queryText.isEmpty ? "点击测速刷新全部节点当前延迟，失效节点不会出现在这里" : "换个关键词试试"))
-                            .font(.callout).foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
-                        if !items.isEmpty && queryText.isEmpty {
-                            Button("立即测速") { testAll() }
-                                .buttonStyle(XPrimaryButtonStyle())
-                                .disabled(testingAll)
-                                .padding(.top, 2)
-                        }
+                Spacer()
+                VStack(spacing: 8) {
+                    Image(systemName: items.isEmpty ? "server.rack" : "bolt.slash")
+                        .font(.system(size: 34)).foregroundStyle(.secondary)
+                    Text(items.isEmpty ? "暂无节点" : (queryText.isEmpty ? "暂无有效测速节点" : "没有匹配的有效节点"))
+                        .font(.headline)
+                    Text(items.isEmpty ? "开启连接后同步订阅节点，或去订阅页导入" : (queryText.isEmpty ? "点击测速刷新全部节点当前延迟，失效节点不会出现在这里" : "换个关键词试试"))
+                        .font(.callout).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                    if !items.isEmpty && queryText.isEmpty {
+                        Button("立即测速") { testAll() }
+                            .buttonStyle(XPrimaryButtonStyle())
+                            .disabled(testingAll)
                     }
-                    .frame(maxWidth: .infinity)
-                    .padding(.horizontal, 24)
-                    .padding(.vertical, 36)
-                    .cardSurface()
-                    .padding(.horizontal, 16)
-                    Spacer(minLength: 0)
                 }
+                .padding(.horizontal, 24)
+                Spacer()
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {
@@ -3595,16 +3417,15 @@ struct SubCard: View {
                                 .background(XTheme.blue.opacity(0.1), in: Capsule())
                         }
                         Text(isExpanded ? "收起" : "展开")
-                            .font(.system(size: 10.5, weight: .semibold))
+                            .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(XTheme.blue)
                         Image(systemName: "chevron.right")
                             .font(.system(size: 9, weight: .bold))
                             .foregroundStyle(XTheme.blue)
                             .rotationEffect(.degrees(isExpanded ? 90 : 0))
                     }
-                    .padding(.horizontal, 8).padding(.vertical, 5)
-                    .background(Color.primary.opacity(isExpanded ? 0.075 : 0.045), in: Capsule())
-                    .contentShape(Capsule())
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help(isExpanded ? "收起该订阅的节点明细" : "展开查看该订阅的节点详情")
@@ -3636,14 +3457,10 @@ struct SubCard: View {
             if isExpanded {
                 Divider().overlay(XTheme.hairline)
                 if nodes.isEmpty {
-                    HStack(spacing: 6) {
-                        Image(systemName: "tray").font(.system(size: 11)).foregroundStyle(.secondary)
-                        Text("暂无节点明细 · 更新订阅后可查看")
-                            .font(.system(size: 11.5)).foregroundStyle(.secondary)
-                        Spacer(minLength: 0)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.vertical, 4)
+                    Text("暂无节点明细 · 更新订阅后可查看")
+                        .font(.system(size: 11.5)).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 4)
                 } else {
                     VStack(spacing: 0) {
                         ForEach(Array(nodes.prefix(max(1, rowLimit)).enumerated()), id: \.element.id) { idx, node in
