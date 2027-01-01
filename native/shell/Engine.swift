@@ -20,6 +20,28 @@ struct NodeGroupData: Identifiable {
     let nodeNames: [String]
 }
 
+/// 批量测速句柄：用户点「停止测速」后，工作线程不再领取新节点；已发出的单次探测自然返回后结束。
+final class DelayBatchHandle {
+    private let lock = NSLock()
+    private var cancelled = false
+    func cancel() {
+        lock.lock(); cancelled = true; lock.unlock()
+    }
+    var isCancelled: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return cancelled
+    }
+}
+
+/// 批量测速累加器：工作线程并发写入，完成后由主线程一次性读取。
+private final class DelayBatchAccumulator {
+    let lock = NSLock()
+    var results: [String: Int] = [:]
+    var done = 0
+    var alive = 0
+    var lastEmit: TimeInterval = 0
+}
+
 /// 一条实时连接（来自 mihomo / sing-box 控制器的 /connections）
 private struct RuleSaveOutcome {
     let ok: Bool
@@ -65,6 +87,14 @@ final class NativeEngine: NSObject, ObservableObject {
     let activity = ActivityStore()
     private let healthQueue = DispatchQueue(label: "imrocket.probe.health", qos: .utility)
     private let probeQueue = DispatchQueue(label: "imrocket.probe", qos: .utility)
+    /// 批量测速调度队列与单节点测速队列：与守卫/引擎状态队列隔离，长时间全量测速不阻塞切换节点和 30 秒守卫
+    private let batchProbeQueue = DispatchQueue(label: "imrocket.delay.batch", qos: .userInitiated)
+    private let singleProbeQueue = DispatchQueue(label: "imrocket.delay.single", qos: .userInitiated, attributes: .concurrent)
+    private let delayBatchLock = NSLock()
+    private var activeDelayBatch: (id: Int, key: String, handle: DelayBatchHandle)?
+    private var delayBatchSeq = 0
+    /// 当前出口节点上一轮守卫探测的存活状态（仅 probeQueue 访问），用于只在死↔活切换时触发界面刷新
+    private var lastGuardAlive = true
     /// 轻量控制器 HTTP（选节点、测速、拉取节点/连接）专用，绝不占用引擎状态队列
     private let ioQueue = DispatchQueue(label: "imrocket.io", qos: .userInitiated, attributes: .concurrent)
     /// 速率/连接轮询专用串行队列
@@ -151,6 +181,12 @@ final class NativeEngine: NSObject, ObservableObject {
     /// 数据修订号：订阅/配置变更并同步内核后自增，驱动首页/节点页/订阅页统一刷新，杜绝各视图缓存孤岛
     @Published var dataRevision = 0
     @Published var uiFastestProbeDone = false
+    /// 订阅页 / 节点页批量测速的全局进度（key: "__all__" 或 "sub:<订阅id>"）
+    @Published var uiBatchTestKey = ""
+    @Published var uiBatchTestRunning = false
+    @Published var uiBatchTestDone = 0
+    @Published var uiBatchTestTotal = 0
+    @Published var uiBatchTestAlive = 0
     /// 内核更新状态机（常驻原生壳内维护，切窗口/关 Studio 均不中断）：phase=idle/checking/downloading/verifying/installing/restarting/done/error
     @Published var kernelUpdateStatus: [String: Any] = ["phase": "idle", "percent": 0]
     private var kernelUpdateBusy = false
@@ -2081,7 +2117,20 @@ final class NativeEngine: NSObject, ObservableObject {
         let pin = pinnedNodeName()
         let d = delayOf(cur, timeoutMs: 3000)
         recordNodeQuality(name: cur, delayMs: d)
+        // 守卫实测是节点时效性的最高优先级证据：成功立即刷新缓存，失败立刻清掉旧的“有速度”正缓存，
+        // 避免节点页/后续选优继续拿过期正值把已失效节点当成可用节点。
+        if d > 0 {
+            updatePickCache(results: [cur: d], probed: [cur])
+        } else {
+            invalidatePickCache(name: cur)
+        }
         publishCurrentDelay(d)
+        let wasAlive = lastGuardAlive
+        lastGuardAlive = d > 0
+        if wasAlive != (d > 0) {
+            // 出口由活变死或恢复时立刻让节点页/订阅页重新拉取，不等到 2 分钟定时刷新
+            DispatchQueue.main.async { [weak self] in self?.dataRevision += 1 }
+        }
         let now = Date().timeIntervalSince1970
         let smart = smartPickEnabled()
         if d > 0 {
@@ -2108,7 +2157,20 @@ final class NativeEngine: NSObject, ObservableObject {
             }
             return
         }
-        // TUN 模式出口无响应：连续 2 次探测确认（约 60s）后自动关闭 TUN 恢复系统直连，避免整机流量被死节点锁死。
+        // TUN 模式下出口无响应：先尝试立即切到当前真正能测通的节点（固定节点锁 IP 语义除外）；
+        // 成功则继续保留 TUN 恢复网络，避免必须等 60 秒关 TUN 再切节点。找不到活节点时仍走下面的关 TUN 保命兜底。
+        let tunOnNow: Bool = { lock.lock(); defer { lock.unlock() }; return tunEnabled && tunActive }()
+        if tunOnNow && pin.isEmpty && (smart || mainGroupIsSelector()) && now - lastSwitchAt >= 30 {
+            lastSwitchAt = now
+            lastSmartPickAt = now
+            let (ok, name, ms) = pickFastestSync()
+            if ok && !name.isEmpty && name != cur {
+                lock.lock(); tunEgressDeadStreak = 0; tunEgressSuspendScheduled = false; lock.unlock()
+                AppLog.log("guard: TUN egress dead, switched \(cur) -> \(name) (\(ms)ms) without dropping TUN")
+                return
+            }
+        }
+        // TUN 模式出口持续无响应：连续 2 次探测确认（约 60s）后自动关闭 TUN 恢复系统直连，避免整机流量被死节点锁死。
         // 提前退出本轮后续选优，防止与停 TUN / 重建配置并发操作内核。
         var scheduleTunOff = false
         lock.lock()
@@ -2189,7 +2251,7 @@ final class NativeEngine: NSObject, ObservableObject {
         let workerCount = max(1, min(concurrency, names.count))
         // 截止时间随节点数动态放宽：至少够跑两轮，避免节点多时后半段直接被截断当作超时
         let waves = max(1, Int(ceil(Double(names.count) / Double(workerCount))))
-        let budgetMs = min(60000, max(timeoutMs + 5000, waves * (timeoutMs + 1200)))
+        let budgetMs = min(60000, max(timeoutMs + 5000, waves * (timeoutMs + 2600)))
         let stopDeadline = DispatchTime.now() + .milliseconds(budgetMs)
         for _ in 0..<workerCount {
             group.enter()
@@ -3378,7 +3440,7 @@ final class NativeEngine: NSObject, ObservableObject {
         }
     }
 
-    /// 首页「最快 6」后台探测：用质量分短名单跨全部分组挑最多 24 个候选并发实测（16 并发 / 1.2s 超时），
+    /// 首页「最快 6」后台探测：用质量分短名单跨全部分组挑最多 24 个候选并发实测（16 并发 / 2.5s 超时），
     /// 只更新本会话延迟缓存/节点质量并触发一次界面刷新；90 秒节流、同一时刻只允许一轮，避免常态测速风暴。
     func refreshFastestDelays(force: Bool = false) {
         guard coreRunningSnapshot() else { return }
@@ -3446,13 +3508,9 @@ final class NativeEngine: NSObject, ObservableObject {
             candidates = Array(candidates.prefix(24))
             guard !candidates.isEmpty else { return }
             probed = candidates.count
-            let delays = self.parallelDelays(candidates, concurrency: 16, timeoutMs: 1200)
-            if !delays.isEmpty {
-                let now2 = Date().timeIntervalSince1970
-                self.pickCacheLock.lock()
-                for (k, v) in delays { self.pickDelayCache[k] = (v, now2) }
-                self.pickCacheLock.unlock()
-            }
+            let delays = self.parallelDelays(candidates, concurrency: 16, timeoutMs: 2500)
+            // 本轮每个候选都有真实结论：成功刷新缓存，失败清掉旧正值，避免过期快节点长期占位
+            self.updatePickCache(results: delays, probed: candidates)
             for n in candidates { self.recordNodeQuality(name: n, delayMs: delays[n] ?? -1) }
             okCount = delays.count
         }
@@ -3491,7 +3549,7 @@ final class NativeEngine: NSObject, ObservableObject {
                     let leafSet = Set(primaryLeaves)
                     let cacheNow = Date().timeIntervalSince1970
                     self.pickCacheLock.lock()
-                    let freshCached = self.pickDelayCache.filter { cacheNow - $0.value.1 < 600 }.mapValues { $0.0 }
+                    let freshCached = self.pickDelayCache.filter { cacheNow - $0.value.1 < 600 }
                     self.pickCacheLock.unlock()
                     var itemMap: [String: NodeItem] = [:]
                     var itemOrder: [String] = []
@@ -3500,14 +3558,62 @@ final class NativeEngine: NSObject, ObservableObject {
                         let obj = dict[n] as? [String: Any] ?? [:]
                         let t = (obj["type"] as? String) ?? ""
                         let histArr = obj["history"] as? [[String: Any]] ?? []
-                        let histDelay = histArr.last.flatMap { ($0["delay"] as? Int) ?? ($0["delay"] as? NSNumber)?.intValue }
-                        let lastDelay = freshCached[n] ?? histDelay
+                        let histLast = histArr.last
+                        let histDelay = histLast.flatMap { ($0["delay"] as? Int) ?? ($0["delay"] as? NSNumber)?.intValue }
+                        let histAt = Self.parseProxyHistoryTime(histLast?["time"])
+                        // 延迟来源必须带时间戳：优先用本进程实测缓存（10 分钟内），
+                        // 只有当内核 history 的时间确实比缓存新（或缓存不存在且 history 在 10 分钟内）才采信 history；
+                        // history 里的旧正值（甚至失败记录）不再被当成当前有效网速，避免失效节点长期赖在有效列表里。
+                        var lastDelay: Int?
+                        if let c = freshCached[n] {
+                            if let ht = histAt, ht > c.1 {
+                                lastDelay = (histDelay ?? 0) > 0 ? histDelay : nil
+                            } else {
+                                lastDelay = c.0
+                            }
+                        } else if let ht = histAt, cacheNow - ht < 600, (histDelay ?? 0) > 0 {
+                            lastDelay = histDelay
+                        }
                         itemMap[n] = NodeItem(id: n, name: n, type: t, delay: (lastDelay ?? 0) > 0 ? lastDelay : nil, isCurrent: n == current)
                         itemOrder.append(n)
                     }
-                    // 节点页按订阅链接来源分组：直接使用订阅解析后的节点名单，与配置构建/订阅页口径一致
-                    let subRes = self.fastWorkerQueue.sync { self.callPersistentWorker(["node-groups"], timeout: 12) }
-                    let subGroups = (subRes?.obj?["groups"] as? [[String: Any]]) ?? []
+                    // 节点页按订阅链接来源分组：优先读配置构建时落盘的 node-sub-map.json（O(n) 无 IPC），
+                    // 订阅更新/导入时该文件与 config.yaml 同步重写，节点顺序沿用内核代理组原始顺序；
+                    // 只有映射缺失或为空时才回退常驻 worker，避免冷启动 worker 未就绪时订阅页展开/单组测速一直不可用。
+                    var subGroups: [[String: Any]] = []
+                    var subIdByName: [String: (id: String, name: String)] = [:]
+                    if let d = FileManager.default.contents(atPath: self.userData + "/node-sub-map.json"),
+                       let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+                       let map = obj["map"] as? [String: [String: Any]] {
+                        for (nodeName, meta) in map {
+                            let sid = (meta["id"] as? String) ?? ""
+                            let sname = (meta["name"] as? String) ?? ""
+                            if !sid.isEmpty { subIdByName[nodeName] = (sid, sname) }
+                        }
+                    }
+                    if !subIdByName.isEmpty {
+                        var order: [String] = []
+                        var subsNodes: [String: [String]] = [:]
+                        var subsName: [String: String] = [:]
+                        for n in primaryLeaves {
+                            guard let meta = subIdByName[n] else { continue }
+                            if subsNodes[meta.id] == nil {
+                                order.append(meta.id)
+                                subsNodes[meta.id] = []
+                                subsName[meta.id] = meta.name
+                            }
+                            subsNodes[meta.id]?.append(n)
+                        }
+                        for sid in order {
+                            let nodes = subsNodes[sid] ?? []
+                            guard !nodes.isEmpty else { continue }
+                            subGroups.append(["id": sid, "name": subsName[sid] ?? "订阅", "nodes": nodes])
+                        }
+                    }
+                    if subGroups.isEmpty {
+                        let subRes = self.fastWorkerQueue.sync { self.callPersistentWorker(["node-groups"], timeout: 12) }
+                        subGroups = (subRes?.obj?["groups"] as? [[String: Any]]) ?? []
+                    }
                     var used = Set<String>()
                     for (idx, g) in subGroups.enumerated() {
                         let names = ((g["nodes"] as? [String]) ?? []).filter { leafSet.contains($0) && used.insert($0).inserted }
@@ -3553,12 +3659,31 @@ final class NativeEngine: NSObject, ObservableObject {
         }
     }
 
-    /// 单个节点测速（供节点详情、长按预览或点击延迟胶囊即时刷新）
+    /// 单个节点测速（供订阅节点明细、节点页、节点详情即时刷新）
     func testSingleDelay(_ name: String, completion: @escaping (Int) -> Void) {
-        ioQueue.async { [weak self] in
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else {
+            DispatchQueue.main.async { completion(-1) }
+            return
+        }
+        singleProbeQueue.async { [weak self] in
+            guard let self = self else { DispatchQueue.main.async { completion(-1) }; return }
             // 单节点手动测速给足 8 秒握手时间，避免慢节点被误判超时
-            let d = self?.delayOf(name, timeoutMs: 8000) ?? -1
-            DispatchQueue.main.async { completion(d) }
+            let d = self.delayOf(clean, timeoutMs: 8000)
+            let alive = d > 0
+            // 手动测速也是当前时效性证据：成功回写缓存，失败清掉旧正值并在界面立即消失
+            self.updatePickCache(results: alive ? [clean: d] : [:], probed: [clean])
+            self.recordNodeQuality(name: clean, delayMs: d)
+            let isCurrent = self.currentNodeNameSnapshot() == clean
+            if isCurrent { self.publishCurrentDelay(alive ? d : 0) }
+            DispatchQueue.main.async {
+                self.dataRevision += 1
+                completion(alive ? d : -1)
+            }
+            if isCurrent && !alive {
+                // 手动测到当前出口已失效：不等下一个 30 秒守卫周期，立即复测并走自动切换/撤代理兜底
+                self.probeQueue.async { [weak self] in self?.probeCurrentNodeAndSwitchIfDead() }
+            }
         }
     }
 
@@ -3649,12 +3774,171 @@ final class NativeEngine: NSObject, ObservableObject {
         }
     }
 
+    /// 兼容旧调用：全部节点批量测速（可取消、上报全局进度、结果回写时效缓存）
     func testDelays(_ names: [String], completion: @escaping ([String: Int]) -> Void) {
-        ioQueue.async { [weak self] in
-            let map = self?.parallelDelays(names, concurrency: 14, timeoutMs: 6000) ?? [:]
-            for n in names { self?.recordNodeQuality(name: n, delayMs: map[n] ?? -1) }
-            AppLog.log("delay batch done: \(map.count)/\(names.count) alive")
-            DispatchQueue.main.async { completion(map) }
+        startDelayTest(names, key: "__all__") { map, _ in completion(map) }
+    }
+
+    /// 批量测速（全部测速 / 单组测速）：
+    /// - 独立并发队列探测，不阻塞引擎队列、切换节点和 30 秒守卫；
+    /// - 每测完一个节点立即回写缓存/质量分，失败立刻清掉旧正缓存；
+    /// - 主线程节流上报进度，支持取消；取消后未领取的节点保持原状，不误标为失败。
+    func startDelayTest(_ names: [String], key: String, timeoutMs: Int = 4000, concurrency: Int = 32,
+                        completion: @escaping ([String: Int], Bool) -> Void) {
+        var unique: [String] = []
+        var seen = Set<String>()
+        for raw in names {
+            let n = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !n.isEmpty && seen.insert(n).inserted { unique.append(n) }
+        }
+        guard !unique.isEmpty else {
+            DispatchQueue.main.async { completion([:], false) }
+            return
+        }
+        let handle = DelayBatchHandle()
+        delayBatchLock.lock()
+        let old = activeDelayBatch?.handle
+        delayBatchSeq += 1
+        let batchId = delayBatchSeq
+        activeDelayBatch = (id: batchId, key: key, handle: handle)
+        delayBatchLock.unlock()
+        old?.cancel()
+        let total = unique.count
+        notifyUI { [weak self] in
+            guard let self = self else { return }
+            self.uiBatchTestKey = key
+            self.uiBatchTestRunning = true
+            self.uiBatchTestDone = 0
+            self.uiBatchTestTotal = total
+            self.uiBatchTestAlive = 0
+        }
+        let startedAt = Date()
+        batchProbeQueue.async { [weak self] in
+            guard let self = self else {
+                DispatchQueue.main.async { completion([:], true) }
+                return
+            }
+            let acc = DelayBatchAccumulator()
+            let idxLock = NSLock()
+            var next = 0
+            let workers = max(1, min(concurrency, total))
+            let group = DispatchGroup()
+            let q = DispatchQueue(label: "imrocket.delay.batch.workers", qos: .userInitiated, attributes: .concurrent)
+            func report(_ force: Bool) {
+                let now = Date().timeIntervalSince1970
+                acc.lock.lock()
+                let shouldEmit = force || now - acc.lastEmit >= 0.15
+                if shouldEmit { acc.lastEmit = now }
+                let done = acc.done
+                let alive = acc.alive
+                acc.lock.unlock()
+                guard shouldEmit else { return }
+                self.postBatchProgress(id: batchId, key: key, done: done, total: total, alive: alive)
+            }
+            for _ in 0..<workers {
+                group.enter()
+                q.async { [weak self] in
+                    guard let self = self else { group.leave(); return }
+                    while !handle.isCancelled {
+                        idxLock.lock()
+                        if next >= total { idxLock.unlock(); break }
+                        let name = unique[next]
+                        next += 1
+                        idxLock.unlock()
+                        let d = self.delayOf(name, timeoutMs: timeoutMs)
+                        if d > 0 {
+                            self.updatePickCache(results: [name: d], probed: [name])
+                        } else {
+                            self.invalidatePickCache(name: name)
+                        }
+                        self.recordNodeQuality(name: name, delayMs: d)
+                        acc.lock.lock()
+                        acc.done += 1
+                        if d > 0 {
+                            acc.alive += 1
+                            acc.results[name] = d
+                        }
+                        let finished = acc.done >= total
+                        acc.lock.unlock()
+                        report(finished || handle.isCancelled)
+                    }
+                    group.leave()
+                }
+            }
+            group.notify(queue: .main) { [weak self] in
+                guard let self = self else { completion([:], true); return }
+                acc.lock.lock()
+                let results = acc.results
+                let done = acc.done
+                let alive = acc.alive
+                acc.lock.unlock()
+                let cancelled = handle.isCancelled
+                self.finishBatchUI(id: batchId, key: key)
+                AppLog.log("delay batch \(key.isEmpty ? "-" : key): \(alive)/\(done) alive, total=\(total), cancelled=\(cancelled), elapsed=\(String(format: "%.1f", Date().timeIntervalSince(startedAt)))s")
+                self.dataRevision += 1
+                completion(results, cancelled)
+            }
+        }
+    }
+
+    /// 取消正在进行的批量测速（key 为空取消任意，否则只取消对应订阅/全部任务）
+    func cancelDelayTest(key: String? = nil) {
+        delayBatchLock.lock()
+        guard let active = activeDelayBatch, key == nil || active.key == key else {
+            delayBatchLock.unlock()
+            return
+        }
+        active.handle.cancel()
+        let activeKey = active.key
+        activeDelayBatch = nil
+        delayBatchLock.unlock()
+        // 界面立即恢复为可操作；已发出的少量并发探测返回后仍会写真实结果并触发一次刷新
+        notifyUI { [weak self] in
+            guard let self = self else { return }
+            if key == nil || self.uiBatchTestKey == activeKey {
+                self.uiBatchTestRunning = false
+                self.uiBatchTestKey = ""
+                self.uiBatchTestDone = 0
+                self.uiBatchTestTotal = 0
+                self.uiBatchTestAlive = 0
+            }
+        }
+    }
+
+    private func postBatchProgress(id: Int, key: String, done: Int, total: Int, alive: Int) {
+        delayBatchLock.lock()
+        let currentId = activeDelayBatch?.id
+        delayBatchLock.unlock()
+        guard currentId == id else { return }
+        notifyUI { [weak self] in
+            guard let self = self else { return }
+            self.delayBatchLock.lock()
+            let stillActive = self.activeDelayBatch?.id == id
+            self.delayBatchLock.unlock()
+            guard stillActive else { return }
+            self.uiBatchTestKey = key
+            self.uiBatchTestRunning = true
+            self.uiBatchTestDone = done
+            self.uiBatchTestTotal = total
+            self.uiBatchTestAlive = alive
+        }
+    }
+
+    private func finishBatchUI(id: Int, key: String) {
+        delayBatchLock.lock()
+        let matched = activeDelayBatch?.id == id
+        if matched { activeDelayBatch = nil }
+        delayBatchLock.unlock()
+        guard matched else { return }
+        notifyUI { [weak self] in
+            guard let self = self else { return }
+            if self.uiBatchTestKey == key || self.uiBatchTestKey.isEmpty {
+                self.uiBatchTestRunning = false
+                self.uiBatchTestKey = ""
+                self.uiBatchTestDone = 0
+                self.uiBatchTestTotal = 0
+                self.uiBatchTestAlive = 0
+            }
         }
     }
 
@@ -3713,6 +3997,57 @@ final class NativeEngine: NSObject, ObservableObject {
     private var smartPickPendingAt: TimeInterval = 0
     private var pickDelayCache: [String: (Int, TimeInterval)] = [:]
     private let pickCacheLock = NSLock()
+
+    /// 写入一轮真实探测结论：成功带当前时间戳入缓存，失败立刻删除旧正缓存（含超时/不可达），
+    /// 保证「有速度」只代表最近一次实测结果，不会拿几分钟前的旧值长期占位。
+    private func updatePickCache(results: [String: Int], probed: [String]) {
+        guard !probed.isEmpty else { return }
+        let now = Date().timeIntervalSince1970
+        pickCacheLock.lock()
+        for n in probed {
+            if let d = results[n], d > 0 {
+                pickDelayCache[n] = (d, now)
+            } else {
+                pickDelayCache.removeValue(forKey: n)
+            }
+        }
+        if pickDelayCache.count > 4000 {
+            pickDelayCache = pickDelayCache.filter { now - $0.value.1 < 1800 }
+        }
+        pickCacheLock.unlock()
+    }
+
+    private func invalidatePickCache(name: String) {
+        guard !name.isEmpty else { return }
+        pickCacheLock.lock()
+        pickDelayCache.removeValue(forKey: name)
+        pickCacheLock.unlock()
+    }
+
+    private static let historyISOFractional: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private static let historyISOPlain: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
+    /// 解析内核 /proxies 节点 history 的 time 字段（ISO8601 或秒/毫秒时间戳）
+    private static func parseProxyHistoryTime(_ raw: Any?) -> TimeInterval? {
+        if let n = raw as? NSNumber {
+            let v = n.doubleValue
+            if v <= 0 { return nil }
+            return v > 1_000_000_000_000 ? v / 1000.0 : v
+        }
+        if let s = raw as? String, !s.isEmpty {
+            if let d = historyISOFractional.date(from: s) { return d.timeIntervalSince1970 }
+            if let d = historyISOPlain.date(from: s) { return d.timeIntervalSince1970 }
+        }
+        return nil
+    }
     private var fastestProbeAt: TimeInterval = 0
     private var fastestProbeRunning = false
     private var nodeQualityScorer = SmartNodeScorer()
@@ -3937,16 +4272,10 @@ final class NativeEngine: NSObject, ObservableObject {
             }
         }
         if delays.isEmpty {
-            delays = parallelDelays(candidates, concurrency: 32, timeoutMs: 1800)
+            delays = parallelDelays(candidates, concurrency: 32, timeoutMs: 2500)
         }
-        if !delays.isEmpty {
-            let now = Date().timeIntervalSince1970
-            pickCacheLock.lock()
-            for (k, v) in delays { pickDelayCache[k] = (v, now) }
-            if pickDelayCache.count > 4000 { pickDelayCache = pickDelayCache.filter { now - $0.value.1 < 1800 } }
-            pickCacheLock.unlock()
-        }
-        // 本轮所有候选都是真实探测结果：未返回延迟的候选记为失败样本，供后续自动选优避开抖动节点
+        // 本轮所有候选都是真实探测结果：成功的刷新时间戳，失败的立刻清掉旧正值，避免过期节点继续占候选/展示位
+        updatePickCache(results: delays, probed: candidates)
         for n in candidates { recordNodeQuality(name: n, delayMs: delays[n] ?? -1) }
         return delays
     }

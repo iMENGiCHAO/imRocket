@@ -1877,7 +1877,6 @@ struct NodesTabView: View {
     @State private var items: [NodeItem] = []
     @State private var query = ""
     @State private var loading = true
-    @State private var testingAll = false
     @State private var testingIds: Set<String> = []
     @State private var toastMsg = ""
     @State private var detailNode: NodeItem? = nil
@@ -1906,10 +1905,17 @@ struct NodesTabView: View {
     private var liveItems: [NodeItem] { sorted(items.filter { matches($0) && ($0.delay ?? 0) > 0 }) }
     private var shownItems: [NodeItem] { Array(liveItems.prefix(max(1, rowLimit))) }
 
+    private var anyBatchRunning: Bool { engine.uiBatchTestRunning }
+    private var batchScopeLabel: String {
+        engine.uiBatchTestKey == "__all__" ? "全部测速" : "订阅测速"
+    }
+
     private var metaText: some View {
-        let base = note.isEmpty ? "全部订阅 · 当前有网速 \(liveItems.count) 个" : note
+        let base = anyBatchRunning
+            ? "\(batchScopeLabel) \(engine.uiBatchTestDone)/\(engine.uiBatchTestTotal) · 有速度 \(engine.uiBatchTestAlive)"
+            : (note.isEmpty ? "全部订阅 · 当前有网速 \(liveItems.count) 个" : note)
         let best = liveItems.compactMap { $0.delay }.filter { $0 > 0 }.min()
-        let text = (note.isEmpty && best != nil) ? base + " · 最快 \(best!) ms" : base
+        let text = (!anyBatchRunning && note.isEmpty && best != nil) ? base + " · 最快 \(best!) ms" : base
         return Text(text)
             .font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(1)
     }
@@ -1925,9 +1931,12 @@ struct NodesTabView: View {
     }
 
     private var testAllButton: some View {
-        Button(testingAll ? "测速中" : "测速") { testAll() }
-            .buttonStyle(XPrimaryButtonStyle(height: 28))
-            .disabled(testingAll || items.isEmpty)
+        Button(anyBatchRunning ? "停止测速" : "全部测速") {
+            if anyBatchRunning { engine.cancelDelayTest() }
+            else { testAll() }
+        }
+        .buttonStyle(XPrimaryButtonStyle(height: 28))
+        .disabled(anyBatchRunning ? false : items.isEmpty)
     }
 
     var body: some View {
@@ -2006,7 +2015,7 @@ struct NodesTabView: View {
                     if !items.isEmpty && queryText.isEmpty {
                         Button("立即测速") { testAll() }
                             .buttonStyle(XPrimaryButtonStyle())
-                            .disabled(testingAll)
+                            .disabled(engine.uiBatchTestRunning)
                     }
                 }
                 .padding(.horizontal, 24)
@@ -2184,18 +2193,16 @@ struct NodesTabView: View {
 
     private func testAll() {
         guard engine.uiCoreRunning else { toastMsg = "请先开启连接再测速"; return }
-        guard !testingAll else { return }
-        testingAll = true
+        guard !engine.uiBatchTestRunning else { return }
         let names = items.map { $0.name }
-        let nameSet = Set(names)
-        testingIds.formUnion(items.map { $0.id })
-        engine.testDelays(names) { map in
-            testingAll = false
-            testingIds.removeAll()
-            items = items.map { it in
-                var c = it
-                if nameSet.contains(it.name) { c.delay = map[it.name] ?? 0 }
-                return c
+        guard !names.isEmpty else { return }
+        note = ""
+        engine.startDelayTest(names, key: "__all__") { map, cancelled in
+            // 批量测速逐节点回写缓存并触发 dataRevision：重新拉取一次，未测到的节点不会被误清零
+            reload()
+            if cancelled {
+                if !engine.uiBatchTestRunning { toastMsg = "已停止测速，本轮测通 \(map.count) 个节点" }
+                return
             }
             let alive = map.count
             note = "测速完成：\(alive)/\(names.count) 个有效，有网速 \(alive) 个"
@@ -2936,6 +2943,7 @@ struct SubsTabView: View {
     @State private var expandedLimits: [String: Int] = [:]
     @State private var testingSubNodeIds: Set<String> = []
     @State private var detailNode: NodeItem? = nil
+    @State private var subNodeNames: [String: [String]] = [:]
 
     private var totalSubNodeCount: Int {
         subs.reduce(0) { acc, item in
@@ -2944,29 +2952,64 @@ struct SubsTabView: View {
         }
     }
 
+    private var allTestKey: String { "__all__" }
+    private func subTestKey(_ sid: String) -> String { "sub:" + sid }
+    private var activeBatchLabel: String {
+        if engine.uiBatchTestKey == allTestKey { return "全部测速" }
+        let sid = String(engine.uiBatchTestKey.dropFirst(min(4, engine.uiBatchTestKey.count)))
+        let name = subs.first(where: { ($0["id"] as? String) == sid }).flatMap { $0["name"] as? String } ?? "订阅测速"
+        return "\(name) 测速"
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                HStack {
+                HStack(spacing: 8) {
                     Text(subs.isEmpty ? "共 0 个订阅" : "共 \(subs.count) 个订阅 · \(totalSubNodeCount) 个节点")
                         .font(.system(size: 12.5)).foregroundStyle(.secondary)
-                        .lineLimit(1).minimumScaleFactor(0.82)
-                    Spacer()
+                        .lineLimit(1).minimumScaleFactor(0.75)
+                        .layoutPriority(0)
+                    Spacer(minLength: 4)
+                    Button {
+                        if engine.uiBatchTestRunning { engine.cancelDelayTest() }
+                        else { startAllTest() }
+                    } label: {
+                        Label(engine.uiBatchTestRunning ? "停止" : "全部测速", systemImage: engine.uiBatchTestRunning ? "stop.circle" : "timer")
+                    }
+                    .buttonStyle(XSecondaryButtonStyle(height: 32))
+                    .disabled(busy || subs.isEmpty)
+                    .help(engine.uiBatchTestRunning ? "停止当前测速" : "测试全部订阅节点的当前延迟")
+
                     Button {
                         refreshAll()
                     } label: {
                         Label(busy ? "更新中…" : "全部更新", systemImage: "arrow.triangle.2.circlepath")
                     }
                     .buttonStyle(XSecondaryButtonStyle(height: 32))
-                    .disabled(busy || subs.isEmpty)
+                    .disabled(busy || subs.isEmpty || engine.uiBatchTestRunning)
 
                     Button { openAddForm() } label: {
                         Label("添加", systemImage: "plus")
                     }
                     .buttonStyle(XPrimaryButtonStyle(height: 32))
+                    .disabled(busy || engine.uiBatchTestRunning)
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 12)
+
+                if engine.uiBatchTestRunning {
+                    HStack(spacing: 8) {
+                        ProgressView(value: Double(min(engine.uiBatchTestDone, max(1, engine.uiBatchTestTotal))),
+                                     total: Double(max(1, engine.uiBatchTestTotal)))
+                            .progressViewStyle(.linear)
+                            .frame(maxWidth: 160)
+                        Text("\(activeBatchLabel) \(engine.uiBatchTestDone)/\(engine.uiBatchTestTotal) · 本轮有速度 \(engine.uiBatchTestAlive)")
+                            .font(.system(size: 11.5)).foregroundStyle(.secondary)
+                            .lineLimit(1).minimumScaleFactor(0.85)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 16)
+                }
 
                 if loading && subs.isEmpty {
                     ForEach(0..<4, id: \.self) { _ in ShimmerSkeletonRow().padding(.horizontal, 16) }
@@ -2985,11 +3028,17 @@ struct SubsTabView: View {
                     ForEach(Array(subs.enumerated()), id: \.offset) { _, item in
                         let sid = (item["id"] as? String) ?? ""
                         let subNodes = nodesForSub(item)
+                        let subTesting = engine.uiBatchTestRunning && engine.uiBatchTestKey == subTestKey(sid)
                         SubCard(item: item,
                                 nodes: subNodes,
                                 isExpanded: expandedSubs.contains(sid),
                                 rowLimit: expandedLimits[sid] ?? 40,
                                 testingIds: testingSubNodeIds,
+                                isTestingSub: subTesting,
+                                testDone: subTesting ? engine.uiBatchTestDone : 0,
+                                testTotal: subTesting ? engine.uiBatchTestTotal : 0,
+                                anyBatchRunning: engine.uiBatchTestRunning,
+                                canTest: !subNodes.isEmpty || !(subNodeNames[sid] ?? []).isEmpty,
                                 onToggle: {
                                     if expandedSubs.contains(sid) { expandedSubs.remove(sid) } else { expandedSubs.insert(sid) }
                                 },
@@ -3010,8 +3059,11 @@ struct SubsTabView: View {
                                         if let idx = allNodes.firstIndex(where: { $0.id == node.id }) {
                                             allNodes[idx].delay = d > 0 ? d : nil
                                         }
+                                        if d <= 0 { toastMsg = "测速超时 · \(node.name)" }
                                     }
                                 },
+                                onTestSub: { startSubTest(sid) },
+                                onCancelTest: { engine.cancelDelayTest(key: subTestKey(sid)) },
                                 onRefresh: { if let id = item["id"] as? String { doRefresh(id) } },
                                 onEdit: { openEditForm(item) },
                                 onCopy: {
@@ -3297,11 +3349,27 @@ struct SubsTabView: View {
         }
     }
 
+    /// 读配置构建时落盘的节点→订阅映射（仅用于测速名称回退，避免内核 /proxies 响应慢时单组测速按钮长时间不可用）
+    private static func readSubNodeNamesFromMap() -> [String: [String]] {
+        var out: [String: [String]] = [:]
+        let path = EnvPaths.userData + "/node-sub-map.json"
+        guard let d = FileManager.default.contents(atPath: path),
+              let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+              let map = obj["map"] as? [String: [String: Any]] else { return out }
+        for (node, meta) in map {
+            let sid = (meta["id"] as? String) ?? ""
+            guard !sid.isEmpty, !node.isEmpty else { continue }
+            out[sid, default: []].append(node)
+        }
+        return out
+    }
+
     private func reload() {
         // 直接读本地 JSON，不经引擎状态队列：连接/热载期间订阅页也能立刻刷新
         DispatchQueue.global(qos: .userInitiated).async {
             let r = self.engine.readSubscriptions()
-            DispatchQueue.main.async { self.subs = r.subs; self.loading = false }
+            let map = Self.readSubNodeNamesFromMap()
+            DispatchQueue.main.async { self.subs = r.subs; self.subNodeNames = map; self.loading = false }
         }
     }
 
@@ -3332,6 +3400,66 @@ struct SubsTabView: View {
         }
     }
 
+    /// 订阅页「全部测速」节点集合：以 node-groups 的订阅分组为准（与每条订阅明细完全一致），去重保序
+    private func allSubNodeNames() -> [String] {
+        var names: [String] = []
+        var seen = Set<String>()
+        for g in nodeGroups {
+            for n in g.nodeNames where seen.insert(n).inserted { names.append(n) }
+        }
+        if names.isEmpty {
+            for n in allNodes where seen.insert(n.id).inserted { names.append(n.id) }
+        }
+        if names.isEmpty {
+            for sid in subs.compactMap({ $0["id"] as? String }) {
+                for n in subNodeNames[sid] ?? [] where seen.insert(n).inserted { names.append(n) }
+            }
+        }
+        return names
+    }
+
+    private func startAllTest() {
+        guard engine.uiCoreRunning else { toastMsg = "请先开启连接再测速"; return }
+        guard !engine.uiBatchTestRunning else { return }
+        let names = allSubNodeNames()
+        guard !names.isEmpty else {
+            toastMsg = "暂无可测速节点，请先更新订阅"
+            reloadNodes()
+            return
+        }
+        engine.startDelayTest(names, key: allTestKey) { map, cancelled in
+            if cancelled {
+                if !engine.uiBatchTestRunning { toastMsg = "已停止测速，本轮测通 \(map.count) 个节点" }
+            } else {
+                toastMsg = "测速完成：\(map.count)/\(names.count) 个节点有速度"
+            }
+            reloadNodes()
+        }
+    }
+
+    private func startSubTest(_ sid: String) {
+        guard engine.uiCoreRunning else { toastMsg = "请先开启连接再测速"; return }
+        guard !engine.uiBatchTestRunning else { return }
+        guard let item = subs.first(where: { ($0["id"] as? String) == sid }) else { return }
+        var names = nodesForSub(item).map { $0.name }
+        if names.isEmpty { names = subNodeNames[sid] ?? [] }
+        guard !names.isEmpty else {
+            toastMsg = "该订阅暂无节点，请先更新订阅"
+            reloadNodes()
+            return
+        }
+        let key = subTestKey(sid)
+        engine.startDelayTest(names, key: key) { map, cancelled in
+            if cancelled {
+                if !engine.uiBatchTestRunning { toastMsg = "已停止测速，本轮测通 \(map.count) 个节点" }
+            } else {
+                let subName = (item["name"] as? String) ?? "订阅"
+                toastMsg = "\(subName) 测速完成：\(map.count)/\(names.count) 个节点有速度"
+            }
+            reloadNodes()
+        }
+    }
+
     private func doRefresh(_ id: String) {
         busy = true
         engine.refreshSubscription(id: id) { ok, msg in
@@ -3357,10 +3485,17 @@ struct SubCard: View {
     let isExpanded: Bool
     let rowLimit: Int
     let testingIds: Set<String>
+    let isTestingSub: Bool
+    let testDone: Int
+    let testTotal: Int
+    let anyBatchRunning: Bool
+    let canTest: Bool
     let onToggle: () -> Void
     let onShowMore: () -> Void
     let onSelectNode: (NodeItem) -> Void
     let onTestNode: (NodeItem) -> Void
+    let onTestSub: () -> Void
+    let onCancelTest: () -> Void
     let onRefresh: () -> Void
     let onEdit: () -> Void
     let onCopy: () -> Void
@@ -3384,8 +3519,14 @@ struct SubCard: View {
                         .frame(width: 24, height: 24).contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless).help("更新此订阅")
+                .disabled(anyBatchRunning)
                 Menu {
+                    Button(isTestingSub ? "停止测速" : "测速此订阅") {
+                        if isTestingSub { onCancelTest() } else { onTestSub() }
+                    }
+                    .disabled(!isTestingSub && (anyBatchRunning || !canTest))
                     Button("立即更新", action: onRefresh)
+                        .disabled(anyBatchRunning)
                     Button("编辑订阅", action: onEdit)
                     if hasUrl { Button("复制订阅链接", action: onCopy) }
                     Divider()
@@ -3429,7 +3570,34 @@ struct SubCard: View {
                 }
                 .buttonStyle(.plain)
                 .help(isExpanded ? "收起该订阅的节点明细" : "展开查看该订阅的节点详情")
-                Spacer()
+                Spacer(minLength: 6)
+                if isTestingSub {
+                    HStack(spacing: 5) {
+                        ProgressView().controlSize(.mini).scaleEffect(0.68).frame(width: 12, height: 12)
+                        Text("\(testDone)/\(testTotal)")
+                            .font(.system(size: 11, weight: .medium).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        Button("停止") { onCancelTest() }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(XTheme.blue)
+                            .help("停止此订阅测速")
+                    }
+                } else {
+                    Button { onTestSub() } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "timer").font(.system(size: 10.5))
+                            Text("测速").font(.system(size: 11, weight: .medium))
+                        }
+                        .foregroundStyle(XTheme.blue)
+                        .padding(.vertical, 4)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(anyBatchRunning || !canTest)
+                    .opacity(anyBatchRunning || !canTest ? 0.45 : 1)
+                    .help("测试此订阅全部节点的当前延迟")
+                }
                 Text(relativeUpdated)
                     .font(.system(size: 11)).foregroundStyle(.secondary)
             }
@@ -3490,10 +3658,25 @@ struct SubCard: View {
                                 .buttonStyle(.plain)
                                 .help("切换到 \(node.name)")
                                 Button { onTestNode(node) } label: {
-                                    DelayPill(delay: node.delay, testing: testingIds.contains(node.id))
+                                    HStack(spacing: 3) {
+                                        if testingIds.contains(node.id) {
+                                            ProgressView().controlSize(.mini).scaleEffect(0.68).frame(width: 11, height: 11)
+                                            Text("测速中")
+                                        } else {
+                                            Image(systemName: "timer").font(.system(size: 10.5))
+                                            Text("测速")
+                                        }
+                                    }
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(XTheme.blue)
+                                    .frame(minWidth: 40, minHeight: 24)
+                                    .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
-                                .help("点击测试此节点延迟")
+                                .disabled(testingIds.contains(node.id) || anyBatchRunning)
+                                .opacity(testingIds.contains(node.id) || anyBatchRunning ? 0.45 : 1)
+                                .help("测试此节点当前延迟")
+                                DelayPill(delay: node.delay, testing: false)
                                 Button { onDetailNode(node) } label: {
                                     Image(systemName: "info.circle").font(.system(size: 14)).foregroundStyle(.secondary.opacity(0.85))
                                         .frame(width: 24, height: 24).contentShape(Rectangle())
@@ -3504,7 +3687,8 @@ struct SubCard: View {
                             .padding(.vertical, 5)
                             .contextMenu {
                                 Button("设为当前节点") { onSelectNode(node) }
-                                Button("测试延迟") { onTestNode(node) }
+                                Button(testingIds.contains(node.id) ? "测速中…" : "测试延迟") { onTestNode(node) }
+                                    .disabled(testingIds.contains(node.id) || anyBatchRunning)
                                 Button("查看与编辑") { onDetailNode(node) }
                                 Button("复制节点名称") { copyToPasteboard(node.name) }
                             }
@@ -3527,7 +3711,11 @@ struct SubCard: View {
         .padding(14)
         .cardSurface()
         .contextMenu {
+            Button(isTestingSub ? "停止测速" : "测速此订阅") {
+                if isTestingSub { onCancelTest() } else { onTestSub() }
+            }
             Button("立即更新", action: onRefresh)
+                .disabled(anyBatchRunning)
             Button("编辑订阅", action: onEdit)
             if hasUrl { Button("复制订阅链接", action: onCopy) }
             Divider()

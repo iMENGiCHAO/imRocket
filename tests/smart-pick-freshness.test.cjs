@@ -58,5 +58,22 @@ ok(ui.includes('private var metaText: some View') && ui.includes('最快 \\(best
 ok(/Text\(isExpanded \? "收起" : "展开"\)/.test(ui), '订阅卡片提供明确的展开/收起文字入口')
 ok(ui.includes('private var totalSubNodeCount: Int') && ui.includes('共 \\(subs.count) 个订阅 · \\(totalSubNodeCount) 个节点'), '订阅页头部汇总订阅与节点总数')
 
+// G. 订阅板块测速入口（全部/单组/单节点）与测速结果时效性回写
+ok(/func startDelayTest/.test(eng) && /func cancelDelayTest/.test(eng), 'Swift 批量测速支持进度与取消')
+ok(/uiBatchTestRunning/.test(eng) && /uiBatchTestDone/.test(ui) && /uiBatchTestAlive/.test(ui), '批量测速进度发布到界面')
+ok(/Label\(engine\.uiBatchTestRunning \? "停止" : "全部测速"/.test(ui) && /private func startAllTest\(\)/.test(ui), '订阅页提供全部测速并显示停止入口')
+ok(/private func startSubTest/.test(ui) && /onTestSub: \{ startSubTest\(sid\) \}/.test(ui), '订阅卡片提供单组测速')
+ok(/测试此节点当前延迟/.test(ui) && /Text\("测速中"\)/.test(ui), '订阅节点明细提供显式单节点测速按钮')
+ok(/updatePickCache\(results: delays, probed: candidates\)/.test(eng), '候选/后台探测失败会清理旧正缓存')
+ok(/updatePickCache\(results: \[cur: d\], probed: \[cur\]\)/.test(eng) && /invalidatePickCache\(name: cur\)/.test(eng), '当前节点守卫失败立即清旧缓存并回写真实结果')
+ok(/testSingleDelay[\s\S]{0,900}updatePickCache[\s\S]{0,500}dataRevision \+= 1/.test(eng), '单节点测速回写缓存并刷新界面')
+ok(/func startDelayTest[\s\S]{0,7000}invalidatePickCache\(name: name\)/.test(eng), '批量测速逐节点失败清理旧缓存')
+ok(/parseProxyHistoryTime/.test(eng), '节点页 history 延迟按时间戳判断新鲜度，不采信旧历史正值')
+ok(/private func testAll\(\)[\s\S]{0,900}startDelayTest\(names, key: "__all__"\)/.test(ui), '节点页全部测速复用可取消批量测速')
+ok(/currentSlowStreak/.test(eng) && /TUN egress dead, switched/.test(eng), '当前节点无响应时先尝试切到实测可用节点')
+ok(/node-sub-map\.json/.test(eng) && /if subGroups\.isEmpty \{[\s\S]{0,200}callPersistentWorker\(\["node-groups"\]/.test(eng), '订阅分组优先读本地 node-sub-map 缓存，冷启动 worker 慢时也不阻塞单组测速与展开')
+ok(/readSubNodeNamesFromMap/.test(ui) && /let canTest: Bool/.test(ui) && /canTest: !subNodes\.isEmpty \|\| !\(subNodeNames\[sid\] \?\? \[\]\)\.isEmpty/.test(ui), '单组测速按钮在订阅列表加载后即可用，不依赖内核 /proxies 明细返回')
+ok(/var names = nodesForSub\(item\)\.map \{ \$0\.name \}[\s\S]{0,120}names = subNodeNames\[sid\]/.test(ui) && /for n in subNodeNames\[sid\] \?\? \[\] where seen\.insert\(n\)\.inserted/.test(ui), '单组/全部测速在明细未返回前用本地节点映射回退启动')
+
 console.log(`PASS=${pass} FAIL=${fail}`)
 process.exit(fail ? 1 : 0)
