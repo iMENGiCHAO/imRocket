@@ -21,6 +21,8 @@
   &nbsp;·&nbsp;
   <a href="docs/USER-GUIDE.md">用户指南</a>
   &nbsp;·&nbsp;
+  <a href="docs/SCREENSHOTS.md">界面截图</a>
+  &nbsp;·&nbsp;
   <a href="CHANGELOG.md">更新日志</a>
   &nbsp;·&nbsp;
   <a href="docs/FEATURE-MATRIX.md">功能矩阵</a>
@@ -47,22 +49,34 @@
   <br><sub><b>宽屏首页</b> — 已连接（本地代理模式）、实时上下行速率、当前节点与实测延迟、智能选优 / 健康自愈双卡；当前节点、路由模式、订阅节点与本地端口收在一张 Apple 设置风格的原生分组卡片中，左侧栏在首页 / 节点 / 连接 / 订阅 / 设置之间切换</sub>
 </p>
 
+<table>
+<tr>
+<td width="50%" align="center">
+  <img src="docs/images/v2-nodes-wide.png" alt="iMrocket 2.0.12 宽屏节点页：跨全部订阅汇总当前实测有效有网速的节点，按延迟排序">
+  <br><sub><b>节点页</b> — 跨全部订阅扁平汇总当前实测有效、有网速的节点（延迟 &gt; 0，按延迟升序），支持搜索、测速、切换、锁定与节点详情编辑</sub>
+</td>
+<td width="50%" align="center">
+  <img src="docs/images/v2-subs-wide.png" alt="iMrocket 2.0.12 宽屏订阅页：订阅列表、节点数量与展开明细入口">
+  <br><sub><b>订阅页</b> — 头部汇总订阅数与节点总数；每条订阅卡片显示节点数量与「展开 / 收起」入口，完整分组明细、单测与编辑收在展开面板中</sub>
+</td>
+</tr>
+</table>
+
 <p align="center">
-  <img src="docs/images/v2-nodes-wide.png" width="780" alt="iMrocket 2.0.12 节点页：跨全部订阅汇总当前实测有效有网速的节点，按延迟排序，支持搜索、测速、切换与节点详情">
-  <br><sub><b>节点页</b> — 跨全部订阅扁平汇总当前实测有效、有网速的节点（延迟 > 0，按延迟升序，不按订阅分组），支持搜索、测速、切换、锁定与节点详情编辑；完整分组明细与编辑入口收在订阅卡片展开面板中</sub>
+  <img src="docs/images/v2-home-compact.png" width="250" alt="iMrocket 2.0.12 紧凑首页">
+  &nbsp;&nbsp;&nbsp;
+  <img src="docs/images/v2-settings-compact.png" width="250" alt="iMrocket 2.0.12 紧凑设置页">
+  <br><sub><b>紧凑窗口</b> — 手机比例布局与底部胶囊导航；首页当前节点、实测延迟与设置项在窄窗口下保持完整可读、一屏可达</sub>
 </p>
 
 <p align="center">
-  <img src="docs/images/v2-settings-compact.png" width="300" alt="iMrocket 2.0.12 紧凑窗口设置页">
-  <br><sub><b>紧凑窗口</b> — 手机比例布局与底部胶囊导航；系统代理、TUN 网络栈、双内核切换与智能选优一屏可达</sub>
-</p>
-
-<p align="center">
-  <img src="docs/images/v2-settings-wide.png" width="760" alt="iMrocket 2.0.12 宽屏设置页：系统代理、TUN 网络栈、内核切换、智能选优、外观与启动">
+  <img src="docs/images/v2-settings-wide.png" width="780" alt="iMrocket 2.0.12 宽屏设置页：系统代理、TUN 网络栈、内核切换、智能选优、外观与启动">
   <br><sub><b>设置</b> — 系统代理与 TUN 增强、混合 / MIPS / gVisor / 系统网络栈、mihomo / sing-box 切换、组内与跨组智能选优、外观与启动项</sub>
 </p>
 
-> 以上截图取自 macOS 原生版 v2.0.12 真机运行界面与当前订阅的节点数据（本地代理模式，不修改系统代理）。Windows / Linux 源码沿用相同的侧栏结构、卡片层级与配色 token，并按各自平台能力显示 TUN / 系统代理开关（安装包待真机验收后发布）。
+> 以上截图取自 macOS 原生版 v2.0.12 真机安装包导出的真实界面（本地代理模式，不修改系统代理）。完整 13 张宽屏 / 紧凑 / 深色截图（含连接页、节点与订阅紧凑视图、各页深色模式）见 [docs/SCREENSHOTS.md](docs/SCREENSHOTS.md)。Windows / Linux 源码沿用相同的侧栏结构、卡片层级与配色 token，并按各自平台能力显示 TUN / 系统代理开关（安装包待真机验收后发布）。
+
+---
 
 ## 核心特性
 
