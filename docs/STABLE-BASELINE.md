@@ -75,3 +75,13 @@
 1. 只基于 `main` 上的 v2.0.12 稳定版做修复；改动前先读 `docs/VERSIONING.md` 的冻结规则。
 2. 不运行 `scripts/bump-version.mjs`，不改 `package.json` 版本号，不恢复已删除的旧文档/旧安装包。
 3. 发布前必须做：类型检查、相关回归测试、`/Applications/iMrocket.app` 实机检查，必要时更新本文件记录。
+
+## 7. 协议导入分享与退出系统代理防断网复验（2027-01-01 晚）
+
+- **改动**：Tailscale 节点全链路（订阅白名单/字段校验/托管持久 `state-dir` 与稳定 hostname/分享链接与二维码/节点编辑/sing-box 跳过原因/worker 与原生 `node-detail` 返回 URI）；原生导入支持从剪贴板粘贴、读取二维码图片，节点详情支持复制分享链接与分享二维码；退出/崩溃/强杀的系统代理还原改为**清空所有本机回环代理**（`127.0.0.1` / `localhost` / `::1`，包括旧快照里的 `127.0.0.1:10808`），仅远端公司代理按快照还原；原生 `shutdownForQuit` 等待窗口 1.2s→4.2s。
+- **断网根因**：旧用户数据 `sysproxy-snapshot.json` 保存了历史其他工具遗留的启用态 `127.0.0.1:10808`，退出还原把系统 HTTP/HTTPS/SOCKS 写回无监听死端口，导致退出后整机无法联网。修复前按旧脚本退出会复现断网；修复后原生单测、`sysproxy-state` 与实机注入旧快照均验证只清空不还原。
+- **门禁**：`npm run typecheck` rc=0；`npm run lint` rc=0；全量 `bash tests/run-all.sh` → `SUITES_FAILED=0 ASSERT_TOTAL=2215`（`sysproxy-state` 14/0、`tailscale` 8/0、`i18n-full` 7/0、`v150-native` 69/0、`docs-consistency` 9/0）；Swift 原生离线单测 `pass=144 fail=0`（含新增旧快照 `10808` 直接还原与守护脚本 9 项断言）。
+- **构建与安装**：原生壳 universal 重编成功（`build/native-shell/iMrocketNative` sha256 `263cae33cc24116dfbb1b7faeb86039e3ebfa81c3371136e329507132a763500`）；重新打包 `dist/iMrocket-2.0.12-universal.dmg` 348,694,660 B，sha256 `5abdde02c4c8e5efd1877ca05052dccd9090fcc866769a43ca1e4b1de9fb00c3`，`hdiutil verify` VALID；安装包 `codesign --verify --deep --strict` 通过；覆盖安装 `/Applications/iMrocket.app` 后原生壳 sha256 `7d297667b82f010f21273f2cc69e8a6c83f60d9e9ff49e59e702c5fcbf8fb4ac`、worker sha256 `2f7ee3e97578eee313206592582b3ca98cd510f1d3bb2630404998b32af08d5f`。
+- **真机退出实测**：启动新版 `coreRunning=true, sysProxyActive=true`，系统代理指向 `127.0.0.1:7897`；注入旧版启用态 `127.0.0.1:10808` 快照后 `/quit`，原生壳与内核约 5s 内退出；`scutil --proxy` 三项 Enable 全 0 且无地址残留，直连 `curl --no-proxy '*' https://www.baidu.com/` 返回 200；`sysproxy-snapshot.json` / `sysproxy-restore.sh` 清理完毕。
+- **文档与规则**：`README.md`、`docs/FEATURE-MATRIX.md`、`docs/USER-GUIDE.md` 已补 Tailscale 与二维码说明并修正章节顺序；`.agents/skills/imrocket-iteration/SKILL.md` 与 `imrocket-agent-factory/SKILL.md` 固化「退出只清空本机回环代理、绝不还原死端口」约束与门禁。
+

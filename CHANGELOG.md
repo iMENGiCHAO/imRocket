@@ -2,6 +2,15 @@
 
 > 说明：下方更早版本记录中的旧节点池 / 采集源 / `free-pool` 条目均为历史记录，相关能力已在 2027-01-01 移除，当前版本不再提供。
 
+## 2027-01-01 — v2.0.12 协议与导入分享补强、退出清空系统代理（杜绝整机断网）
+
+- **Tailscale 节点全链路**：订阅/单节点解析白名单加入 `tailscale://`，规范化并校验字段（auth-key、exit-node、state-dir、hostname 等），应用托管持久 `state-dir`（`<userData>/tailscale/<哈希前缀>`）并生成缺省 hostname；分享协议支持 `tailscale://` 双向解析/生成；节点编辑支持 Tailscale 分支并禁止改写托管 `state-dir`；sing-box 内核给出明确的跳过原因；worker `node-detail` 与原生壳节点详情返回分享 URI；原生与 Electron 节点表单同步加入 Tailscale 字段。
+- **原生导入与分享**：原生「添加订阅」支持「从剪贴板粘贴」「读取二维码图片」导入；节点详情支持「复制分享链接」「分享二维码」；订阅输入自动识别 `tailscale://` / `anytls://` / `snell://` / `mieru://` / `ssh://` / `awg://` / `amneziawg://` / `http(s)://` 等节点前缀并交给统一导入通道。
+- **退出清空系统代理（修复退出后整机断网）**：定位到旧用户数据 `sysproxy-snapshot.json` 保存了历史其他工具遗留的本机回环代理 `127.0.0.1:10808`（已无进程监听），退出还原时把系统 HTTP/HTTPS/SOCKS 重新写回该死端口，导致退出应用后整机无法联网。现在原生壳与 Electron 两端在快照归一化、退出还原、脱离进程守护脚本中统一把所有回环地址（`127.0.0.1` / `localhost` / `::1`）快照清空为关闭+空白，只还原真正的远端公司代理；原生 `shutdownForQuit` 等待还原窗口从 1.2s 放宽到 4.2s，确保系统代理清空后再停内核。
+- **回归门禁**：`tests/sysproxy-state.test.cjs` 新增/改写为“退出清空本机回环代理、远端代理保留”；`tests/native-shell-tests.swift` 增加旧快照启用态 `127.0.0.1:10808` 的直接还原与守护脚本回归；`tests/tailscale.test.cjs` 8 项覆盖协议解析往返、状态目录托管、真实随包 mihomo `-t` 校验与真实 worker `node-detail` 返回分享 URI。
+- **验收与发布物**：`npm run typecheck` rc=0、`npm run lint` rc=0；全量 `bash tests/run-all.sh` → `SUITES_FAILED=0 ASSERT_TOTAL=2215`（`sysproxy-state` 14/0、`tailscale` 8/0、`i18n-full` 7/0、`v150-native` 69/0、`docs-consistency` 9/0）；Swift 原生离线单测 `pass=144 fail=0`。原生壳重新编译 universal 成功（`build/native-shell/iMrocketNative` sha256 `263cae33cc24116dfbb1b7faeb86039e3ebfa81c3371136e329507132a763500`）；Universal DMG `dist/iMrocket-2.0.12-universal.dmg`（348,694,660 B，sha256 `5abdde02c4c8e5efd1877ca05052dccd9090fcc866769a43ca1e4b1de9fb00c3`，`hdiutil verify` VALID，`codesign --verify --deep --strict` 通过），安装包内原生壳 sha256 `7d297667b82f010f21273f2cc69e8a6c83f60d9e9ff49e59e702c5fcbf8fb4ac`、worker sha256 `2f7ee3e97578eee313206592582b3ca98cd510f1d3bb2630404998b32af08d5f`。
+- **退出防断网实机验收（2027-01-01）**：新版安装到 `/Applications/iMrocket.app` 启动正常（`coreRunning=true, sysProxyActive=true`, 系统代理三项指向 `127.0.0.1:7897`）；实机向 `~/Library/Application Support/iMrocket/sysproxy-snapshot.json` 注入旧版遗留的启用态 `127.0.0.1:10808`（HTTP/HTTPS/SOCKS 全启用）后通过控制接口 `/quit` 退出：退出接口 1s 内返回，原生壳与内核约 5s 内全部退出，守护脚本清空完成，系统代理 `scutil --proxy` 的 `HTTPEnable / HTTPSEnable / SOCKSEnable` 全部为 0 且无残留地址，直连 `curl --noproxy '*' https://www.baidu.com/` 返回 200，磁盘 `sysproxy-snapshot.json` 与 `sysproxy-restore.sh` 均已清理；`native.log` 记录 `shutdownForQuit` 等待窗口 4.2s 后由守护脚本完成清空。
+
 ## 2027-01-01 — v2.0.12 全栈稳定性补强：TUN 防锁网、助手绑定校验、删空节点自动关 TUN
 
 - **TUN 防锁网**：开启 TUN 前校验可用节点（运行内核 `/proxies` 与落盘配置 worker `list-nodes` 双通道），无节点或无法确认节点配置时拒绝开启并提示原因；订阅删空或更新后无节点时自动关闭 TUN 恢复网络；TUN 开启后当前出口连续 2 次探测无响应（约 60 秒确认）自动关闭 TUN 并撤下刚恢复的系统代理，避免整机流量被死节点锁死；热载配置成功但系统路由未生效时立即回滚关闭 TUN。

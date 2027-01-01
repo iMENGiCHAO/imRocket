@@ -26,8 +26,8 @@
 入口有三个：
 
 1. 首页右上角 **「+」** → 进入「订阅」页；
-2. 设置 → **订阅**；
-3. 首页左上角 **扫码图标** → 选择二维码图片导入。
+2. 设置 → **订阅** → 右上角 **「添加」**；
+3. 在「添加订阅」表单点击 **「从剪贴板粘贴」** 或 **「读取二维码图片」**：自动识别剪贴板文本或二维码截图中的订阅 / 单节点链接并填入；高级工具箱首页也保留扫码图标入口。
 
 「订阅」页的输入框会自动识别以下内容，无需手动选类型：
 
@@ -40,7 +40,7 @@
 - base64 节点列表（支持 URL 编码、URL-safe、缺省 padding、双层 base64 以及 base64 包裹的 YAML / JSON / INI）；
 - SSD 订阅格式。
 
-支持的分享链接协议：`vmess://`、`vless://`、`ss://`、`ssr://`、`trojan://`、`hysteria://`、`hysteria2://` / `hy2://`、`tuic://`、`anytls://`、`snell://`、`socks5://` / `socks://`、`http://` / `https://`、`wireguard://` / `awg://` / `amneziawg://`、`ssh://`。
+支持的分享链接协议：`vmess://`、`vless://`、`ss://`、`ssr://`、`trojan://`、`hysteria://`、`hysteria2://` / `hy2://`、`tuic://`、`anytls://`、`snell://`、`socks5://` / `socks://`、`http://` / `https://`、`wireguard://` / `awg://` / `amneziawg://`、`ssh://`、`tailscale://`；Tailscale 也可直接粘贴 `type: tailscale` 的 YAML 节点。
 
 订阅抓取默认使用设置里的 User-Agent；如果服务器以 403 / 406 / HTML 页面或无法识别的格式拒绝，会依次用常见订阅客户端 UA 重试，仍失败才报错，且不会覆盖已有节点。
 
@@ -450,7 +450,7 @@ v0.1.0 起已修复，v0.2.0 沿用并加了崩溃兜底：首次授权后，提
 - 订阅链接返回 sing-box 完整配置（JSON 或 YAML，包含 `outbounds`）时会自动转换为 mihomo 节点与策略组，规则仍使用应用内置分流。
 - 字段补全：VMess / VLESS 的 `packet_encoding` 与 `multiplex`、VLESS REALITY 公钥校验（无效公钥自动退化为普通 TLS，避免拖垮整份配置）、Trojan `httpupgrade` / H2 / HTTP / xhttp、WebSocket 自定义请求头与 `max_early_data`、Hysteria2 `server_ports` / `ports` / `hop_interval` / `up_mbps` / `down_mbps` / `utls`、TUIC `disable_sni` / `reduce_rtt` / `udp_over_stream` / `heartbeat`、WireGuard `address` / `local_address`、单 peer `peers[]` 扁平化与 32 字节密钥校验、AmneziaWG `amnezia-wg-option`（`jc/jmin/jmax/s1~s4/h1~h4/i1~i5` 等 mihomo 字段）透传、WireGuard / AmneziaWG 分享链接导入导出（`wireguard://`、`awg://`、`amneziawg://`）、ZeroTier（`type: zerotier`，校验 16 位十六进制 `network`，节点编辑支持改 Network ID）、Mieru（`type: mieru`，`transport` 仅 TCP/UDP，`port` 与 `port-range` 互斥并自动规范化，节点编辑可改用户名/密码/传输/端口范围）、Socks5 与 HTTP 出站；TLS 服务器为 IP 且缺 SNI 时在节点详情里提示并可一键补全。
 - 不支持的协议或传输层（如 SOCKS4、QUIC、未知类型）只跳过该条并在订阅体检原因里说明，不影响其余节点；无效 WireGuard 密钥节点会跳过而不是让内核拒绝整份配置；AmneziaWG 节点在 sing-box 内核下会跳过并给出明确原因（请切回 mihomo）。
-- 导入后可在订阅编辑里查看节点结果；分享/导出生成的 URI 可再次导入（hy2 / tuic / vmess httpupgrade / trojan 传输层）。
+- 导入后可在订阅编辑里查看节点结果；分享/导出生成的 URI 可再次导入（hy2 / tuic / vmess httpupgrade / trojan 传输层 / tailscale 等）。
 
 ### 18.2 自定义 User-Agent 与请求头
 
@@ -464,6 +464,14 @@ v0.1.0 起已修复，v0.2.0 沿用并加了崩溃兜底：首次授权后，提
 - 设置 → 高级设置 → 多路复用 (Mux)：支持协议 `smux` / `yamux` / `h2mux`，最大连接数 1–128，最小流数 1–64，可选填充与流量统计。
 - 仅对 Shadowsocks / VMess / VLESS / Trojan / SOCKS5 / HTTP 生效；Hysteria2 / TUIC 等 UDP/QUIC 类不受影响。
 - 全局开启时节点自带的 `smux` 协议与参数优先，缺省项用全局值补齐；全局关闭时仅保留节点自带 smux。
+
+### 18.4 Tailscale 组网节点
+
+- 订阅 YAML 中直接写 `type: tailscale`，至少提供 `auth-key`（`tskey-auth-…` 或自建 Headscale 的预授权密钥）；可选 `hostname`、`control-url`、`exit-node`、`accept-routes`、`exit-node-allow-lan-access`、`ephemeral`、`udp`，导入时会自动归一字段并过滤未知字段。
+- 也可以导入 `tailscale://<auth-key>@<hostname>?exit-node=…&accept-routes=…&control-url=…#名称` 链接；节点详情里点「复制分享链接 / 分享二维码」会按同一格式导出。
+- 每个 Tailscale 节点由应用在用户数据目录 `tailscale/` 下分配独立持久状态目录（忽略订阅里的 `state-dir`），避免不同节点共享设备身份；未填 `hostname` 时按节点名生成稳定的 `imrocket-xxxxxxxxxx`。
+- 在节点详情点击编辑可修改 Auth Key、Hostname、Exit Node、Control URL、子网路由、Exit Node 局域网访问、临时设备与 UDP 开关；Tailscale 目前仅随包 mihomo 内核支持，切到 sing-box 时会在配置报告里给出跳过原因。
+- 想让 `*.ts.net` 或 `100.64.0.0/10` 走 Tailscale，在规则里将对应域名 / 网段指向该 Tailscale 策略组或节点即可。
 
 ---
 

@@ -3,7 +3,7 @@
  * 写回所属订阅内容，并在改名时同步所有引用（不变量 I5）。
  */
 import yaml from 'js-yaml'
-import { parseSubscriptionText, proxyMeta } from './subscription'
+import { parseSubscriptionText, proxyMeta, tailscaleControlUrlOk, tailscaleHostnameOk } from './subscription'
 import { syncSubGroupRefs, syncSettingsNodeRefs } from './node-refs'
 
 export interface NodeTarget {
@@ -95,6 +95,21 @@ export function applyNodePatch(subs: any[], settings: any, oldName: string, patc
     if (!/^[0-9a-f]{16}$/.test(net)) return { ok: false, message: 'ZeroTier Network ID 必须是 16 位十六进制' }
     cleanPatch = { name: newName, network: net }
     if (typeof p['identity-secret'] === 'string' && p['identity-secret'].trim()) cleanPatch['identity-secret'] = p['identity-secret'].trim()
+  } else if (ptype === 'tailscale') {
+    // Tailscale 没有 server/port；Auth Key 只写回用户主动提交的新值，state-dir 由应用按节点名托管，不接受编辑
+    const ak = String(p['auth-key'] ?? p.authKey ?? p.auth_key ?? hit.proxy['auth-key'] ?? '').trim()
+    if (ak.length < 8 || ak.length > 512 || /\s/.test(ak)) return { ok: false, message: 'Tailscale Auth Key 不能为空且不能包含空白' }
+    const hostRaw = String(p.hostname ?? hit.proxy.hostname ?? '').trim()
+    if (!tailscaleHostnameOk(hostRaw)) return { ok: false, message: 'Tailscale Hostname 只能包含字母、数字和连字符' }
+    const exitNode = String(p['exit-node'] ?? p.exitNode ?? hit.proxy['exit-node'] ?? '').trim()
+    if (exitNode.length > 253 || /\s/.test(exitNode)) return { ok: false, message: 'Tailscale Exit Node 格式不正确' }
+    const controlUrl = String(p['control-url'] ?? p.controlUrl ?? hit.proxy['control-url'] ?? '').trim()
+    if (!tailscaleControlUrlOk(controlUrl)) return { ok: false, message: 'Tailscale Control URL 必须是 http(s) 地址' }
+    cleanPatch = { name: newName, 'auth-key': ak, hostname: hostRaw, 'exit-node': exitNode }
+    if (controlUrl) cleanPatch['control-url'] = controlUrl
+    for (const k of ['accept-routes', 'exit-node-allow-lan-access', 'ephemeral', 'udp']) {
+      if (typeof p[k] === 'boolean') cleanPatch[k] = p[k]
+    }
   } else {
     const newServer = String(p.server ?? hit.proxy.server ?? '').trim()
     if (!newServer) return { ok: false, message: '服务器地址不能为空' }
@@ -140,6 +155,12 @@ export function applyNodePatch(subs: any[], settings: any, oldName: string, patc
   const proxies = hit.parsed.proxies.map((x: any, i: number) => {
     if (i !== hit.index) return x
     const merged = { ...x, ...cleanPatch }
+    if (ptype === 'tailscale') {
+      if (!cleanPatch['control-url']) delete merged['control-url']
+      if (!cleanPatch['exit-node']) delete merged['exit-node']
+      if (!cleanPatch.hostname) delete merged.hostname
+      delete merged['state-dir']
+    }
     if (ptype === 'mieru') {
       if (cleanPatch['port-range']) delete merged.port
       else if (cleanPatch.port !== undefined) delete merged['port-range']

@@ -81,16 +81,16 @@ function closeLocal(srv) { return new Promise((resolve) => srv.close(() => resol
     }
   });
 
-  console.log('\n== B. 关闭：精确还原原值（不能把 v2rayN 的 10808 清成 off）==');
-  await test('restoreServices 把开关/地址/端口还原成快照时的样子', async () => {
+  console.log('\n== B. 关闭：清空本机代理（绝不还原失效的 127.0.0.1:10808 快照）==');
+  await test('restoreServices 把本机回环快照清空为关闭+空白，避免退出后指向死端口断网', async () => {
     const snap = await spx.snapshotServices();
     await spx.applyProxyAll(7897);
     await spx.restoreServices(snap);
-    const eh = get('Ethernet', 'https');
-    ok(eh.enabled === true, 'Ethernet https 应恢复为启用');
-    ok(eh.port === 10808, 'Ethernet https 端口应还原成 10808，实际 ' + eh.port);
-    ok(get('Ethernet', 'http').enabled === false, 'Ethernet http 应恢复为关闭');
-    ok(get('Wi-Fi', 'https').enabled === false, 'Wi-Fi https 应恢复为关闭');
+    for (const svc of ['Ethernet', 'Wi-Fi']) for (const k of ['http', 'https', 'socks']) {
+      const p = get(svc, k);
+      ok(p.enabled === false, svc + ' ' + k + ' 应关闭');
+      ok(p.server === '' && p.port === 0, svc + ' ' + k + ' 应清空地址端口，实际 ' + JSON.stringify(p));
+    }
   });
 
   console.log('\n== C. 冲突检测：别的代理软件在用时能发现 ==');
@@ -177,7 +177,7 @@ function closeLocal(srv) { return new Promise((resolve) => srv.close(() => resol
     const out = spx.normalizeBaselineSnapshot(snap, 7897);
     ok(out[0].http.enabled === false && out[0].http.server === '' && out[0].http.port === 0, '本应用启用项未归一化');
     ok(out[0].https.enabled === false && out[0].https.server === '' && out[0].https.port === 0, '本应用关闭残留未清空');
-    ok(out[0].socks.enabled === true && out[0].socks.port === 10808, '其他代理设置被误改');
+    ok(out[0].socks.enabled === false && out[0].socks.server === '' && out[0].socks.port === 0, '其他本机回环代理也应清空');
     ok(out[1].http.port === 0 && out[1].https.port === 0, 'Ethernet 本应用残留未清空');
     ok(out[1].https.enabled === false, 'Ethernet 本应用启用项应归一化为关闭');
     ok(snap[0].http.enabled === true, 'normalize 不应修改入参');
@@ -214,7 +214,7 @@ function closeLocal(srv) { return new Promise((resolve) => srv.close(() => resol
     const wifiHttp = get('Wi-Fi', 'http');
     ok(wifiHttp.enabled === true && wifiHttp.port === 10809, '其他程序当前启用的代理被覆盖: ' + JSON.stringify(wifiHttp));
     const ethHttps = get('Ethernet', 'https');
-    ok(ethHttps.enabled === true && ethHttps.port === 10808, '原本属于用户的 Ethernet https 应精确还原: ' + JSON.stringify(ethHttps));
+    ok(ethHttps.enabled === false && ethHttps.server === '' && ethHttps.port === 0, '快照里的本机回环代理应清空而不是还原: ' + JSON.stringify(ethHttps));
   });
   await test('快照之后新增的网络服务只清本应用残留，不碰其他设置', async () => {
     fs.writeFileSync(statePath, INITIAL.join('\n') + '\n');
@@ -226,7 +226,27 @@ function closeLocal(srv) { return new Promise((resolve) => srv.close(() => resol
       const p = get('Wi-Fi', k);
       ok(p.enabled === false && p.server === '' && p.port === 0, '快照外服务 Wi-Fi ' + k + ' 的本应用残留未清: ' + JSON.stringify(p));
     }
-    ok(get('Ethernet', 'https').port === 10808, '快照内服务未还原');
+    ok(get('Ethernet', 'https').enabled === false && get('Ethernet', 'https').port === 0, '快照内的本机回环代理应清空');
+  });
+  await test('快照里的远端公司代理（非回环）退出时仍然精确还原', async () => {
+    fs.writeFileSync(statePath, [
+      'Ethernet|http|1|10.0.0.8|8080',
+      'Ethernet|https|0||0',
+      'Ethernet|socks|0||0',
+      'Wi-Fi|http|0||0',
+      'Wi-Fi|https|0||0',
+      'Wi-Fi|socks|0||0'
+    ].join('\n') + '\n');
+    const snap = await spx.snapshotServices();
+    spx.saveSnapshot(snap);
+    await spx.applyProxyAll(7897);
+    await spx.restoreServices(undefined, { ourPort: 7897 });
+    const http = get('Ethernet', 'http');
+    ok(http.enabled === true && http.server === '10.0.0.8' && http.port === 8080, '远端公司代理应还原: ' + JSON.stringify(http));
+    for (const k of ['http', 'https', 'socks']) {
+      const p = get('Wi-Fi', k);
+      ok(p.enabled === false && p.server === '' && p.port === 0, 'Wi-Fi 本应用代理应清空: ' + JSON.stringify(p));
+    }
   });
   await test('显式快照还原（崩溃瞬时）不删磁盘基线快照', async () => {
     fs.writeFileSync(statePath, INITIAL.join('\n') + '\n');

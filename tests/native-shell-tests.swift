@@ -190,6 +190,43 @@ check(!fm.fileExists(atPath: snapFile), "reconcileStaleOnLaunch without snapshot
 _ = nsCli(["-setwebproxystate", "Wi-Fi", "off"])
 _ = nsCli(["-setwebproxy", "Wi-Fi", "", "0"])
 
+// 6d. 旧版遗留快照里启用态本机回环代理 127.0.0.1:10808 必须清空，绝不能还原成死端口断网；远端代理照常恢复
+func writeLegacyLoopbackSnapshot() {
+    let legacy: [[String: Any]] = [
+        ["service": "Wi-Fi",
+         "http": ["enabled": true, "server": "127.0.0.1", "port": 10808],
+         "https": ["enabled": false, "server": "", "port": 0],
+         "socks": ["enabled": false, "server": "", "port": 0]],
+        ["service": "USB 10/100/1000 LAN",
+         "http": ["enabled": false, "server": "", "port": 0],
+         "https": ["enabled": false, "server": "", "port": 0],
+         "socks": ["enabled": true, "server": "proxy.other.internal", "port": 1080]]
+    ]
+    let data = try! JSONSerialization.data(withJSONObject: legacy, options: [])
+    try! data.write(to: URL(fileURLWithPath: snapFile))
+}
+check(proxy.apply(port: 7897), "apply before legacy loopback snapshot restore test")
+writeLegacyLoopbackSnapshot()
+check(proxy.restore(currentPort: 7897), "restore with legacy 127.0.0.1:10808 snapshot succeeds")
+let legacyWifi = proxy.getProxy(.http, "Wi-Fi")
+check(!legacyWifi.enabled && legacyWifi.server != "127.0.0.1" && legacyWifi.port != 10808,
+      "legacy enabled loopback snapshot cleared instead of restored (got \(legacyWifi.server):\(legacyWifi.port) enabled=\(legacyWifi.enabled))")
+let legacyRemote = proxy.getProxy(.socks, "USB 10/100/1000 LAN")
+check(legacyRemote.enabled && legacyRemote.server == "proxy.other.internal" && legacyRemote.port == 1080,
+      "remote corporate proxy restored while loopback cleared (got \(legacyRemote.server):\(legacyRemote.port) enabled=\(legacyRemote.enabled))")
+// 脱离 App 的守护脚本同样不得还原 10808（被强杀后的兜底路径）
+check(proxy.apply(port: 7897), "apply before legacy loopback guard script test")
+writeLegacyLoopbackSnapshot()
+check(proxy.apply(port: 7897), "re-apply keeps legacy snapshot for guard script test")
+let legacyScriptRun = Shell.run("/bin/sh", [restoreScript], timeout: 120)
+check(legacyScriptRun.status == 0, "legacy loopback guard script exits 0")
+let legacyScriptWifi = proxy.getProxy(.http, "Wi-Fi")
+check(!legacyScriptWifi.enabled && legacyScriptWifi.server != "127.0.0.1" && legacyScriptWifi.port != 10808,
+      "guard script clears legacy loopback snapshot (got \(legacyScriptWifi.server):\(legacyScriptWifi.port) enabled=\(legacyScriptWifi.enabled))")
+let legacyScriptRemote = proxy.getProxy(.socks, "USB 10/100/1000 LAN")
+check(legacyScriptRemote.enabled && legacyScriptRemote.server == "proxy.other.internal" && legacyScriptRemote.port == 1080,
+      "guard script restores remote proxy while clearing loopback (got \(legacyScriptRemote.server):\(legacyScriptRemote.port))")
+
 // 7. UnixControlServer 真 curl over AF_UNIX（GET query / POST 表单 / 权限位 / 未知路由状态码）
 let sockPath = userDataDir + "/test-control.sock"
 let server = UnixControlServer(path: sockPath) { method, path, params in

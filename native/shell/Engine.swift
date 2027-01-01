@@ -917,8 +917,8 @@ final class NativeEngine: NSObject, ObservableObject {
         }
         RemoteLinkManager.shared.stop()
         controlServer?.stop()
-        // 短等还原：正常本地 0.5–1 秒内完成；系统负载高时进程先退，独立守护会继续把代理还原完
-        let waited = restoreSem.wait(timeout: .now() + 1.2)
+        // 等还原完成后再停内核：清空系统代理（含地址端口清空）正常 0.5–2 秒完成；系统负载高时进程先退，独立守护会继续清空代理
+        let waited = restoreSem.wait(timeout: .now() + 4.2)
         if waited == .timedOut {
             AppLog.log("shutdownForQuit: restore still running; proxy guard will finish after exit")
         }
@@ -3517,6 +3517,7 @@ final class NativeEngine: NSObject, ObservableObject {
             var proxy = (obj?["proxy"] as? [String: Any]) ?? [:]
             if let warn = obj?["sniWarning"] as? String, !warn.isEmpty { proxy["_sniWarning"] = warn }
             if let sug = obj?["suggestedSni"] as? String, !sug.isEmpty { proxy["_suggestedSni"] = sug }
+            if let uri = obj?["uri"] as? String, !uri.isEmpty { proxy["_shareUri"] = uri }
             let msg = (obj?["message"] as? String) ?? (obj?["error"] as? String) ?? self?.lastErrorSnapshot() ?? ""
             completion(ok ? proxy : nil, ok ? "" : msg)
         }

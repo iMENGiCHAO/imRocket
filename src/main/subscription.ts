@@ -9,6 +9,8 @@ import { app } from 'electron'
 import fs from 'node:fs'
 import { backupPathOf, withFileLock, writeFileAtomic, writeWithBackup } from './atomic-file'
 import path from 'node:path'
+import os from 'node:os'
+import crypto from 'node:crypto'
 import vm from 'node:vm'
 import http from 'node:http'
 import https from 'node:https'
@@ -1826,7 +1828,7 @@ export function parseSubscriptionText(text: string): { proxies: any[]; rules: st
     // 明确的中文解析错误（如不支持的节点协议）直接透出，便于用户定位
     if (e && typeof e.message === 'string' && /^订阅/.test(e.message)) throw e
   }
-  throw new Error('无法识别的订阅格式（支持 Clash / mihomo YAML、sing-box / V2Ray / Xray JSON、Surge / Quantumult X 配置、base64 列表、SSD、裸 URI：VMess/VLESS/SS/SSR/Trojan/Hysteria/Hysteria2/TUIC/AnyTLS/Snell/SOCKS5/HTTP/WireGuard/AmneziaWG/SSH）')
+  throw new Error('无法识别的订阅格式（支持 Clash / mihomo YAML、sing-box / V2Ray / Xray JSON、Surge / Quantumult X 配置、base64 列表、SSD、裸 URI：VMess/VLESS/SS/SSR/Trojan/Hysteria/Hysteria2/TUIC/AnyTLS/Snell/SOCKS5/HTTP/WireGuard/AmneziaWG/SSH/Mieru/Tailscale）')
 }
 
 /** 节点有效性：必须有 server 和 port，否则 mihomo 会因空节点拒绝整份配置 */
@@ -1834,7 +1836,7 @@ export function parseSubscriptionText(text: string): { proxies: any[]; rules: st
 /** 当前随包内核（mihomo）真正支持的出站类型白名单：未知协议不进入节点列表/配置，避免拖垮整份配置或虚增节点数 */
 export const MIHOMO_PROXY_TYPES = new Set([
   'ss', 'ssr', 'vmess', 'vless', 'trojan', 'hysteria', 'hysteria2', 'tuic', 'anytls',
-  'snell', 'wireguard', 'http', 'socks5', 'mieru', 'zerotier', 'ssh', 'masque', 'openvpn'
+  'snell', 'wireguard', 'http', 'socks5', 'mieru', 'zerotier', 'tailscale', 'ssh', 'masque', 'openvpn'
 ])
 
 /** 类型别名归一（不区分大小写），返回 mihomo 认识的小写类型 */
@@ -1848,14 +1850,45 @@ export function normalizeProxyType(rawType: any): string {
   return t
 }
 
-/** ZeroTier / Mieru 长尾协议归一：小写类型、校验并规范必填字段（mihomo 原生支持） */
+/** ZeroTier / Mieru / Tailscale 长尾协议归一：小写类型、校验并规范字段（mihomo 原生支持） */
 export function normalizeAdvancedShape(raw: any): any {
   if (!raw || typeof raw !== 'object') return raw
   const origType = String(raw.type || '').trim()
   const t = normalizeProxyType(origType)
   if (!t) return raw
-  if (t !== 'zerotier' && t !== 'mieru') {
+  if (t !== 'zerotier' && t !== 'mieru' && t !== 'tailscale') {
     return origType === t ? raw : { ...raw, type: t }
+  }
+  if (t === 'tailscale') {
+    // 只保留 mihomo tailscale 出站需要的白名单字段，避免订阅注入任意内核配置或 state-dir 路径
+    const asBool = (v: any, def: boolean): boolean => {
+      if (v === undefined || v === null || v === '') return def
+      if (typeof v === 'boolean') return v
+      const s = String(v).trim().toLowerCase()
+      if (s === 'false' || s === '0' || s === 'no') return false
+      if (s === 'true' || s === '1' || s === 'yes') return true
+      return def
+    }
+    const authKey = String(raw['auth-key'] ?? raw.authKey ?? raw.auth_key ?? raw.privateKey ?? raw['private-key'] ?? '').trim()
+    const hostRaw = String(raw.hostname ?? raw.host ?? '').trim()
+    const hostname = hostRaw
+      .replace(/[^A-Za-z0-9-]/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 63)
+      .replace(/-+$/g, '')
+    const exitNode = String(raw['exit-node'] ?? raw.exitNode ?? '').trim()
+    const controlUrl = String(raw['control-url'] ?? raw.controlUrl ?? raw.controlURL ?? '').trim()
+    const p: any = { name: raw.name, type: 'tailscale', 'auth-key': authKey }
+    if (raw.__subId) p.__subId = raw.__subId
+    if (hostname) p.hostname = hostname
+    if (exitNode) p['exit-node'] = exitNode
+    if (controlUrl) p['control-url'] = controlUrl
+    p['accept-routes'] = asBool(raw['accept-routes'] ?? raw.acceptRoutes, true)
+    p['exit-node-allow-lan-access'] = asBool(raw['exit-node-allow-lan-access'] ?? raw.exitNodeAllowLanAccess ?? raw.exitNodeAllowLANAccess, false)
+    p.ephemeral = asBool(raw.ephemeral, false)
+    p.udp = asBool(raw.udp, true)
+    return p
   }
   const p: any = { ...raw, type: t }
   if (t === 'zerotier') {
@@ -1892,6 +1925,33 @@ export function zerotierNetworkOk(net: any): boolean {
   return /^[0-9a-f]{16}$/.test(String(net || '').trim().toLowerCase())
 }
 
+export function tailscaleHostnameOk(host: any): boolean {
+  const h = String(host || '').trim()
+  return !h || /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(h)
+}
+
+export function tailscaleControlUrlOk(raw: any): boolean {
+  const s = String(raw || '').trim()
+  if (!s) return true
+  try {
+    const u = new URL(s)
+    return (u.protocol === 'https:' || u.protocol === 'http:') && !!u.hostname
+  } catch { return false }
+}
+
+/** Tailscale 设备在用户数据目录下拥有独立持久状态目录；不信任订阅里的 state-dir 路径 */
+export function tailscaleDefaultHostname(name: string): string {
+  return 'imrocket-' + crypto.createHash('sha1').update(String(name || '')).digest('hex').slice(0, 10)
+}
+
+export function tailscaleStateDir(name: string): string {
+  let base = ''
+  try { base = app.getPath('userData') || '' } catch { base = '' }
+  if (!base) base = process.env.IMROCKET_USER_DATA || path.join(os.homedir(), 'Library', 'Application Support', 'iMrocket')
+  const id = crypto.createHash('sha1').update(String(name || '')).digest('hex').slice(0, 16)
+  return path.join(base, 'tailscale', id)
+}
+
 export function mieruPortRangeOk(raw: any): boolean {
   const v = String(raw ?? '').trim()
   if (!v) return true
@@ -1906,8 +1966,17 @@ export function isValidProxy(p: any): boolean {
   const q = normalizeAdvancedShape(p)
   if (!q.type) return false
   if (!MIHOMO_PROXY_TYPES.has(String(q.type))) return false
-  // ZeroTier 出站没有 server/port，只认 network；必须放在通用 server/port 校验之前
+  // ZeroTier / Tailscale 出站没有 server/port；必须放在通用 server/port 校验之前
   if (q.type === 'zerotier') return zerotierNetworkOk(q.network)
+  if (q.type === 'tailscale') {
+    const ak = String(q['auth-key'] || '').trim()
+    if (ak.length < 8 || ak.length > 512 || /\s/.test(ak)) return false
+    if (!tailscaleHostnameOk(q.hostname)) return false
+    if (!tailscaleControlUrlOk(q['control-url'])) return false
+    const ex = String(q['exit-node'] || '').trim()
+    if (ex && (ex.length > 253 || /\s/.test(ex))) return false
+    return true
+  }
   if (!q.server || typeof q.server !== 'string') return false
   if (q.type === 'mieru') {
     if (!q.username || !q.password) return false
@@ -2487,6 +2556,12 @@ export function buildConfig(allProxies: any[], subRules: string[], settings: any
   })
   // Hosts 自定义解析（[Host] 语法）
   const modHostLines = moduleHosts(Array.isArray((settings as any).modules) ? (settings as any).modules : [])
+  // Tailscale：为每个节点分配用户数据目录内独立持久状态目录与稳定 hostname；订阅只能提供 auth-key 与连接选项
+  for (const p of proxies) {
+    if (p.type !== 'tailscale') continue
+    p['state-dir'] = tailscaleStateDir(String(p.name || ''))
+    if (!p.hostname) p.hostname = tailscaleDefaultHostname(String(p.name || ''))
+  }
   const hostEntries = parseHosts([...modHostLines, ...(Array.isArray((settings as any).hosts) ? (settings as any).hosts : [])])
   const mihomoHosts = toMihomoHosts(hostEntries).hosts
   const testUrl = settings.delayTestUrl || DEFAULT_DELAY_TEST_URL
@@ -3426,6 +3501,7 @@ export function mihomoProxyToSingboxOutbound(p: any, detour?: string): { outboun
   const type = String(p && p.type || '').toLowerCase()
   if (type === 'zerotier') return { reason: 'ZeroTier 仅支持 mihomo 内核（sing-box 无对应出站）' }
   if (type === 'mieru') return { reason: 'Mieru 仅支持 mihomo 内核（sing-box 无对应出站）' }
+  if (type === 'tailscale') return { reason: 'Tailscale 仅支持 mihomo 内核（sing-box 无对应出站）' }
   if (type === 'amneziawg' || type === 'awg') return { reason: 'AmneziaWG 仅支持 mihomo 内核（sing-box 无对应出站）' }
   const server = String(p && p.server || '').trim()
   const port = Number(p && p.port)
@@ -3567,6 +3643,7 @@ export function mihomoProxyToSingboxOutbound(p: any, detour?: string): { outboun
   }
   if (type === 'zerotier') return { reason: 'ZeroTier 仅支持 mihomo 内核（sing-box 无对应出站）' }
   if (type === 'mieru') return { reason: 'Mieru 仅支持 mihomo 内核（sing-box 无对应出站）' }
+  if (type === 'tailscale') return { reason: 'Tailscale 仅支持 mihomo 内核（sing-box 无对应出站）' }
   if (type === 'amneziawg' || type === 'awg') return { reason: 'AmneziaWG 仅支持 mihomo 内核（sing-box 无对应出站）' }
   if (type === 'wireguard') {
     if (p['amnezia-wg-option'] && typeof p['amnezia-wg-option'] === 'object') return { reason: 'AmneziaWG 仅支持 mihomo 内核（sing-box 无对应出站）' }
@@ -4144,7 +4221,7 @@ export function checkSubContent(text: string): string | null {
 }
 
 export function toNodeUri(p: any): string {
-  if (!p || !p.server) return "";
+  if (!p || (!p.server && p.type !== 'tailscale')) return "";
   const extra = toExtraUri(p);
   if (extra) return extra;
   const name = encodeURIComponent(p.name || "");

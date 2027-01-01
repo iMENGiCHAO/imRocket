@@ -1037,10 +1037,15 @@ final class SysProxyManager {
         return (s == "127.0.0.1" || s == "localhost") && st.port == port
     }
 
+    private func isLoopbackHost(_ raw: String) -> Bool {
+        let s = raw.trimmingCharacters(in: .whitespaces).lowercased()
+            .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        return s == "127.0.0.1" || s == "localhost" || s == "::1"
+    }
+
     private func isLoopback(_ st: State) -> Bool {
         guard st.enabled else { return false }
-        let s = st.server.lowercased()
-        return s == "127.0.0.1" || s == "localhost"
+        return isLoopbackHost(st.server)
     }
 
     private func isOwnAnyPort(_ st: State, _ ports: Set<Int>) -> Bool {
@@ -1119,7 +1124,7 @@ final class SysProxyManager {
         let nsPath = shQuote(EnvPaths.networksetup)
         var lines: [String] = []
         lines.append("#!/bin/sh")
-        lines.append("# iMrocket auto restore: only revert proxies still pointing at our loopback ports")
+        lines.append("# iMrocket auto restore: clear proxies pointing at our loopback ports; never restore stale local proxy snapshots")
         lines.append("GENFILE=\(shQuote(generationPath))")
         lines.append("[ -z \"${IMROCKET_GUARD_GEN:-}\" ] || [ \"$(cat \"$GENFILE\" 2>/dev/null)\" = \"$IMROCKET_GUARD_GEN\" ] || exit 0")
         lines.append("NS=\(nsPath)")
@@ -1146,6 +1151,8 @@ final class SysProxyManager {
         lines.append("    \"$NS\" \"$statec\" \"$svc\" on >/dev/null 2>&1 || return 1")
         lines.append("  else")
         lines.append("    \"$NS\" \"$statec\" \"$svc\" off >/dev/null 2>&1 || return 1")
+        lines.append("    \"$NS\" \"$setc\" \"$svc\" \"\" 0 >/dev/null 2>&1 || true")
+        lines.append("    \"$NS\" \"$statec\" \"$svc\" off >/dev/null 2>&1 || return 1")
         lines.append("  fi")
         lines.append("  return 0")
         lines.append("}")
@@ -1159,10 +1166,9 @@ final class SysProxyManager {
                 let eEnabled = ((entry["enabled"] as? Bool) ?? false) ? "1" : "0"
                 let eServer = (entry["server"] as? String) ?? ""
                 let ePort = (entry["port"] as? Int) ?? ((entry["port"] as? NSNumber)?.intValue ?? 0)
-                // 只清理本应用自己的回环端口；用户或其他软件配置的回环代理（例如 127.0.0.1:10808）必须原样恢复
-                let low = eServer.lowercased()
-                let ownLoop = (low == "127.0.0.1" || low == "localhost") && ports.contains(ePort)
-                let cleanServer = (ownLoop || eServer.isEmpty || ePort <= 0) ? "" : eServer
+                // 任何本机回环代理（包括 v2rayN 遗留的 127.0.0.1:10808）退出后都清空；只还原真正的外部远端代理
+                let isLoop = isLoopbackHost(eServer)
+                let cleanServer = (isLoop || eServer.isEmpty || ePort <= 0) ? "" : eServer
                 let cleanPort = cleanServer.isEmpty ? 0 : ePort
                 // 并发执行：9 组服务×协议同时查/改，高负载下也不会把退出后的还原拖成几十秒
                 lines.append("( restore_one \(shQuote(svc)) \(shQuote(p.rawValue)) \(shQuote(eEnabled)) \(shQuote(cleanServer)) \(shQuote(String(cleanPort))) || : > \"$FAILFILE\" ) &")
@@ -1395,9 +1401,9 @@ final class SysProxyManager {
                 let eEnabled = (entry["enabled"] as? Bool) ?? false
                 let eServerRaw = (entry["server"] as? String) ?? ""
                 let ePort = (entry["port"] as? Int) ?? ((entry["port"] as? NSNumber)?.intValue ?? 0)
-                let isLoop = eServerRaw.lowercased() == "127.0.0.1" || eServerRaw.lowercased() == "localhost"
-                let ownLoop = isLoop && ports.contains(ePort)
-                let cleanServer = (ownLoop || eServerRaw.isEmpty || ePort <= 0) ? "" : eServerRaw
+                // 本机回环代理（v2rayN 旧快照 127.0.0.1:10808 等）退出时一律清空，绝不还原成死端口把整机网络带断
+                let isLoop = isLoopbackHost(eServerRaw)
+                let cleanServer = (isLoop || eServerRaw.isEmpty || ePort <= 0) ? "" : eServerRaw
                 let needOn = eEnabled && !cleanServer.isEmpty && ePort > 0
                 if !needOn {
                     if !cur.enabled { continue }
@@ -1417,7 +1423,14 @@ final class SysProxyManager {
                     opOK[i] = r1.status == 0 && !r1.timedOut
                 } else {
                     let r = self.nsResult([o.proto.stateCmd, o.svc, "off"], timeout: 12)
-                    opOK[i] = r.status == 0 && !r.timedOut
+                    var ok = r.status == 0 && !r.timedOut
+                    if ok {
+                        // 清空地址端口后再关一次，避免退出后系统设置还残留 127.0.0.1:本应用端口
+                        _ = self.nsResult([o.proto.setCmd, o.svc, "", "0"], timeout: 8)
+                        let r2 = self.nsResult([o.proto.stateCmd, o.svc, "off"], timeout: 8)
+                        ok = r2.status == 0 && !r2.timedOut
+                    }
+                    opOK[i] = ok
                 }
             }
             if opOK.contains(false) { allOk = false }
@@ -1491,9 +1504,9 @@ final class SysProxyManager {
                 let eEnabled = (entry["enabled"] as? Bool) ?? false
                 let eServerRaw = (entry["server"] as? String) ?? ""
                 let ePort = (entry["port"] as? Int) ?? ((entry["port"] as? NSNumber)?.intValue ?? 0)
-                let isLoop = eServerRaw.lowercased() == "127.0.0.1" || eServerRaw.lowercased() == "localhost"
-                let ownLoop = isLoop && ports.contains(ePort)
-                let cleanServer = (ownLoop || eServerRaw.isEmpty || ePort <= 0) ? "" : eServerRaw
+                // 本机回环代理（v2rayN 旧快照 127.0.0.1:10808 等）退出时一律清空，绝不还原成死端口把整机网络带断
+                let isLoop = isLoopbackHost(eServerRaw)
+                let cleanServer = (isLoop || eServerRaw.isEmpty || ePort <= 0) ? "" : eServerRaw
                 let needOn = eEnabled && !cleanServer.isEmpty && ePort > 0
                 // 已经处于目标状态：跳过调用，降低高负载下 networksetup 阻塞概率
                 if !needOn {
@@ -1516,7 +1529,14 @@ final class SysProxyManager {
                     opOK[i] = r1.status == 0 && !r1.timedOut && r2.status == 0 && !r2.timedOut
                 } else {
                     let r = self.nsResult([o.proto.stateCmd, o.svc, "off"], timeout: 12)
-                    opOK[i] = r.status == 0 && !r.timedOut
+                    var ok = r.status == 0 && !r.timedOut
+                    if ok {
+                        // 清空地址端口后再关一次，避免退出后系统设置还残留 127.0.0.1:本应用端口
+                        _ = self.nsResult([o.proto.setCmd, o.svc, "", "0"], timeout: 8)
+                        let r2 = self.nsResult([o.proto.stateCmd, o.svc, "off"], timeout: 8)
+                        ok = r2.status == 0 && !r2.timedOut
+                    }
+                    opOK[i] = ok
                 }
             }
             if opOK.contains(false) { allOk = false }

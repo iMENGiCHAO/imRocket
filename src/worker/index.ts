@@ -5,7 +5,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { loadSettings, updateSettings } from '../main/store'
-import { loadSubs, updateSubs, proxyMeta, parseSubscriptionText, applySubFilter, migrateLegacySubscriptions } from '../main/subscription'
+import { loadSubs, updateSubs, proxyMeta, parseSubscriptionText, applySubFilter, migrateLegacySubscriptions, toNodeUri } from '../main/subscription'
 import { applyNodePatch, findNodeTarget, getNodeDetail } from '../main/node-edit'
 import { syncSettingsNodeRefs, pruneDanglingSettingsNodeRefs } from '../main/node-refs'
 import { writeConfigValidated, buildConfigText, extractConfigNodeNames } from '../main/config-build'
@@ -270,7 +270,11 @@ async function runCommand(args: string[]): Promise<any> {
     }
   }
   if (cmd === 'node-detail') {
-    return getNodeDetail(loadSubs(), argVal(args, '--name'))
+    const detail: any = getNodeDetail(loadSubs(), argVal(args, '--name'))
+    if (detail && detail.ok && detail.proxy) {
+      try { detail.uri = toNodeUri(detail.proxy) } catch { detail.uri = '' }
+    }
+    return detail
   }
   if (cmd === 'node-update') {
     const name = argVal(args, '--name')

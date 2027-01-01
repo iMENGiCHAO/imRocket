@@ -1,6 +1,8 @@
 import SwiftUI
 import AppKit
 import Combine
+import CoreImage
+import UniformTypeIdentifiers
 
 // MARK: - Tab 与导航
 
@@ -2434,6 +2436,8 @@ struct NodeDetailSheet: View {
     @State private var actionError = ""
     @State private var copiedHint = false
     @State private var usingNode = false
+    @State private var shareQR: NSImage? = nil
+    @State private var shareCopied = false
 
     @State private var name = ""
     @State private var server = ""
@@ -2452,6 +2456,13 @@ struct NodeDetailSheet: View {
     @State private var udp = false
     @State private var sniWarning = ""
     @State private var suggestedSni = ""
+    @State private var tsAuthKey = ""
+    @State private var tsHostname = ""
+    @State private var tsExitNode = ""
+    @State private var tsControlUrl = ""
+    @State private var tsAcceptRoutes = true
+    @State private var tsAllowLan = false
+    @State private var tsEphemeral = false
 
     @State private var hasUUID = false
     @State private var hasPassword = false
@@ -2476,12 +2487,29 @@ struct NodeDetailSheet: View {
         (((proxy["type"] as? String) ?? node.type).lowercased() == "zerotier")
     }
 
+    private var isTailscale: Bool {
+        (((proxy["type"] as? String) ?? node.type).lowercased() == "tailscale")
+    }
+
     private var typeLower: String {
         ((proxy["type"] as? String) ?? node.type).lowercased()
     }
 
     private func closeSheet() {
         if let onClose { onClose() }
+    }
+
+    private func makeQRImage(_ text: String) -> NSImage? {
+        guard let filter = CIFilter(name: "CIQRCodeGenerator") else { return nil }
+        filter.setValue(Data(text.utf8), forKey: "inputMessage")
+        filter.setValue("M", forKey: "inputCorrectionLevel")
+        guard let out = filter.outputImage else { return nil }
+        let scale: CGFloat = 240 / max(out.extent.width, 1)
+        let scaled = out.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let rep = NSCIImageRep(ciImage: scaled)
+        let img = NSImage(size: rep.size)
+        img.addRepresentation(rep)
+        return img
     }
 
     private func stringVal(_ key: String) -> String {
@@ -2554,6 +2582,19 @@ struct NodeDetailSheet: View {
         hasTLS = obj["tls"] != nil || !sk.isEmpty
         hasSkipCert = obj["skip-cert-verify"] != nil
         hasUDP = obj["udp"] != nil
+        if type == "tailscale" {
+            tsAuthKey = sv("auth-key")
+            tsHostname = sv("hostname")
+            tsExitNode = sv("exit-node")
+            tsControlUrl = sv("control-url")
+            tsAcceptRoutes = obj["accept-routes"] == nil ? true : bv("accept-routes")
+            tsAllowLan = bv("exit-node-allow-lan-access")
+            tsEphemeral = bv("ephemeral")
+            udp = obj["udp"] == nil ? true : bv("udp")
+            hasUUID = false; hasPassword = false; hasUsername = false; hasCipher = false
+            hasFlow = false; hasNetwork = false; hasAlterId = false; hasSNI = false
+            hasTLS = false; hasSkipCert = false; hasUDP = false
+        }
     }
 
     private func beginEdit() {
@@ -2635,7 +2676,36 @@ struct NodeDetailSheet: View {
         let newName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !newName.isEmpty else { detailError = "节点名称不能为空"; return }
         var patch: [String: Any] = ["name": newName]
-        if isZeroTier {
+        if isTailscale {
+            let ak = tsAuthKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard ak.count >= 8 && ak.count <= 512 && ak.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
+                detailError = "Tailscale Auth Key 不能为空且不能包含空白"; return
+            }
+            let host = tsHostname.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !host.isEmpty {
+                guard host.range(of: "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$", options: .regularExpression) != nil else {
+                    detailError = "Tailscale Hostname 只能包含字母、数字和连字符"; return
+                }
+            }
+            let ex = tsExitNode.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard ex.count <= 253 && ex.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
+                detailError = "Tailscale Exit Node 格式不正确"; return
+            }
+            let ctl = tsControlUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !ctl.isEmpty {
+                guard let u = URL(string: ctl), let scheme = u.scheme?.lowercased(), ["http", "https"].contains(scheme), let h = u.host, !h.isEmpty else {
+                    detailError = "Tailscale Control URL 必须是 http(s) 地址"; return
+                }
+            }
+            patch["auth-key"] = ak
+            patch["hostname"] = host
+            patch["exit-node"] = ex
+            patch["control-url"] = ctl
+            patch["accept-routes"] = tsAcceptRoutes
+            patch["exit-node-allow-lan-access"] = tsAllowLan
+            patch["ephemeral"] = tsEphemeral
+            patch["udp"] = udp
+        } else if isZeroTier {
             let net = network.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             guard net.range(of: "^[0-9a-f]{16}$", options: .regularExpression) != nil else {
                 detailError = "ZeroTier Network ID 必须是 16 位十六进制"; return
@@ -2767,14 +2837,24 @@ struct NodeDetailSheet: View {
                 VStack(alignment: .leading, spacing: 8) {
                     if isZeroTier {
                         infoRow("Network ID", network)
+                    } else if isTailscale {
+                        infoRow("Hostname", tsHostname.isEmpty ? "自动生成" : tsHostname)
+                        infoRow("Exit Node", tsExitNode.isEmpty ? "未指定" : tsExitNode)
+                        if !tsControlUrl.isEmpty { infoRow("Control URL", tsControlUrl) }
+                        infoRow("子网路由", tsAcceptRoutes ? "接受" : "忽略")
+                        infoRow("Exit Node 局域网", tsAllowLan ? "允许" : "关闭")
+                        infoRow("临时设备", tsEphemeral ? "是" : "否")
+                        infoRow("UDP", udp ? "已开启" : "关闭")
                     } else {
                         infoRow("服务器", "\(server):\(port)")
                     }
-                    if hasSNI && !sni.isEmpty { infoRow("SNI", sni) }
-                    if !network.isEmpty && !isZeroTier { infoRow("传输", network) }
-                    if hasTLS { infoRow("TLS", tls ? "已开启" : "关闭") }
-                    if hasSkipCert && skipCert { infoRow("证书校验", "已跳过") }
-                    if hasUDP { infoRow("UDP", udp ? "已开启" : "关闭") }
+                    if !isTailscale {
+                        if hasSNI && !sni.isEmpty { infoRow("SNI", sni) }
+                        if !network.isEmpty && !isZeroTier { infoRow("传输", network) }
+                        if hasTLS { infoRow("TLS", tls ? "已开启" : "关闭") }
+                        if hasSkipCert && skipCert { infoRow("证书校验", "已跳过") }
+                        if hasUDP { infoRow("UDP", udp ? "已开启" : "关闭") }
+                    }
                 }
                 .padding(12)
                 .background(XTheme.fillSubtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -2817,6 +2897,44 @@ struct NodeDetailSheet: View {
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if let shareUri = proxy["_shareUri"] as? String, !shareUri.isEmpty {
+                HStack(spacing: 10) {
+                    Button {
+                        copyToPasteboard(shareUri)
+                        shareCopied = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { shareCopied = false }
+                    } label: {
+                        Label(shareCopied ? "已复制分享链接" : "复制分享链接", systemImage: shareCopied ? "checkmark" : "link")
+                    }
+                    .buttonStyle(XSecondaryButtonStyle(height: 38))
+                    Button {
+                        shareQR = shareQR == nil ? makeQRImage(shareUri) : nil
+                    } label: {
+                        Label(shareQR == nil ? "分享二维码" : "收起二维码", systemImage: "qrcode")
+                    }
+                    .buttonStyle(XSecondaryButtonStyle(height: 38))
+                }
+                if let img = shareQR {
+                    VStack(spacing: 8) {
+                        Image(nsImage: img)
+                            .interpolation(.none)
+                            .resizable()
+                            .frame(width: 180, height: 180)
+                            .padding(8)
+                            .background(Color.white, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        Text(shareUri)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(3)
+                            .truncationMode(.middle)
+                            .multilineTextAlignment(.center)
+                            .textSelection(.enabled)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(12)
+                    .background(XTheme.fillSubtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+            }
             Button {
                 copyToPasteboard(node.name)
                 copiedHint = true
@@ -2846,7 +2964,20 @@ struct NodeDetailSheet: View {
                 .font(.caption).foregroundStyle(.secondary)
             sniWarningBanner
             fieldBox("节点名称", text: $name, placeholder: "节点名称")
-            if isZeroTier {
+            if isTailscale {
+                fieldBox("Tailscale Auth Key", text: $tsAuthKey, placeholder: "tskey-auth-…", secure: true)
+                fieldBox("Hostname（可选）", text: $tsHostname, placeholder: "留空自动生成")
+                fieldBox("Exit Node（可选）", text: $tsExitNode, placeholder: "例如 nas-1 或 100.x.y.z")
+                fieldBox("Control URL（可选）", text: $tsControlUrl, placeholder: "https://controlplane.tailscale.com")
+                VStack(alignment: .leading, spacing: 8) {
+                    Toggle("接受子网路由", isOn: $tsAcceptRoutes)
+                    Toggle("允许访问 Exit Node 局域网", isOn: $tsAllowLan)
+                    Toggle("临时设备（离线后自动移除）", isOn: $tsEphemeral)
+                    Toggle("启用 UDP", isOn: $udp)
+                }
+                .toggleStyle(.switch)
+                .font(.system(size: 12.5))
+            } else if isZeroTier {
                 fieldBox("Network ID", text: $network, placeholder: "16 位十六进制 Network ID")
             } else {
                 HStack(alignment: .top, spacing: 10) {
@@ -3082,6 +3213,28 @@ struct SubsTabView: View {
                             .textFieldStyle(.roundedBorder)
                             .disabled(busy)
                             .onSubmit { submitForm() }
+                        if !isEditingSub {
+                            HStack(spacing: 8) {
+                                Button {
+                                    importFromClipboard()
+                                } label: {
+                                    Label("从剪贴板粘贴", systemImage: "doc.on.clipboard")
+                                }
+                                .buttonStyle(XSecondaryButtonStyle(height: 30))
+                                .disabled(busy)
+                                Button {
+                                    importQRCodeImage()
+                                } label: {
+                                    Label("读取二维码图片", systemImage: "qrcode.viewfinder")
+                                }
+                                .buttonStyle(XSecondaryButtonStyle(height: 30))
+                                .disabled(busy)
+                                Spacer(minLength: 0)
+                            }
+                            Text("也可以粘贴节点分享链接，或选择二维码截图自动填入。")
+                                .font(.system(size: 10.5)).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                         if isEditingSub {
                             Text("留空只会清除链接，已导入的节点内容会保留到下次更新。")
                                 .font(.system(size: 10.5)).foregroundStyle(.secondary)
@@ -3148,6 +3301,44 @@ struct SubsTabView: View {
         formError = ""
     }
 
+    private func importFromClipboard() {
+        formError = ""
+        let raw = (NSPasteboard.general.string(forType: .string) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { formError = "剪贴板里没有文本内容"; return }
+        let norm = normalizeSubUrlInput(raw)
+        if let err = norm.error { formError = err; return }
+        guard !norm.value.isEmpty else { formError = "剪贴板内容不是订阅或节点链接"; return }
+        formUrl = norm.value
+    }
+
+    private func decodeQR(from url: URL) -> String? {
+        guard let ci = CIImage(contentsOf: url, options: [.applyOrientationProperty: true]) else { return nil }
+        let ctx = CIContext()
+        guard let det = CIDetector(ofType: CIDetectorTypeQRCode, context: ctx, options: [CIDetectorAccuracy: CIDetectorAccuracyHigh]) else { return nil }
+        for f in det.features(in: ci) {
+            if let q = f as? CIQRCodeFeature, let s = q.messageString, !s.isEmpty { return s }
+        }
+        return nil
+    }
+
+    private func importQRCodeImage() {
+        formError = ""
+        let panel = NSOpenPanel()
+        panel.title = "选择二维码图片"
+        panel.prompt = "读取"
+        panel.allowedContentTypes = [.image]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let text = decodeQR(from: url) else {
+            formError = "没有在图片中识别到二维码，请换一张更清晰的截图"; return
+        }
+        let norm = normalizeSubUrlInput(text)
+        if let err = norm.error { formError = "二维码内容不是有效订阅或节点链接：\(err)"; return }
+        formUrl = norm.value
+    }
+
     /// 导入输入宽容化：支持 http(s) 订阅地址、常见节点分享链接（vless/vmess/trojan/ss/ssr/hysteria2/tuic 等）以及 Base64 节点内容
     private func normalizeSubUrlInput(_ raw: String) -> (value: String, error: String?) {
         var v = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3156,7 +3347,7 @@ struct SubsTabView: View {
             return ("", "链接中不能包含空格或换行，请只粘贴一条订阅或节点分享链接")
         }
         let lower = v.lowercased()
-        let nodePrefixes = ["vless://", "vmess://", "trojan://", "ss://", "ssr://", "hysteria://", "hysteria2://", "hy2://", "tuic://", "wireguard://", "socks5://", "socks://"]
+        let nodePrefixes = ["vless://", "vmess://", "trojan://", "ss://", "ssr://", "hysteria://", "hysteria2://", "hy2://", "tuic://", "anytls://", "snell://", "mieru://", "ssh://", "tailscale://", "wireguard://", "awg://", "amneziawg://", "socks5://", "socks://", "http://", "https://"]
         if nodePrefixes.contains(where: { lower.hasPrefix($0) }) {
             guard let u = URL(string: v), u.host != nil else {
                 return ("", "节点分享链接格式不正确，请检查是否粘贴完整")

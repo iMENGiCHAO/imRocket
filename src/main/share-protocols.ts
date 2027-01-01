@@ -3,7 +3,7 @@
  * 与 subscription.ts 的 parseNodeUri / toNodeUri 对称，保证 parse -> to -> parse 可逆。
  */
 
-export const PROTO_URI_RE = /^(vmess|vless|ss|ssr|trojan|hysteria2?|hy2?|tuic|anytls|snell|socks5h?|socks|https?|wireguard|awg|amneziawg|ssh|mieru):\/\//im
+export const PROTO_URI_RE = /^(vmess|vless|ss|ssr|trojan|hysteria2?|hy2?|tuic|anytls|snell|socks5h?|socks|https?|wireguard|awg|amneziawg|ssh|mieru|tailscale):\/\//im
 
 /** 宽松 base64 解码：兼容 URL-safe、缺失 padding 和换行空白 */
 export function b64DecodeLoose(s: string): string {
@@ -335,6 +335,25 @@ export function parseExtraUri(uri: string): any | null {
       else proxy.port = port > 0 ? port : 443
       return proxy
     }
+    if (/^tailscale:\/\//i.test(u0)) {
+      const u = new URL(u0)
+      const q = u.searchParams
+      const ak = decodeURIComponent(u.username || '') || q.get('auth-key') || q.get('authKey') || q.get('auth_key') || ''
+      const hostRaw = u.hostname && u.hostname !== 'default' ? u.hostname : (q.get('hostname') || '')
+      const proxy: any = {
+        name: decodeURIComponent(u.hash.slice(1)) || 'tailscale-node',
+        type: 'tailscale',
+        'auth-key': ak,
+        udp: q.get('udp') !== '0' && q.get('udp') !== 'false',
+        'accept-routes': q.get('accept-routes') !== '0' && q.get('accept-routes') !== 'false'
+      }
+      if (hostRaw) proxy.hostname = hostRaw
+      const ex = q.get('exit-node') || q.get('exitNode'); if (ex) proxy['exit-node'] = ex
+      const ctl = q.get('control-url') || q.get('controlUrl'); if (ctl) proxy['control-url'] = ctl
+      if (q.get('ephemeral') === '1' || q.get('ephemeral') === 'true') proxy.ephemeral = true
+      if (q.get('exit-node-allow-lan-access') === '1' || q.get('exitNodeAllowLanAccess') === '1') proxy['exit-node-allow-lan-access'] = true
+      return proxy
+    }
     if (/^ssh:\/\//i.test(u0)) {
       const u = new URL(u0)
       const proxy: any = {
@@ -421,7 +440,7 @@ export function parseExtraUri(uri: string): any | null {
 }
 
 export function toExtraUri(p: any): string {
-  if (!p || !p.server) return ''
+  if (!p || (!p.server && p.type !== 'tailscale')) return ''
   const name = encodeURIComponent(p.name || '')
   if (p.type === 'hysteria') {
     if (!p['auth-str']) return ''
@@ -524,6 +543,20 @@ export function toExtraUri(p: any): string {
     const auth = encodeURIComponent(p.username || '') + ':' + encodeURIComponent(p.password || '')
     const hostPort = p['port-range'] ? p.server : (p.server + ':' + (p.port || 443))
     return 'mieru://' + auth + '@' + hostPort + '?' + q.toString() + '#' + name
+  }
+  if (p.type === 'tailscale') {
+    const ak = String(p['auth-key'] || '').trim()
+    if (!ak) return ''
+    const host = String(p.hostname || '').trim() || 'default'
+    const q = new URLSearchParams()
+    const ex = String(p['exit-node'] || '').trim(); if (ex) q.set('exit-node', ex)
+    const ctl = String(p['control-url'] || '').trim(); if (ctl) q.set('control-url', ctl)
+    if (p['accept-routes'] === false) q.set('accept-routes', '0')
+    if (p['exit-node-allow-lan-access'] === true) q.set('exit-node-allow-lan-access', '1')
+    if (p.ephemeral === true) q.set('ephemeral', '1')
+    if (p.udp === false) q.set('udp', '0')
+    const qs = q.toString()
+    return 'tailscale://' + encodeURIComponent(ak) + '@' + host + (qs ? '?' + qs : '') + '#' + name
   }
   if (p.type === 'wireguard' || p.type === 'amneziawg') {
     const awgOpt = (p['amnezia-wg-option'] && typeof p['amnezia-wg-option'] === 'object') ? p['amnezia-wg-option'] : null

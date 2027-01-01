@@ -211,6 +211,8 @@ type NodeEditForm = {
   sni: string; sniKey: 'sni' | 'servername' | ''
   sniWarning: string; suggestedSni: string
   network: string; transport: string; portRange: string
+  tailscaleAuthKey: string; tailscaleHostname: string; tailscaleExitNode: string; tailscaleControlUrl: string
+  tailscaleAcceptRoutes: boolean; tailscaleAllowLan: boolean; tailscaleEphemeral: boolean
   tls: boolean; skipCertVerify: boolean; udp: boolean
   flags: { uuid: boolean; password: boolean; username: boolean; cipher: boolean; alterId: boolean; sni: boolean; tls: boolean; skipCertVerify: boolean; udp: boolean }
 }
@@ -366,19 +368,26 @@ async function openNodeEdit(n: any) {
     network: typeof p.network === 'string' ? p.network : '',
     transport: typeof p.transport === 'string' ? p.transport.toUpperCase() : '',
     portRange: typeof p['port-range'] === 'string' ? p['port-range'] : '',
+    tailscaleAuthKey: typeof p['auth-key'] === 'string' ? p['auth-key'] : '',
+    tailscaleHostname: typeof p.hostname === 'string' ? p.hostname : '',
+    tailscaleExitNode: typeof p['exit-node'] === 'string' ? p['exit-node'] : '',
+    tailscaleControlUrl: typeof p['control-url'] === 'string' ? p['control-url'] : '',
+    tailscaleAcceptRoutes: p['accept-routes'] === undefined ? true : !!p['accept-routes'],
+    tailscaleAllowLan: !!p['exit-node-allow-lan-access'],
+    tailscaleEphemeral: !!p.ephemeral,
     tls: !!p.tls,
     skipCertVerify: !!p['skip-cert-verify'],
-    udp: !!p.udp,
+    udp: type === 'tailscale' ? p.udp !== false : !!p.udp,
     flags: {
-      uuid: typeof p.uuid === 'string' || ['vmess', 'vless'].includes(type),
-      password: typeof p.password === 'string' || ['trojan', 'ss', 'ssr', 'hysteria', 'hysteria2', 'tuic', 'snell', 'anytls', 'socks5', 'http', 'mieru'].includes(type),
-      username: typeof p.username === 'string' || ['socks5', 'http', 'mieru'].includes(type),
-      cipher: typeof p.cipher === 'string' || ['ss', 'ssr', 'vmess'].includes(type),
-      alterId: p.alterId !== undefined || type === 'vmess',
-      sni: !!sniKey || !!sniWarning,
-      tls: 'tls' in p || !!sniKey,
-      skipCertVerify: 'skip-cert-verify' in p,
-      udp: 'udp' in p
+      uuid: type !== 'tailscale' && (typeof p.uuid === 'string' || ['vmess', 'vless'].includes(type)),
+      password: type !== 'tailscale' && (typeof p.password === 'string' || ['trojan', 'ss', 'ssr', 'hysteria', 'hysteria2', 'tuic', 'snell', 'anytls', 'socks5', 'http', 'mieru'].includes(type)),
+      username: type !== 'tailscale' && (typeof p.username === 'string' || ['socks5', 'http', 'mieru'].includes(type)),
+      cipher: type !== 'tailscale' && (typeof p.cipher === 'string' || ['ss', 'ssr', 'vmess'].includes(type)),
+      alterId: type !== 'tailscale' && (p.alterId !== undefined || type === 'vmess'),
+      sni: type !== 'tailscale' && (!!sniKey || !!sniWarning),
+      tls: type !== 'tailscale' && ('tls' in p || !!sniKey),
+      skipCertVerify: type !== 'tailscale' && 'skip-cert-verify' in p,
+      udp: type !== 'tailscale' && 'udp' in p
     }
   }
   editError.value = ''
@@ -402,8 +411,31 @@ async function saveEdit() {
   editError.value = ''
   if (!f.name.trim()) { editError.value = '节点名称不能为空'; return }
   const isZeroTier = f.type === 'zerotier'
+  const isTailscale = f.type === 'tailscale'
   const patch: Record<string, any> = { name: f.name.trim() }
-  if (isZeroTier) {
+  if (isTailscale) {
+    const ak = f.tailscaleAuthKey.trim()
+    if (ak.length < 8 || ak.length > 512 || /\s/.test(ak)) { editError.value = 'Tailscale Auth Key 不能为空且不能包含空白'; return }
+    const host = f.tailscaleHostname.trim()
+    if (host && !/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(host)) { editError.value = 'Tailscale Hostname 只能包含字母、数字和连字符'; return }
+    const ex = f.tailscaleExitNode.trim()
+    if (ex.length > 253 || /\s/.test(ex)) { editError.value = 'Tailscale Exit Node 格式不正确'; return }
+    const ctl = f.tailscaleControlUrl.trim()
+    if (ctl) {
+      try {
+        const u = new URL(ctl)
+        if ((u.protocol !== 'http:' && u.protocol !== 'https:') || !u.hostname) throw new Error('bad')
+      } catch { editError.value = 'Tailscale Control URL 必须是 http(s) 地址'; return }
+    }
+    patch['auth-key'] = ak
+    patch.hostname = host
+    patch['exit-node'] = ex
+    patch['control-url'] = ctl
+    patch['accept-routes'] = !!f.tailscaleAcceptRoutes
+    patch['exit-node-allow-lan-access'] = !!f.tailscaleAllowLan
+    patch.ephemeral = !!f.tailscaleEphemeral
+    patch.udp = !!f.udp
+  } else if (isZeroTier) {
     const net = f.network.trim().toLowerCase()
     if (!/^[0-9a-f]{16}$/.test(net)) { editError.value = 'ZeroTier Network ID 必须是 16 位十六进制'; return }
     patch.network = net
@@ -780,9 +812,25 @@ onMounted(async () => {
       <div class="edit-block-title">基础信息</div>
       <label class="edit-field"><span>节点名称</span><input class="field" v-model="editForm.name" placeholder="节点名称" aria-label="节点名称" /></label>
       <label v-if="editForm.type === 'zerotier'" class="edit-field"><span>Network ID</span><input class="field" v-model="editForm.network" placeholder="16 位十六进制 Network ID" aria-label="ZeroTier Network ID" autocomplete="off" spellcheck="false" /></label>
-      <div v-else class="edit-two">
+      <div v-else-if="editForm.type !== 'tailscale'" class="edit-two">
         <label class="edit-field"><span>服务器地址</span><input class="field" v-model="editForm.server" placeholder="服务器地址" aria-label="服务器地址" autocomplete="off" spellcheck="false" /></label>
         <label class="edit-field edit-port"><span>端口</span><input class="field" type="number" v-model.number="editForm.port" placeholder="端口" aria-label="端口" /></label>
+      </div>
+    </div>
+
+    <div v-if="editForm.type === 'tailscale'" class="edit-block">
+      <div class="edit-block-title">Tailscale</div>
+      <label class="edit-field"><span>Auth Key</span><input class="field" type="password" v-model="editForm.tailscaleAuthKey" placeholder="tskey-auth-…" aria-label="Tailscale Auth Key" autocomplete="off" spellcheck="false" /></label>
+      <div class="edit-two">
+        <label class="edit-field"><span>Hostname（可选）</span><input class="field" v-model="editForm.tailscaleHostname" placeholder="留空自动生成" aria-label="Tailscale Hostname" autocomplete="off" spellcheck="false" /></label>
+        <label class="edit-field"><span>Exit Node（可选）</span><input class="field" v-model="editForm.tailscaleExitNode" placeholder="例如 nas-1" aria-label="Tailscale Exit Node" autocomplete="off" spellcheck="false" /></label>
+      </div>
+      <label class="edit-field"><span>Control URL（可选）</span><input class="field" v-model="editForm.tailscaleControlUrl" placeholder="https://controlplane.tailscale.com" aria-label="Tailscale Control URL" autocomplete="off" spellcheck="false" /></label>
+      <div class="edit-switches">
+        <label class="edit-switch"><input type="checkbox" v-model="editForm.tailscaleAcceptRoutes" aria-label="接受子网路由" /><span>接受子网路由</span></label>
+        <label class="edit-switch"><input type="checkbox" v-model="editForm.tailscaleAllowLan" aria-label="允许访问 Exit Node 局域网" /><span>允许访问 Exit Node 局域网</span></label>
+        <label class="edit-switch"><input type="checkbox" v-model="editForm.tailscaleEphemeral" aria-label="临时设备" /><span>临时设备</span></label>
+        <label class="edit-switch"><input type="checkbox" v-model="editForm.udp" aria-label="启用 UDP" /><span>启用 UDP</span></label>
       </div>
     </div>
 

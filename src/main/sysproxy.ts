@@ -439,11 +439,11 @@ export function normalizeBaselineSnapshot(snap: SvcState[], ourPort = DEFAULT_MI
     for (const k of KEYS) {
       const cur = out[k]
       const isStale = isLoopbackProxyHost(cur.server) && staleTargets.has(normHost(cur.server) + ':' + Number(cur.port || 0))
-      // 关闭状态下仍残留的本机代理配置（如 v2rayN 的 127.0.0.1:10808）也归一化为空白：
-      // 否则退出还原时 networksetup -setwebproxy 会自动启用该地址一瞬间，导致网络瞬断；
-      // 远端代理配置不动，用户显式启用的本机代理（可能仍在监听）也保留由护栏判定。
-      const disabledLocal = !cur.enabled && isLoopbackProxyHost(cur.server)
-      if (isOwnProxyState(cur, ourPort) || isStale || disabledLocal) out[k] = { enabled: false, server: '', port: 0 }
+      // 任何本机回环代理（无论是本应用端口、关闭残留，还是 v2rayN 等留下的 127.0.0.1:10808）都不作为退出基线还原：
+      // 这些端口退出时往往已无人监听，还原过去会把整机网络导向死端口；退出统一关闭并清空。
+      // 远端公司代理配置（非回环地址）仍原样保留并还原。
+      const localLoopback = isLoopbackProxyHost(cur.server)
+      if (isOwnProxyState(cur, ourPort) || isStale || localLoopback) out[k] = { enabled: false, server: '', port: 0 }
     }
     // GNOME mode=manual 但三协议已全部归一化为关闭时，基线应落回 none，避免还原出一个“manual 但空代理”
     if (out.mode === 'manual' && !KEYS.some((k) => out[k].enabled)) out.mode = 'none'
@@ -467,7 +467,8 @@ async function restoreProto(svc: string, k: 'http' | 'https' | 'socks', st: Prot
 }
 
 /**
- * 关闭系统代理 / 启动对账：精确还原用户原有设置（开关 + 地址 + 端口）。
+ * 关闭系统代理 / 启动对账：关闭并清空本应用设置的系统代理，退出后绝不还原失效的本机回环代理。
+ * 远端代理（公司代理等非回环地址）才按快照还原；任何 127.0.0.1/localhost/::1 快照一律清空。
  *
  * 安全约束：
  * 1) 快照里没有的当前网络服务：只清掉指向本应用端口的残留，不碰其他程序；

@@ -12,9 +12,9 @@
 | TUN 模式 | ✅（macOS 真机验收） | `native/helperd.c`、`src/main/persistent-helper.ts`、`native/shell/Engine.swift` | 持久化 root 特权助手（一次授权后免密启停），pf 断网保护与系统代理漂移自愈；关闭 TUN 自动恢复进入 TUN 前的系统代理选择；mihomo 支持 mixed / mips / gVisor / system 四种 TUN 网络栈；高负载下瞬时控制器超时不误撤系统代理。Windows / Linux 代码保留，安装包待真机验收 |
 | 系统代理防漂移 | ✅ | `native/shell/Support.swift`、`Engine.swift`、`src/main/sysproxy.ts` | 启动前快照原代理、退出还原、外部覆盖保护，异常退出自动还原网络；Windows 走注册表 / WinINET，Linux 走 GNOME gsettings |
 | 订阅更新与筛选 | ✅ | `src/main/subscription.ts`、`src/main/streams.ts`、`src/worker/index.ts`（list-nodes） | 代理优先抓取、失败回退直连、退避重试、正则筛选、节点排序；原生壳未连接时也能浏览已导入节点，导入后首页 / 节点页立即刷新，点击自动连接并切换 |
-| 单节点详情与编辑 | ✅ | `native/shell/AppUI.swift`、`native/shell/Engine.swift`、`src/worker/index.ts`（node-detail / node-update）、`src/main/node-edit.ts` | 原生详情卡片随侧边栏展开/收起自适应居中或底部形态；可编辑名称、服务器、端口、UUID/密码/用户名/加密/flow/传输、SNI、TLS、跳过证书校验、UDP；写回订阅并热重载，改名同步引用；仅保留底部关闭入口；TLS 走 IP 且无 SNI 时告警并支持从节点名一键补全 SNI |
-| 订阅与单节点直接导入 | ✅ | `native/shell/AppUI.swift`（添加订阅表单）、`native/shell/Engine.swift`（import-sub --content）、`src/main/sub-ops.ts`、`src/main/subscription.ts` | 支持订阅链接、vless/vmess/trojan/ss/ssr/hysteria2/tuic 等单节点分享链接与 Base64 内容；后台自动识别类型并入库；不提供公开节点采集或节点池，节点仅来自用户主动添加的订阅与分享链接 |
-| 协议覆盖 | ✅ 主流 | mihomo / sing-box | SS / SSR / VMess / VLESS / Trojan / Hysteria2 / TUIC / AnyTLS / WireGuard / AmneziaWG / ZeroTier / Mieru / Snell / SSH 等；Mieru 支持订阅配置与 `mieru://` 分享链接解析/回写；AmneziaWG / ZeroTier / Mieru 仅 mihomo（sing-box 跳过并给出原因） |
+| 单节点详情与编辑 | ✅ | `native/shell/AppUI.swift`、`native/shell/Engine.swift`、`src/worker/index.ts`（node-detail / node-update）、`src/main/node-edit.ts`、`src/renderer/src/views/NodesView.vue` | 原生详情卡片随侧边栏展开/收起自适应居中或底部形态；可编辑名称、服务器、端口、UUID/密码/用户名/加密/flow/传输、SNI、TLS、跳过证书校验、UDP、Tailscale Auth Key/Hostname/Exit Node/Control URL 与子网路由开关；写回订阅并热重载，改名同步引用；仅保留底部关闭入口；TLS 走 IP 且无 SNI 时告警并支持从节点名一键补全 SNI；详情页可复制分享链接并生成二维码（Electron 工具箱同样支持） |
+| 订阅与单节点直接导入 | ✅ | `native/shell/AppUI.swift`（添加订阅表单）、`native/shell/Engine.swift`（import-sub --content）、`src/main/sub-ops.ts`、`src/main/subscription.ts` | 支持订阅链接、vless/vmess/trojan/ss/ssr/hysteria2/tuic/tailscale 等单节点分享链接与 Base64 内容；原生添加表单支持「从剪贴板粘贴」和「读取二维码图片」自动填入，后台自动识别类型并入库；不提供公开节点采集或节点池，节点仅来自用户主动添加的订阅与分享链接 |
+| 协议覆盖 | ✅ 主流 | mihomo / sing-box | SS / SSR / VMess / VLESS / Trojan / Hysteria2 / TUIC / AnyTLS / WireGuard / AmneziaWG / ZeroTier / Mieru / Tailscale / Snell / SSH 等；Mieru 支持订阅配置与 `mieru://` 分享链接解析/回写；Tailscale 支持 YAML `type: tailscale` 与 `tailscale://` 链接，Auth Key 校验、节点单独托管持久状态目录与稳定 hostname、节点编辑与分享二维码；AmneziaWG / ZeroTier / Mieru / Tailscale 仅 mihomo（sing-box 跳过并给出原因） |
 
 ## 二、分流与规则
 
@@ -84,13 +84,13 @@
 | 端到端加密云同步（iCloud / CloudKit） | 🚧 需 Apple 账号 | 当前不做自有云同步宣传；可用 WebDAV 加密备份自行同步 |
 | Windows / Linux 桌面版 | ⚠️ 当前 Release 未发布 | 旧安装包已下架；源码保留，待目标平台真机验收通过后再发布；Windows TUN（UAC + wintun.dll）与 Linux 系统代理仍需真机复核 |
 | Android / HarmonyOS 版 | ⛔ 未开始 | 需要独立原生工程与系统 VPN 能力，见 `docs/CROSS-PLATFORM.md` |
-| 长尾协议（Juicity / Brook 等） | ⛔ 随包内核无出站 | ZeroTier / Mieru 已接入（订阅识别、校验、mihomo 配置实测、节点编辑）；Juicity / Brook 当前随包 mihomo / sing-box 无对应出站，导入时明确提示并跳过，不伪造支持 |
+| 长尾协议（Juicity / Brook 等） | ⛔ 随包内核无出站 | ZeroTier / Mieru / Tailscale 已接入（订阅识别、校验、mihomo 配置实测、节点编辑，Tailscale 另支持分享链接与二维码）；Juicity / Brook 当前随包 mihomo / sing-box 无对应出站，导入时明确提示并跳过，不伪造支持 |
 
 ## 七、验证与质量门禁
 
 - 测试套件集中在 `tests/`，单文件独立运行，`tests/run-all.sh` 全量门禁 119 个套件（含文档一致性 `docs-consistency` 与 P0 稳定性 `p0-stability`）。
 - 隔离真机 E2E（临时 userData + 动态端口，不碰正在运行的代理）：`tests/e2e-flow-ledger.cjs`（流账本 / 体检 / MCP 闭环）、`tests/e2e-quit-cleanup.cjs`、`tests/e2e-kernel-update.cjs` 等。
-- 原生层 Swift 离线单测：`tests/native-shell-tests.swift`（76 项，含应用自更新与 release 清单/本机代理回退 19 项）；原生壳静态与集成约束：`tests/v150-native.test.cjs`。
+- 原生层 Swift 离线单测：`tests/native-shell-tests.swift`（144 项，含应用自更新与 release 清单、本机代理回退及旧快照 127.0.0.1:10808 清空 9 项）；原生壳静态与集成约束：`tests/v150-native.test.cjs`。
 - 前端国际化：`tests/i18n-full.test.cjs`（中英切换不残留未翻译文案）。
 
 ## 节点锁定

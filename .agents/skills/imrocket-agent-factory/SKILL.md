@@ -31,6 +31,7 @@ description: iMrocket 的自治迭代工作流。非平凡修复、性能优化�
 - **助手/外部进程身份校验**：原生特权助手绑定 `protocol + bin + home`，切换内核、更新内核或应用迁移后失配先重装/重启，不把新配置热载给旧内核。
 - **订阅删减先草稿校验**：worker 删除/刷新订阅时先在草稿 settings 上剪掉悬空节点引用（pinnedNode/folders/groups/proxyChains），内核预校验通过后再落盘，失败回滚订阅不误删设置。
 - **代理归属识别**：跳过本应用代理必须同时校验回环主机 + 端口；远端主机同端口也是外来冲突（`tests/sysproxy-state.test.cjs`）。
+- **退出只清本机回环，不还原死端口**：`sysproxy-snapshot.json` 里任何 `127.0.0.1` / `localhost` / `::1` 历史快照（如其他工具遗留的 `10808`）在退出/崩溃/强杀守护脚本中一律关闭并清空地址端口，只精确还原非回环远端代理；原生与 Electron 双侧同时覆盖，回归见 `tests/sysproxy-state.test.cjs`、`tests/native-shell-tests.swift` 的 legacy 10808 用例。
 - **纯逻辑先抽模块再测**：如 `src/main/node-shortlist.ts` 这类选优/筛选逻辑抽成无副作用模块，用 `tests/node-shortlist.test.cjs` 直接跑真实模块，不靠读源码字符串验收。
 
 ## 常用验证命令
