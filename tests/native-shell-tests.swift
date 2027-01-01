@@ -195,8 +195,8 @@ func writeLegacyLoopbackSnapshot() {
     let legacy: [[String: Any]] = [
         ["service": "Wi-Fi",
          "http": ["enabled": true, "server": "127.0.0.1", "port": 10808],
-         "https": ["enabled": false, "server": "", "port": 0],
-         "socks": ["enabled": false, "server": "", "port": 0]],
+         "https": ["enabled": true, "server": "127.1", "port": 10808],
+         "socks": ["enabled": true, "server": "::ffff:127.0.0.1", "port": 10808]],
         ["service": "USB 10/100/1000 LAN",
          "http": ["enabled": false, "server": "", "port": 0],
          "https": ["enabled": false, "server": "", "port": 0],
@@ -211,6 +211,12 @@ check(proxy.restore(currentPort: 7897), "restore with legacy 127.0.0.1:10808 sna
 let legacyWifi = proxy.getProxy(.http, "Wi-Fi")
 check(!legacyWifi.enabled && legacyWifi.server != "127.0.0.1" && legacyWifi.port != 10808,
       "legacy enabled loopback snapshot cleared instead of restored (got \(legacyWifi.server):\(legacyWifi.port) enabled=\(legacyWifi.enabled))")
+let legacyWifiHttps = proxy.getProxy(.https, "Wi-Fi")
+check(!legacyWifiHttps.enabled && legacyWifiHttps.port != 10808,
+      "legacy abbreviated loopback 127.1 cleared instead of restored (got \(legacyWifiHttps.server):\(legacyWifiHttps.port) enabled=\(legacyWifiHttps.enabled))")
+let legacyWifiSocks = proxy.getProxy(.socks, "Wi-Fi")
+check(!legacyWifiSocks.enabled && legacyWifiSocks.port != 10808,
+      "legacy IPv4-mapped IPv6 loopback cleared instead of restored (got \(legacyWifiSocks.server):\(legacyWifiSocks.port) enabled=\(legacyWifiSocks.enabled))")
 let legacyRemote = proxy.getProxy(.socks, "USB 10/100/1000 LAN")
 check(legacyRemote.enabled && legacyRemote.server == "proxy.other.internal" && legacyRemote.port == 1080,
       "remote corporate proxy restored while loopback cleared (got \(legacyRemote.server):\(legacyRemote.port) enabled=\(legacyRemote.enabled))")
@@ -223,6 +229,12 @@ check(legacyScriptRun.status == 0, "legacy loopback guard script exits 0")
 let legacyScriptWifi = proxy.getProxy(.http, "Wi-Fi")
 check(!legacyScriptWifi.enabled && legacyScriptWifi.server != "127.0.0.1" && legacyScriptWifi.port != 10808,
       "guard script clears legacy loopback snapshot (got \(legacyScriptWifi.server):\(legacyScriptWifi.port) enabled=\(legacyScriptWifi.enabled))")
+let legacyScriptWifiHttps = proxy.getProxy(.https, "Wi-Fi")
+check(!legacyScriptWifiHttps.enabled && legacyScriptWifiHttps.port != 10808,
+      "guard script clears abbreviated loopback 127.1 (got \(legacyScriptWifiHttps.server):\(legacyScriptWifiHttps.port))")
+let legacyScriptWifiSocks = proxy.getProxy(.socks, "Wi-Fi")
+check(!legacyScriptWifiSocks.enabled && legacyScriptWifiSocks.port != 10808,
+      "guard script clears IPv4-mapped IPv6 loopback (got \(legacyScriptWifiSocks.server):\(legacyScriptWifiSocks.port))")
 let legacyScriptRemote = proxy.getProxy(.socks, "USB 10/100/1000 LAN")
 check(legacyScriptRemote.enabled && legacyScriptRemote.server == "proxy.other.internal" && legacyScriptRemote.port == 1080,
       "guard script restores remote proxy while clearing loopback (got \(legacyScriptRemote.server):\(legacyScriptRemote.port))")

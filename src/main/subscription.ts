@@ -2609,6 +2609,41 @@ export function buildConfig(allProxies: any[], subRules: string[], settings: any
     if (fp.password) frontProxyObj.password = String(fp.password)
     for (const p of proxies) p['dialer-proxy'] = frontProxyObj.name
   }
+  // 代理链引用校验（不变量：dialer-proxy 必须指向配置里真实存在的其它节点，且不得成环）。
+  // 旧实现把 settings.proxyChains 里的目标原样写入：目标节点被删/被 filter 过滤/因实验协议剔除后
+  // 会留下悬空 dialer-proxy，mihomo 预校验直接失败导致整份配置起不来；互相指向还会形成环。
+  if (!frontProxyObj) {
+    const chainNames = new Set(proxies.map((p) => String(p.name || '')))
+    for (const p of proxies) {
+      if (p['dialer-proxy'] === undefined) continue
+      const target = String(p['dialer-proxy'] || '').trim()
+      if (!target || target === String(p.name || '') || !chainNames.has(target)) {
+        delete p['dialer-proxy']
+        continue
+      }
+      p['dialer-proxy'] = target
+    }
+    const nextHop = new Map<string, string>()
+    for (const p of proxies) if (p['dialer-proxy']) nextHop.set(String(p.name), String(p['dialer-proxy']))
+    const state = new Map<string, number>()
+    for (const start of nextHop.keys()) {
+      if (state.get(start) === 2) continue
+      const path: string[] = []
+      let cur: string | undefined = start
+      while (cur !== undefined && nextHop.has(cur) && !state.get(cur)) {
+        state.set(cur, 1)
+        path.push(cur)
+        cur = nextHop.get(cur)
+      }
+      if (cur !== undefined && state.get(cur) === 1) {
+        // 找到环：断开环上最后一条边，保留从前驱到后续节点的单向链，配置始终无环
+        const last = path[path.length - 1]
+        const owner = proxies.find((p) => String(p.name) === last)
+        if (owner) delete owner['dialer-proxy']
+      }
+      for (const n of path) state.set(n, 2)
+    }
+  }
   const cfg: any = {
     'mixed-port': settings.mixedPort || DEFAULT_MIXED_PORT,
     'external-controller': '127.0.0.1:' + (Number(settings.controllerPort) >= 1024 && Number(settings.controllerPort) <= 65535 ? Math.round(Number(settings.controllerPort)) : 9090),
@@ -3825,22 +3860,60 @@ export function buildSingboxConfig(allProxies: any[], subRules: string[], settin
   const nodeEndpoints: any[] = []
   const nodeNames: string[] = []
   const nodeNameSet = new Set<string>()
+  // 两阶段映射：先确定真正能生成出站的节点，再校验 detour 目标。
+  // 旧实现在生成单个节点时只检查目标名在 proxies 里存在：若目标是 ssr/tailscale 等 sing-box 不支持的协议，
+  // 目标不会生成出站却仍被写成 detour，sing-box 预校验失败导致整个内核起不来。
+  const mapped: Array<{ p: any; res: { outbound?: any; endpoint?: any; reason?: string }; ob: any }> = []
+  const mappedTags = new Set<string>()
   for (const p of proxies) {
-    let detour: string | undefined
-    const via = String(p['dialer-proxy'] || '').trim()
-    if (via) {
-      if (via === frontTag) detour = frontTag
-      else if (proxies.some((x) => x.name === via)) detour = via
-      else report.notes.push('节点「' + p.name + '」的代理链目标「' + via + '」不存在，已忽略 detour')
-    }
-    const res = mihomoProxyToSingboxOutbound(p, detour)
+    const res = mihomoProxyToSingboxOutbound(p)
     const ob = res.outbound || res.endpoint
     if (!ob) {
       report.unsupportedProxies.push({ name: String(p.name || ''), type: String(p.type || ''), reason: res.reason || '未映射' })
       continue
     }
-    if (res.endpoint) nodeEndpoints.push(res.endpoint)
-    else nodeOutbounds.push(res.outbound)
+    mapped.push({ p, res, ob })
+    mappedTags.add(String(ob.tag || ''))
+  }
+  const outboundByTag = new Map<string, any>()
+  for (const item of mapped) outboundByTag.set(String(item.ob.tag || ''), item.ob)
+  for (const { p, res } of mapped) {
+    const ob = res.outbound || res.endpoint
+    let detour: string | undefined
+    const via = String(p['dialer-proxy'] || '').trim()
+    if (via) {
+      if (via === frontTag) detour = frontTag
+      else if (via === String(p.name || '')) detour = undefined
+      else if (mappedTags.has(via)) detour = via
+      else report.notes.push('节点「' + p.name + '」的代理链目标「' + via + '」不存在或不被 sing-box 支持，已忽略 detour')
+    }
+    if (detour) ob.detour = detour
+  }
+  // 代理链不得成环（A→B→A 会被内核拒绝）；按确定性顺序断开环上最后一条边。
+  const detourNext = new Map<string, string>()
+  for (const { ob } of mapped) {
+    if (ob.detour && ob.detour !== frontTag) detourNext.set(String(ob.tag), String(ob.detour))
+  }
+  const chainState = new Map<string, number>()
+  for (const start of detourNext.keys()) {
+    if (chainState.get(start) === 2) continue
+    const path: string[] = []
+    let cur: string | undefined = start
+    while (cur !== undefined && detourNext.has(cur) && !chainState.get(cur)) {
+      chainState.set(cur, 1)
+      path.push(cur)
+      cur = detourNext.get(cur)
+    }
+    if (cur !== undefined && chainState.get(cur) === 1) {
+      const last = path[path.length - 1]
+      const owner = outboundByTag.get(last)
+      if (owner) delete owner.detour
+    }
+    for (const n of path) chainState.set(n, 2)
+  }
+  for (const { res, ob } of mapped) {
+    if (res.endpoint) nodeEndpoints.push(ob)
+    else nodeOutbounds.push(ob)
     nodeNames.push(ob.tag)
     nodeNameSet.add(ob.tag)
   }

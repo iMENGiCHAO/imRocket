@@ -2,6 +2,16 @@
 
 > 说明：下方更早版本记录中的旧节点池 / 采集源 / `free-pool` 条目均为历史记录，相关能力已在 2027-01-01 移除，当前版本不再提供。
 
+## 2027-01-01 — v2.0.12 工程加固：代理链与回环地址不变量、性质测试、热点基准
+
+- **系统代理回环识别补齐（JS + 原生）**：`isLoopbackProxyHost` 支持 `127/8` 简写（如 `127.1`）、`localhost` / `*.localhost`、IPv6 环回任意展开（如 `0:0:0:0:0:0:0:1`、`0::1`）以及 IPv4 映射/兼容形式（`::ffff:127.0.0.1`、`::ffff:7f00:1`）；`isOwnProxyState` 复用同一判定。原生 `native/shell/Support.swift` 同步这套判定，`isOwn` / `isOwnAnyPort` / 非启用态归一化均复用，退出/崩溃/强杀还原不会把非标准写法的回环地址当作远端代理写回死端口。
+- **代理链悬空与成环修复**：`buildConfig` 在最终保留节点集合上校验 `dialer-proxy` 目标存在且非自引用，并用三色标记断开有向环；`buildSingboxConfig` 改为先无 detour 映射得到真实出站 tag 集合，再校验 `detour` 存在/非自引用并断环，修复上游节点为 sing-box 不支持协议（如 ssr、tailscale）时写出悬空 `detour` 的问题，同时将逐节点线性 `.some` 查找改为 O(1) 查表。
+- **智能选优短名单去重与解析预计算**：`shortlistPickCandidates` 输入含重名时先保序去重，不再让同一节点重复占测速名额；速度标注解析预计算一次并对不含 `/s` 的节点名做快速返回。
+- **性质测试固化**：新增 `tests/property-invariants.test.cjs`（13 组性质、1,540 个固定种子随机/边界用例），覆盖回环分类、快照归一化幂等、`isOwnProxyState` 一致性、Windows ProxyServer 编解码往返、短名单、悬空引用剪枝、mihomo/sing-box 配置引用完整与无环、Shadowsocks 分享 URI 往返、解析器不抛异常、规则幂等与订阅筛选子集；已加入 `tests/run-all.sh`。原生 `tests/native-shell-tests.swift` 新增 4 项 `127.1` 与 `::ffff:127.0.0.1` 快照还原/守护脚本断言。
+- **性能基准**：新增 `scripts/bench-core-hotpaths.cjs`，同机相邻对比记录在 `docs/PERFORMANCE.md` 第 5 节。5000 节点链式 sing-box 配置生成由 `3237.99ms` 降至 `315.49ms`（约 10.3×，复杂度由 O(n²) 降为 O(n)）；20,000 节点短名单单次耗时由 `56.09ms` 降至 `38.02ms`。其余热路径在极高宿主负载下噪声较大，未宣称稳定提升；全应用 100× 与“删除一半代码且不破坏功能”未作为事实承诺，避免凑指标破坏功能。
+- **不变量文档**：新增 `docs/INVARIANTS.md`，给出 I1–I6 的不变量形式、证明思路、本轮反例与验证方式，并注明并发 I/O 由集成测试覆盖、未引入 TLA+/Lean，不宣称全仓完全形式化。
+- **验证**：`npm run typecheck` rc=0、`npm run lint` rc=0；`node tests/property-invariants.test.cjs` PASS=13 FAIL=0；`node tests/v150-native.test.cjs` PASS=69 FAIL=0（含 Swift 原生离线单测）；全量 `bash tests/run-all.sh` → `SUITES_FAILED=0 ASSERT_TOTAL=2228`。
+
 ## 2027-01-01 — v2.0.12 协议与导入分享补强、退出清空系统代理（杜绝整机断网）
 
 - **Tailscale 节点全链路**：订阅/单节点解析白名单加入 `tailscale://`，规范化并校验字段（auth-key、exit-node、state-dir、hostname 等），应用托管持久 `state-dir`（`<userData>/tailscale/<哈希前缀>`）并生成缺省 hostname；分享协议支持 `tailscale://` 双向解析/生成；节点编辑支持 Tailscale 分支并禁止改写托管 `state-dir`；sing-box 内核给出明确的跳过原因；worker `node-detail` 与原生壳节点详情返回分享 URI；原生与 Electron 节点表单同步加入 Tailscale 字段。

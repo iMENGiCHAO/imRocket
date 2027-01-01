@@ -85,3 +85,12 @@
 - **真机退出实测**：启动新版 `coreRunning=true, sysProxyActive=true`，系统代理指向 `127.0.0.1:7897`；注入旧版启用态 `127.0.0.1:10808` 快照后 `/quit`，原生壳与内核约 5s 内退出；`scutil --proxy` 三项 Enable 全 0 且无地址残留，直连 `curl --no-proxy '*' https://www.baidu.com/` 返回 200；`sysproxy-snapshot.json` / `sysproxy-restore.sh` 清理完毕。
 - **文档与规则**：`README.md`、`docs/FEATURE-MATRIX.md`、`docs/USER-GUIDE.md` 已补 Tailscale 与二维码说明并修正章节顺序；`.agents/skills/imrocket-iteration/SKILL.md` 与 `imrocket-agent-factory/SKILL.md` 固化「退出只清空本机回环代理、绝不还原死端口」约束与门禁。
 
+
+## 8. 工程加固复验：不变量、性质测试与热点基准（2027-01-01）
+
+- **修复内容**：系统代理回环识别补全 `127/8` 简写、`localhost` 子域、IPv6 任意展开与 IPv4 映射/兼容形式，JS `isOwnProxyState` 与原生 `Support.swift` 的 `isOwn` / `isOwnAnyPort` / 快照归一化统一复用；`buildConfig` 的 `dialer-proxy` 增加存在性、自引用与成环校验；`buildSingboxConfig` 先映射真实出站 tag 再校验 `detour` 并断环，修复不支持协议节点导致悬空 detour，同时将线性 `.some` 改为 O(1) 查表；`shortlistPickCandidates` 对重名输入保序去重并预计算速度标注。
+- **性质测试与不变量文档**：新增 `tests/property-invariants.test.cjs`（13 组、1,540 个固定种子用例，已加入 `tests/run-all.sh`）与 `docs/INVARIANTS.md`（I1–I6 的不变量形式、证明思路、本轮反例与边界）；`tests/native-shell-tests.swift` 新增 4 项 `127.1` / `::ffff:127.0.0.1` 快照还原与守护脚本断言。
+- **性能基准**：新增 `scripts/bench-core-hotpaths.cjs`，实测记录见 `docs/PERFORMANCE.md` 第 5 节：5,000 节点链式 sing-box 配置生成 `3237.99ms → 315.49ms`（约 10.3×，O(n²) → O(n)）；20,000 节点短名单 `56.09ms → 38.02ms/call`；不对全应用作 100× 承诺。
+- **门禁**：`npm run typecheck` rc=0、`npm run lint` rc=0；`node tests/property-invariants.test.cjs` PASS=13 FAIL=0；`node tests/v150-native.test.cjs` PASS=69 FAIL=0（含 Swift 原生离线单测 148 项）；全量 `bash tests/run-all.sh` → `SUITES_FAILED=0 ASSERT_TOTAL=2228`（127 个套件，0 失败）。
+- **范围边界**：本轮没有删除一半代码（会破坏现有功能，未为凑指标删代码），没有引入 TLA+/Lean 全仓形式化；历史 bug 仍由既有 127 个套件回归覆盖，新增性质测试覆盖 I1–I6 六类高风险不变量；并发 I/O 与外部命令由集成测试覆盖（详见 `docs/INVARIANTS.md` 第 7 节）。
+- **构建与发布**：重新编译原生壳与 worker、打包 Universal DMG 并覆盖安装 `/Applications/iMrocket.app`：DMG `dist/iMrocket-2.0.12-universal.dmg`（348629811 B，sha256 `cdc4271b28918b280acf342117ec37010cedbba4c5b6167851559a454da78690`）；安装包原生壳 sha256 `f1dad50508c77318054062d7baacb9a31b3f8c8587ee5a83bf14f7e71ec58d55`、worker sha256 `e2e7b4a6666fc55f80488cf04b1438faf0ac5d6995e1e6f87e172af54a09bdc5`；提交推送 `main` 并更新 `v2.0.12` 标签/Release 资产与 `latest.json`。

@@ -1033,14 +1033,67 @@ final class SysProxyManager {
 
     func isOwn(_ st: State, _ port: Int) -> Bool {
         guard st.enabled else { return false }
-        let s = st.server.lowercased()
-        return (s == "127.0.0.1" || s == "localhost") && st.port == port
+        return isLoopbackHost(st.server) && st.port == port
+    }
+
+    /// 与 JS 侧 isLoopbackProxyHost 对齐：覆盖 127/8 简写、localhost 子域、IPv6 展开/映射写法。
+    private func parseIPv6Hextets(_ raw: String) -> [Int]? {
+        var h = raw.lowercased()
+        if let pct = h.firstIndex(of: "%") { h = String(h[..<pct]) }
+        guard h.contains(":") else { return nil }
+        let halves = h.components(separatedBy: "::")
+        guard halves.count <= 2 else { return nil }
+        func parseSide(_ side: String) -> [Int]? {
+            if side.isEmpty { return [] }
+            var out: [Int] = []
+            for part in side.split(separator: ":", omittingEmptySubsequences: false) {
+                let p = String(part)
+                if p.contains(".") {
+                    let v4 = p.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+                    guard v4.count == 4,
+                          v4.allSatisfy({ !$0.isEmpty && $0.count <= 3 && $0.allSatisfy({ $0.isNumber }) && (Int($0) ?? 999) <= 255 }) else { return nil }
+                    out.append(((Int(v4[0]) ?? 0) << 8) | (Int(v4[1]) ?? 0))
+                    out.append(((Int(v4[2]) ?? 0) << 8) | (Int(v4[3]) ?? 0))
+                } else {
+                    guard (1...4).contains(p.count), let v = Int(p, radix: 16) else { return nil }
+                    out.append(v)
+                }
+            }
+            return out
+        }
+        guard let left = parseSide(halves[0]) else { return nil }
+        let right: [Int]
+        if halves.count == 2 {
+            guard let r = parseSide(halves[1]) else { return nil }
+            right = r
+        } else {
+            right = []
+        }
+        let missing = 8 - left.count - right.count
+        if halves.count == 2 {
+            guard missing >= 0 else { return nil }
+        } else {
+            guard missing == 0 else { return nil }
+        }
+        return left + Array(repeating: 0, count: missing) + right
     }
 
     private func isLoopbackHost(_ raw: String) -> Bool {
-        let s = raw.trimmingCharacters(in: .whitespaces).lowercased()
-            .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-        return s == "127.0.0.1" || s == "localhost" || s == "::1"
+        var s = raw.trimmingCharacters(in: .whitespaces).lowercased()
+        if s.hasPrefix("[") && s.hasSuffix("]") { s = String(s.dropFirst().dropLast()) }
+        if s.isEmpty { return false }
+        if s == "localhost" || s.hasSuffix(".localhost") { return true }
+        let parts = s.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+        if (1...4).contains(parts.count),
+           parts.allSatisfy({ !$0.isEmpty && $0.count <= 3 && $0.allSatisfy({ $0.isNumber }) && (Int($0) ?? 999) <= 255 }),
+           let first = Int(parts[0]), first == 127 {
+            return true
+        }
+        guard let h = parseIPv6Hextets(s), h.count == 8 else { return false }
+        if h[0..<7].allSatisfy({ $0 == 0 }) && h[7] == 1 { return true }
+        if h[0..<5].allSatisfy({ $0 == 0 }) && h[5] == 0xffff && ((h[6] >> 8) & 255) == 127 { return true }
+        if h[0..<6].allSatisfy({ $0 == 0 }) && ((h[6] >> 8) & 255) == 127 { return true }
+        return false
     }
 
     private func isLoopback(_ st: State) -> Bool {
@@ -1050,15 +1103,14 @@ final class SysProxyManager {
 
     private func isOwnAnyPort(_ st: State, _ ports: Set<Int>) -> Bool {
         guard st.enabled else { return false }
-        let s = st.server.lowercased()
-        return (s == "127.0.0.1" || s == "localhost") && ports.contains(st.port)
+        return isLoopbackHost(st.server) && ports.contains(st.port)
     }
 
     private func stateDict(_ st: State) -> [String: Any] {
         var server = st.server
         var port = st.port
         // 非启用态残留的 loopback 地址归一化为空，避免还原时隐式拉起回环地址
-        let isLoop = server.lowercased() == "127.0.0.1" || server.lowercased() == "localhost"
+        let isLoop = isLoopbackHost(server)
         if isLoop && !st.enabled {
             server = ""
             port = 0

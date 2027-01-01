@@ -88,9 +88,9 @@
 
 ## 七、验证与质量门禁
 
-- 测试套件集中在 `tests/`，单文件独立运行，`tests/run-all.sh` 全量门禁 119 个套件（含文档一致性 `docs-consistency` 与 P0 稳定性 `p0-stability`）。
+- 测试套件集中在 `tests/`，单文件独立运行，`tests/run-all.sh` 全量门禁 127 个套件（含文档一致性 `docs-consistency` 与 P0 稳定性 `p0-stability`）。
 - 隔离真机 E2E（临时 userData + 动态端口，不碰正在运行的代理）：`tests/e2e-flow-ledger.cjs`（流账本 / 体检 / MCP 闭环）、`tests/e2e-quit-cleanup.cjs`、`tests/e2e-kernel-update.cjs` 等。
-- 原生层 Swift 离线单测：`tests/native-shell-tests.swift`（144 项，含应用自更新与 release 清单、本机代理回退及旧快照 127.0.0.1:10808 清空 9 项）；原生壳静态与集成约束：`tests/v150-native.test.cjs`。
+- 原生层 Swift 离线单测：`tests/native-shell-tests.swift`（148 项，含应用自更新与 release 清单、本机代理回退及旧快照 127.0.0.1:10808 清空 9 项）；原生壳静态与集成约束：`tests/v150-native.test.cjs`。
 - 前端国际化：`tests/i18n-full.test.cjs`（中英切换不残留未翻译文案）。
 
 ## 节点锁定

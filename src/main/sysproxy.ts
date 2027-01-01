@@ -411,8 +411,7 @@ export async function applyProxyAll(port: number, server = '127.0.0.1'): Promise
 /** 是否为指向本应用混合端口的本机代理（含已关闭但字段仍残留的旧配置） */
 export function isOwnProxyState(p: ProtoState | undefined, ourPort: number): boolean {
   if (!p || !ourPort || p.port !== ourPort) return false
-  const host = String(p.server || '').trim().toLowerCase().replace(/^\[|\]$/g, '')
-  return host === '127.0.0.1' || host === 'localhost' || host === '::1'
+  return isLoopbackProxyHost(p.server)
 }
 
 /**
@@ -613,9 +612,56 @@ export interface ForeignProxyScan {
 }
 
 /** 是否指向本机回环地址（localhost / 127.x / ::1） */
+function parseIpv6Hextets(raw: string): number[] | null {
+  let h = String(raw || '').toLowerCase()
+  const zone = h.indexOf('%')
+  if (zone >= 0) h = h.slice(0, zone)
+  if (h.indexOf(':') < 0) return null
+  const halves = h.split('::')
+  if (halves.length > 2) return null
+  const parseSide = (side: string): number[] | null => {
+    if (!side) return []
+    const out: number[] = []
+    for (const part of side.split(':')) {
+      if (part.includes('.')) {
+        const v4 = part.split('.')
+        if (v4.length !== 4 || !v4.every((x) => /^\d{1,3}$/.test(x) && Number(x) <= 255)) return null
+        out.push((Number(v4[0]) << 8) | Number(v4[1]), (Number(v4[2]) << 8) | Number(v4[3]))
+      } else {
+        if (!/^[0-9a-f]{1,4}$/.test(part)) return null
+        out.push(parseInt(part, 16))
+      }
+    }
+    return out
+  }
+  const left = parseSide(halves[0])
+  const right = halves.length === 2 ? parseSide(halves[1]) : []
+  if (!left || !right) return null
+  const missing = 8 - left.length - right.length
+  if (halves.length === 2 ? missing < 0 : missing !== 0) return null
+  return [...left, ...new Array(missing).fill(0), ...right]
+}
+
+/**
+ * 判断代理主机是否为本机回环地址（退出还原时必须清空，绝不能把系统代理指向这里）。
+ * 覆盖 IPv4 127/8（含 127.1 与补零写法）、localhost / *.localhost、IPv6 ::1 任意展开写法
+ * 以及 IPv4 映射/兼容形式（::ffff:127.0.0.1、::7f00:1）。
+ */
 export function isLoopbackProxyHost(server: string): boolean {
-  const host = String(server || '').trim().toLowerCase().replace(/^\[|\]$/g, '')
-  return host === 'localhost' || host === '::1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)
+  let host = String(server || '').trim().toLowerCase()
+  if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1)
+  if (!host) return false
+  if (host === 'localhost' || host.endsWith('.localhost')) return true
+  const v4 = host.split('.')
+  if (v4.length >= 1 && v4.length <= 4 && v4.every((p) => /^\d{1,3}$/.test(p) && Number(p) <= 255)) {
+    if (v4[0] === '127') return true
+  }
+  const h = parseIpv6Hextets(host)
+  if (!h) return false
+  if (h.slice(0, 7).every((x) => x === 0) && h[7] === 1) return true
+  if (h.slice(0, 5).every((x) => x === 0) && h[5] === 0xffff && ((h[6] >> 8) & 255) === 127) return true
+  if (h.slice(0, 6).every((x) => x === 0) && ((h[6] >> 8) & 255) === 127) return true
+  return false
 }
 
 /** 探测本机端口是否有程序监听（用于区分「另一个代理软件正在用」与「死代理残留」） */
