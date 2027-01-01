@@ -47,6 +47,13 @@ ok(/全部订阅 · 当前有网速/.test(ui) && /节点页只做一件事/.test
 ok(!/groupCard\(/.test(ui) && !/shownGroups/.test(ui), '节点页已移除分组卡片与分组折叠状态')
 ok(/onDetailNode/.test(ui) && /查看与编辑节点详情/.test(ui), '订阅展开明细提供节点详情/编辑入口')
 ok(/pickDelayCache\.filter \{ cacheNow - \$0\.value\.1 < 600 \}/.test(eng), '节点页分组数据优先使用 10 分钟内实测延迟')
+// F. 首页视觉与信息层级：当前节点卡 + 运行概览数据，不重新堆节点列表；紧凑/宽屏避免双套模式选择器
+ok(/@Published var uiCurrentDelay = 0/.test(eng) && /publishCurrentDelay\(d\)/.test(eng) && /publishCurrentDelay\(0\)/.test(eng), '首页当前节点延迟来自实测并在切换节点时清零')
+ok(/private var connectionCard/.test(ui) && /private var currentNodeCard/.test(ui) && /SectionHeaderX\(title: "运行概览"/.test(ui), '首页包含连接主卡、当前节点卡与运行概览')
+ok(/if !wideMode \{\s*\/\/ 紧凑模式没有顶部工具栏模式切换/.test(ui), '宽屏由顶部工具栏切换路由模式，首页不重复渲染第二套模式选择器')
+ok(ui.includes('private var metaText: some View') && ui.includes('最快 \\(best!) ms'), '节点页摘要展示有效节点数与最快延迟')
+ok(/Text\(isExpanded \? "收起" : "展开"\)/.test(ui), '订阅卡片提供明确的展开/收起文字入口')
+ok(ui.includes('private var totalSubNodeCount: Int') && ui.includes('共 \\(subs.count) 个订阅 · \\(totalSubNodeCount) 个节点'), '订阅页头部汇总订阅与节点总数')
 
 console.log(`PASS=${pass} FAIL=${fail}`)
 process.exit(fail ? 1 : 0)

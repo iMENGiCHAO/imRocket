@@ -132,6 +132,7 @@ final class NativeEngine: NSObject, ObservableObject {
     @Published var uiCoreVersion = ""
     @Published var uiMode = "rule"
     @Published var uiCurrentNode = ""
+    @Published var uiCurrentDelay = 0
     @Published var uiPinnedNode = ""
     @Published var uiGroupNow = "PROXY"
     @Published var uiKernel = "mihomo"
@@ -1217,6 +1218,15 @@ final class NativeEngine: NSObject, ObservableObject {
         if self[keyPath: keyPath] != value { self[keyPath: keyPath] = value }
     }
 
+    /// 首页当前节点延迟：只在实测成功后发布，切换节点/探测失败时清零，避免展示上一个节点的过期延迟。
+    private func publishCurrentDelay(_ ms: Int) {
+        let v = max(0, ms)
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            if self.uiCurrentDelay != v { self.uiCurrentDelay = v }
+        }
+    }
+
     private func refreshUIFlags() {
         lock.lock()
         let cr = coreRunning, cp = Int(corePid), cv = coreVersion, m = mode, nd = currentNode, g = groupNow
@@ -2071,6 +2081,7 @@ final class NativeEngine: NSObject, ObservableObject {
         let pin = pinnedNodeName()
         let d = delayOf(cur, timeoutMs: 3000)
         recordNodeQuality(name: cur, delayMs: d)
+        publishCurrentDelay(d)
         let now = Date().timeIntervalSince1970
         let smart = smartPickEnabled()
         if d > 0 {
@@ -3627,6 +3638,7 @@ final class NativeEngine: NSObject, ObservableObject {
                     self.lock.lock(); self.currentNode = name; self.groupNow = actualGroup; self.lock.unlock()
                     self.refreshUIFlags()
                     self.notifyUI { self.uiCurrentNode = name }
+                    self.publishCurrentDelay(0)
                     AppLog.log("pinned: user selected \(name)")
                     DispatchQueue.main.async { completion?(true) }
                 }
@@ -4072,6 +4084,7 @@ final class NativeEngine: NSObject, ObservableObject {
             lastError = ""
             lock.unlock()
             notifyUI { self.uiCurrentNode = best.name }
+            publishCurrentDelay(best.delay)
             return (true, best.name, best.delay)
         }
         // 默认 simpleMode 下主组是 url-test，无法直接 PUT 选中叶子节点：
@@ -4100,6 +4113,7 @@ final class NativeEngine: NSObject, ObservableObject {
             lastError = ""
             lock.unlock()
             notifyUI { self.uiCurrentNode = best.name }
+            publishCurrentDelay(best.delay)
             return (true, best.name, best.delay)
         }
         // URLTest/Fallback 等自动测速组由内核自行切换，不再强行 PUT；展示内核实际选中的叶子节点
@@ -4107,6 +4121,7 @@ final class NativeEngine: NSObject, ObservableObject {
         let shown = actualLeaf.isEmpty ? best.name : actualLeaf
         lock.lock(); currentNode = shown; lock.unlock()
         notifyUI { self.uiCurrentNode = shown }
+        publishCurrentDelay(delays[shown] ?? best.delay)
         return (true, shown, delays[shown] ?? best.delay)
     }
 
