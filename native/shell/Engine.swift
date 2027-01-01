@@ -149,6 +149,7 @@ final class NativeEngine: NSObject, ObservableObject {
     @Published var uiKillswitchActive = false
     /// 数据修订号：订阅/配置变更并同步内核后自增，驱动首页/节点页/订阅页统一刷新，杜绝各视图缓存孤岛
     @Published var dataRevision = 0
+    @Published var uiFastestProbeDone = false
     /// 内核更新状态机（常驻原生壳内维护，切窗口/关 Studio 均不中断）：phase=idle/checking/downloading/verifying/installing/restarting/done/error
     @Published var kernelUpdateStatus: [String: Any] = ["phase": "idle", "percent": 0]
     private var kernelUpdateBusy = false
@@ -2078,15 +2079,19 @@ final class NativeEngine: NSObject, ObservableObject {
             resumeSystemProxyIfSuspended()
             // 用户已固定节点：不自动测速切换，保持出口 IP 稳定
             if !pin.isEmpty { return }
-            // 节点存活：智能选优开启时按长冷却（默认 10 分钟）重新评估；不重建配置、不全池重测
+            // 节点存活也要看“现在快不快”：30s 守卫实测延迟连续 2 次 >=900ms（或单次 >=2s）视为明显变慢，
+            // 立即缩短评估间隔并允许切换；正常节点 3 分钟复评一次，避免只靠历史测速结果卡在已限速/拥堵节点。
+            if d >= 900 { currentSlowStreak += 1 } else { currentSlowStreak = 0 }
             let pendingConfirm = !smartPickPendingNode.isEmpty
-            let interval: TimeInterval = pendingConfirm ? 60 : 600
-            let switchGap: TimeInterval = pendingConfirm ? 30 : 120
+            let slowNow = currentSlowStreak >= 2 || d >= 2000
+            let interval: TimeInterval = slowNow ? 60 : (pendingConfirm ? 60 : 180)
+            let switchGap: TimeInterval = slowNow ? 60 : (pendingConfirm ? 30 : 90)
             if smart, now - lastSmartPickAt >= interval, now - lastSwitchAt >= switchGap {
                 lastSmartPickAt = now
                 let (ok, name, ms) = pickFastestSync(autoMode: true, referenceDelay: d)
                 if ok && !name.isEmpty && name != cur {
                     lastSwitchAt = now
+                    currentSlowStreak = 0
                     AppLog.log("smart-pick: \(cur) -> \(name) (\(ms)ms)")
                 }
             }
@@ -3313,8 +3318,10 @@ final class NativeEngine: NSObject, ObservableObject {
                     let groupTypes: Set<String> = ["Selector", "URLTest", "Fallback", "LoadBalance", "Relay"]
                     // 合并全部分组叶子节点并使用实时/本会话缓存的真实延迟：首页「服务器」区按最快延迟取前 10，
                     // 不再按订阅原始顺序展示导致很慢/不可用节点占满首屏。
+                    let cacheNow = Date().timeIntervalSince1970
                     self.pickCacheLock.lock()
-                    let cachedDelays = self.pickDelayCache.mapValues { $0.0 }
+                    // 首页只展示 10 分钟内的真实实测延迟；过期缓存/历史值不再冒充“当前网速”
+                    let cachedDelays = self.pickDelayCache.filter { cacheNow - $0.value.1 < 600 }.mapValues { $0.0 }
                     self.pickCacheLock.unlock()
                     var seenLeaf = Set<String>()
                     func appendLeaf(_ n: String) {
@@ -3322,9 +3329,8 @@ final class NativeEngine: NSObject, ObservableObject {
                         let obj = dict[n] as? [String: Any] ?? [:]
                         let t = (obj["type"] as? String) ?? ""
                         if groupTypes.contains(t) || self.proxySpecialNames.contains(n) { return }
-                        let histArr = obj["history"] as? [[String: Any]] ?? []
-                        let lastDelay = histArr.last.flatMap { ($0["delay"] as? Int) ?? ($0["delay"] as? NSNumber)?.intValue } ?? cachedDelays[n]
-                        items.append(NodeItem(id: n, name: n, type: t, delay: (lastDelay ?? 0) > 0 ? lastDelay : nil, isCurrent: n == current))
+                        let fresh = cachedDelays[n]
+                        items.append(NodeItem(id: n, name: n, type: t, delay: (fresh ?? 0) > 0 ? fresh : nil, isCurrent: n == current))
                     }
                     for n in all { appendLeaf(n) }
                     // 订阅自带策略组/自动组里可能有不在主组直接成员中的节点，补全后再统一按延迟排序
@@ -3363,17 +3369,18 @@ final class NativeEngine: NSObject, ObservableObject {
 
     /// 首页「最快 6」后台探测：用质量分短名单跨全部分组挑最多 24 个候选并发实测（16 并发 / 1.2s 超时），
     /// 只更新本会话延迟缓存/节点质量并触发一次界面刷新；90 秒节流、同一时刻只允许一轮，避免常态测速风暴。
-    func refreshFastestDelays() {
+    func refreshFastestDelays(force: Bool = false) {
         guard coreRunningSnapshot() else { return }
         let now = Date().timeIntervalSince1970
         pickCacheLock.lock()
-        if fastestProbeRunning || now - fastestProbeAt < 90 {
+        if fastestProbeRunning || (!force && now - fastestProbeAt < 90) {
             pickCacheLock.unlock()
             return
         }
         fastestProbeRunning = true
         fastestProbeAt = now
         pickCacheLock.unlock()
+        DispatchQueue.main.async { [weak self] in self?.uiFastestProbeDone = false }
         let probeStart = Date()
         probeQueue.async { [weak self] in
             guard let self = self else { return }
@@ -3382,17 +3389,50 @@ final class NativeEngine: NSObject, ObservableObject {
             defer {
                 self.pickCacheLock.lock(); self.fastestProbeRunning = false; self.pickCacheLock.unlock()
                 AppLog.log("home-fastest: probed \(probed) candidates ok=\(okCount) elapsed=\(String(format: "%.2fs", Date().timeIntervalSince(probeStart)))")
-                if okCount > 0 { DispatchQueue.main.async { self.dataRevision += 1 } }
+                // 无论成功与否都通知首页结束“测速中”，避免全部节点不可达时一直卡在加载文案
+                DispatchQueue.main.async {
+                    self.uiFastestProbeDone = true
+                    self.dataRevision += 1
+                }
             }
             guard let p = ControllerHTTP.jsonObject("GET", "/proxies", timeout: 5) else { return }
             let dict = p["proxies"] as? [String: Any] ?? [:]
             let gName = self.selectorGroupName(proxies: dict)
             guard let grp = dict[gName] as? [String: Any], let all = grp["all"] as? [String] else { return }
+            var groupLeaves: [(String, [String])] = []
+            for n in all where !self.proxySpecialNames.contains(n) {
+                let t = (dict[n] as? [String: Any])?["type"] as? String ?? ""
+                if self.proxyGroupTypes.contains(t) {
+                    let leaves = self.proxyGroupLeaves(named: n, dict: dict)
+                    if !leaves.isEmpty { groupLeaves.append((n, leaves)) }
+                }
+            }
             var leaves: [String] = []
             var seen = Set<String>()
             self.collectProxyLeaves(all, dict: dict, seen: &seen, out: &leaves)
             if leaves.isEmpty { return }
-            let candidates = Array(self.shortlistPickCandidates(leaves, limit: 24).prefix(24))
+            // 所有分组都公平取候选：每个分组先取 2 个，再按短名单补齐；当前节点必测，保证首页汇总的是全部分组当前真实网速
+            var candidates: [String] = []
+            var pickedSet = Set<String>()
+            for (_, gLeaves) in groupLeaves {
+                for n in self.shortlistPickCandidates(gLeaves, limit: 2) where pickedSet.insert(n).inserted {
+                    candidates.append(n)
+                    if candidates.count >= 24 { break }
+                }
+                if candidates.count >= 24 { break }
+            }
+            if candidates.count < 24 {
+                for n in self.shortlistPickCandidates(leaves, limit: 24) where pickedSet.insert(n).inserted {
+                    candidates.append(n)
+                    if candidates.count >= 24 { break }
+                }
+            }
+            let curLeaf = self.resolveNodeChain(dict, group: gName, now: (grp["now"] as? String) ?? "").leaf
+            if !curLeaf.isEmpty && pickedSet.insert(curLeaf).inserted {
+                candidates.insert(curLeaf, at: 0)
+                if candidates.count > 24 { candidates.removeLast() }
+            }
+            candidates = Array(candidates.prefix(24))
             guard !candidates.isEmpty else { return }
             probed = candidates.count
             let delays = self.parallelDelays(candidates, concurrency: 16, timeoutMs: 1200)
@@ -3438,6 +3478,10 @@ final class NativeEngine: NSObject, ObservableObject {
 
                     let primaryLeaves = leafNames(groupName)
                     let leafSet = Set(primaryLeaves)
+                    let cacheNow = Date().timeIntervalSince1970
+                    self.pickCacheLock.lock()
+                    let freshCached = self.pickDelayCache.filter { cacheNow - $0.value.1 < 600 }.mapValues { $0.0 }
+                    self.pickCacheLock.unlock()
                     var itemMap: [String: NodeItem] = [:]
                     var itemOrder: [String] = []
                     func ensureItem(_ n: String) {
@@ -3445,7 +3489,8 @@ final class NativeEngine: NSObject, ObservableObject {
                         let obj = dict[n] as? [String: Any] ?? [:]
                         let t = (obj["type"] as? String) ?? ""
                         let histArr = obj["history"] as? [[String: Any]] ?? []
-                        let lastDelay = histArr.last.flatMap { ($0["delay"] as? Int) ?? ($0["delay"] as? NSNumber)?.intValue }
+                        let histDelay = histArr.last.flatMap { ($0["delay"] as? Int) ?? ($0["delay"] as? NSNumber)?.intValue }
+                        let lastDelay = freshCached[n] ?? histDelay
                         itemMap[n] = NodeItem(id: n, name: n, type: t, delay: (lastDelay ?? 0) > 0 ? lastDelay : nil, isCurrent: n == current)
                         itemOrder.append(n)
                     }
@@ -3651,6 +3696,7 @@ final class NativeEngine: NSObject, ObservableObject {
     private let proxyGroupTypes: Set<String> = ["Selector", "URLTest", "Fallback", "LoadBalance", "Relay"]
     private let proxySpecialNames: Set<String> = ["DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE", "GLOBAL"]
     private var lastSmartPickAt: TimeInterval = 0
+    private var currentSlowStreak = 0
     private var smartPickPendingNode = ""
     private var smartPickPendingAt: TimeInterval = 0
     private var pickDelayCache: [String: (Int, TimeInterval)] = [:]
@@ -3748,9 +3794,11 @@ final class NativeEngine: NSObject, ObservableObject {
         var healthy: [(String, Double)] = []
         var healthySet = Set<String>()
         for n in names {
-            if let c = cache[n], now - c.1 < 600, c.0 > 0 {
+            // 时效性：测速缓存只认 3 分钟内结果，历史质量分只认 30 分钟内样本；
+            // 过期记录只作为抽样候选，不再直接占健康名额，避免旧快节点把当前已变慢的节点顶进短名单。
+            if let c = cache[n], now - c.1 < 180, c.0 > 0 {
                 healthy.append((n, Double(c.0))); healthySet.insert(n)
-            } else if let q = scorer.nodes[n], q.samples > 0, q.ewmaSuccess >= 0.6, q.ewmaDelayMs > 0, q.ewmaDelayMs < 4000 {
+            } else if let q = scorer.nodes[n], q.samples > 0, now - q.lastAt < 1800, q.ewmaSuccess >= 0.6, q.ewmaDelayMs > 0, q.ewmaDelayMs < 4000 {
                 healthy.append((n, q.ewmaDelayMs + 200.0)); healthySet.insert(n)
             }
         }
@@ -3949,7 +3997,7 @@ final class NativeEngine: NSObject, ObservableObject {
         if candidates.isEmpty { return (false, "", -1) }
         // 千节点订阅先做候选短名单，避免一次选优耗时一分钟；跨组合并时给每个分组都留名额
         // 后台自动选优只测更短的候选名单（12 个），进一步减少 CPU 与测速风暴
-        let pickLimit = autoMode ? 12 : (crossMode ? 48 : 32)
+        let pickLimit = autoMode ? 24 : (crossMode ? 48 : 32)
         if candidates.count > pickLimit {
             var chosen: [String] = []
             var seenPick = Set<String>()
@@ -3982,7 +4030,9 @@ final class NativeEngine: NSObject, ObservableObject {
             let curD = referenceDelay > 0 ? referenceDelay : (delays[currentLeaf] ?? 0)
             let curName = currentLeaf.isEmpty ? best.name : currentLeaf
             let curQuality = scorer.score(node: curName, freshDelayMs: curD > 0 ? curD : 8000, at: pickNow)
-            let significantlyBetter = curD > 0 && best.name != curName && best.quality <= curQuality * 0.78
+            // 当前节点实测已明显变慢（>=1.2s）时，只要新候选实测延迟低于当前 60% 即可切换，
+            // 不被历史成功率惩罚长期卡在慢节点上；其余情况仍要求质量分好 22% 以上。
+            let significantlyBetter = curD > 0 && best.name != curName && (best.quality <= curQuality * 0.78 || (curD >= 1200 && best.delay * 10 <= curD * 6))
             if !significantlyBetter {
                 smartPickPendingNode = ""
                 smartPickPendingAt = 0

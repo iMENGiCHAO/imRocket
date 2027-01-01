@@ -94,3 +94,12 @@
 - **门禁**：`npm run typecheck` rc=0、`npm run lint` rc=0；`node tests/property-invariants.test.cjs` PASS=13 FAIL=0；`node tests/v150-native.test.cjs` PASS=69 FAIL=0（含 Swift 原生离线单测 148 项）；全量 `bash tests/run-all.sh` → `SUITES_FAILED=0 ASSERT_TOTAL=2228`（127 个套件，0 失败）。
 - **范围边界**：本轮没有删除一半代码（会破坏现有功能，未为凑指标删代码），没有引入 TLA+/Lean 全仓形式化；历史 bug 仍由既有 127 个套件回归覆盖，新增性质测试覆盖 I1–I6 六类高风险不变量；并发 I/O 与外部命令由集成测试覆盖（详见 `docs/INVARIANTS.md` 第 7 节）。
 - **构建与发布**：重新编译原生壳与 worker、打包 Universal DMG 并覆盖安装 `/Applications/iMrocket.app`：DMG `dist/iMrocket-2.0.12-universal.dmg`（348629811 B，sha256 `cdc4271b28918b280acf342117ec37010cedbba4c5b6167851559a454da78690`）；安装包原生壳 sha256 `f1dad50508c77318054062d7baacb9a31b3f8c8587ee5a83bf14f7e71ec58d55`、worker sha256 `e2e7b4a6666fc55f80488cf04b1438faf0ac5d6995e1e6f87e172af54a09bdc5`；提交推送 `main` 并更新 `v2.0.12` 标签/Release 资产与 `latest.json`。
+
+## 9. 选网时效性与信息架构重整（2027-01-01 晚）
+
+- **换节点不再参考过期网速**：原生 `probeCurrentNodeAndSwitchIfDead` 正常 3 分钟复评、待确认/慢节点 60 秒复评；连续 2 次 ≥900ms 或单次 ≥2000ms 判定当前节点明显变慢，切候选允许实测延迟低于当前 60%（常规仍要求质量分好 22% 以上，且保持连续两轮确认防抖）；`shortlistPickCandidates` 只把 3 分钟内测速缓存与 30 分钟内质量样本作为健康候选，自动模式短名单测速候选 12 → 24；Electron `smartPickNow` / `startSmartPickTimer` 同步 3 分钟复评、10 分钟待确认窗口、24 候选与慢节点 >=1.2s / 快 40% 阈值。
+- **信息架构**：首页删除「服务器」板块（不再展示最快 6 列表/重复节点区）；节点页改为跨全部订阅扁平展示实测延迟 > 0 的有效节点并按延迟排序，保留搜索、单测/全测、切换、锁定、详情编辑与更新全部订阅，进入/连接/每 2 分钟自动读取并触发跨分组现场测速；原节点页的按订阅分组、完整明细与节点详情/编辑能力合并到订阅页每条订阅卡片下的展开/收起列表（可分批展开）；`fetchNodes` 仅使用 10 分钟内实测缓存，`fetchNodeGroups` 优先 10 分钟内实测缓存、其次内核 history。
+- **门禁**：`npm run typecheck` rc=0；`npm run lint` rc=0；新增 `smart-pick-freshness` 31/0；`v150-native` 69/0；全量 `bash tests/run-all.sh` → `SUITES_FAILED=0 ASSERT_TOTAL=2261`（128 套件，0 失败）。
+- **构建与安装**：原生壳 universal 重编成功；Universal DMG `dist/iMrocket-2.0.12-universal.dmg`（348,533,493 B，sha256 `592bee91aa16f77f3fe99aa2731b8cb8a982a570a6de66c806e0d00a7ddb208d`，`hdiutil verify` VALID）；覆盖安装 `/Applications/iMrocket.app` 后 `codesign --verify --deep --strict` 通过，原生壳 sha256 `a71da02537e3e22bb9ea264adf483d5afa0ed72df71c1d7d08427550f1806d12`、worker sha256 `e2e7b4a6666fc55f80488cf04b1438faf0ac5d6995e1e6f87e172af54a09bdc5`；实机启动 `/status` 返回 `coreRunning=true, sysProxyActive=true`，系统代理指向 `127.0.0.1:7897`。
+- **原生系统级 VPN 说明**：当前 TUN 采用管理员授权助手 + pf 路由实现；Network Extension（`NEPacketTunnelProvider`）需要付费 Apple Developer Program 账号、`com.apple.developer.networking.networkextension` entitlement、对应 provisioning profile 与带扩展的签名/公证，本机为 ad-hoc 签名且无开发者账号，因此暂不可启用；获得账号后可新增 NE 分支并保留现有助手 + pf TUN 作为回退。
+

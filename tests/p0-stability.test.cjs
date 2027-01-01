@@ -77,7 +77,7 @@ async function main() {
     const eng = read('native/shell/Engine.swift')
     ok(sub.includes("'DST-PORT,53,DIRECT'"), '配置规则含 DST-PORT,53,DIRECT')
     ok(eng.includes('best.quality <= curQuality * 0.78') && eng.includes('smartPickPendingNode == best.name'), '智能选优有 22% 质量分阈值与双次确认')
-    ok(eng.includes('let interval: TimeInterval = pendingConfirm ? 60 : 600'), '后台选优冷却 10 分钟')
+    ok(eng.includes('let interval: TimeInterval = slowNow ? 60 : (pendingConfirm ? 60 : 180)') && eng.includes('currentSlowStreak >= 2'), '后台选优 3 分钟复评，当前节点变慢缩短到 60 秒')
     ok(eng.includes('let neededFailures = coreProcessAlive ? 3 : 2'), '守护连续失败确认')
   })
 

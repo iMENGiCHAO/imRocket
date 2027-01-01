@@ -1472,7 +1472,7 @@ private extension Array {
     subscript(safe i: Int) -> Element? { i >= 0 && i < count ? self[i] : nil }
 }
 
-// MARK: - 首页（直达服务器列表 × X 风视觉层级）
+// MARK: - 首页（连接状态与智能工具 × X 风视觉层级）
 
 struct HomeTabView: View {
     @ObservedObject var engine: NativeEngine
@@ -1489,14 +1489,6 @@ struct HomeTabView: View {
     }
     @State private var healing = false
     @State private var toastMsg = ""
-    @State private var previewNodes: [NodeItem] = []
-    @State private var loadingPreview = false
-    @State private var testingNames: Set<String> = []
-    @State private var refreshSpin = false
-    @State private var detailNode: NodeItem? = nil
-
-    /// 首页「服务器」区：统一展示所有分组中延迟最快的 6 条节点（按延迟升序），控制首屏长度，与节点页分组浏览互补
-    private var visibleNodes: [NodeItem] { Array(previewNodes.prefix(6)) }
 
     var body: some View {
         ScrollView {
@@ -1614,115 +1606,7 @@ struct HomeTabView: View {
                 .padding(16)
                 .cardSurface()
 
-                // 2. 服务器列表直达（首页核心体验：直接展开订阅节点）
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 8) {
-                        Text("服务器")
-                            .font(.system(size: 14, weight: .semibold)).foregroundStyle(.secondary)
-                        Text(visibleNodes.isEmpty ? "最快" : "最快 \(visibleNodes.count)")
-                            .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 7).padding(.vertical, 2)
-                            .background(Color.primary.opacity(0.06), in: Capsule())
-                            .help("按实时延迟从所有分组中选出最快的 6 个节点")
-                        Spacer()
-                        Button {
-                            refreshPreviewAndSubs()
-                        } label: {
-                            Image(systemName: "arrow.triangle.2.circlepath")
-                                .font(.system(size: 13, weight: .medium))
-                                .rotationEffect(.degrees(refreshSpin ? 360 : 0))
-                        }
-                        .buttonStyle(.plain).foregroundStyle(.secondary)
-                        .help("更新订阅并刷新节点")
-
-                        Button {
-                            testPreviewDelays()
-                        } label: {
-                            Image(systemName: "speedometer").font(.system(size: 14, weight: .medium))
-                        }
-                        .buttonStyle(.plain).foregroundStyle(.secondary)
-                        .disabled(!engine.uiCoreRunning)
-                        .help(engine.uiCoreRunning ? "测试当前列表延迟" : "请先开启连接再测速")
-
-                        Button { selectedTab = .nodes } label: {
-                            Text("全部 ›").font(.system(size: 12.5, weight: .medium)).foregroundStyle(XTheme.blue)
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    if loadingPreview && previewNodes.isEmpty {
-                        ForEach(0..<4, id: \.self) { _ in ShimmerSkeletonRow() }
-                    } else if visibleNodes.isEmpty {
-                        VStack(spacing: 8) {
-                            Text(previewNodes.isEmpty && !engine.uiCoreRunning ? "开启连接后在此直接切换节点" : "暂无节点，请先在订阅页导入机场链接")
-                                .font(.system(size: 12.5)).foregroundStyle(.secondary)
-                            if previewNodes.isEmpty && engine.uiCoreRunning {
-                                Button("去添加订阅") { selectedTab = .subs }
-                                    .buttonStyle(XPrimaryButtonStyle())
-                            } else {
-                                Button("开启连接") { engine.setConnected(true) }
-                                    .buttonStyle(XPrimaryButtonStyle())
-                            }
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 22)
-                    } else {
-                        LazyVStack(spacing: 0) {
-                            ForEach(Array(visibleNodes.enumerated()), id: \.element.id) { idx, item in
-                                HStack(spacing: 11) {
-                                    // 只有左侧信息区负责“切换节点”，右侧测速按钮独立命中，避免点测速顺带把当前节点切走
-                                    Button { chooseNode(item) } label: {
-                                        HStack(spacing: 11) {
-                                            NodeAvatar(name: item.name, size: 34)
-                                            VStack(alignment: .leading, spacing: 2) {
-                                                Text(item.name)
-                                                    .font(.system(size: 13.5, weight: item.isCurrent ? .semibold : .regular))
-                                                    .foregroundStyle(item.isCurrent ? XTheme.blue : Color.primary)
-                                                    .lineLimit(1)
-                                                Text(item.type.uppercased())
-                                                    .font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
-                                            }
-                                            Spacer(minLength: 6)
-                                        }
-                                        .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-                                    .help("切换到 \(item.name)")
-                                    Button {
-                                        runSingleTest(item)
-                                    } label: {
-                                        DelayPill(delay: item.delay, testing: testingNames.contains(item.id))
-                                    }
-                                    .buttonStyle(.plain)
-                                    .help("点击测试此节点延迟")
-
-                                    if item.isCurrent {
-                                        Image(systemName: "checkmark").font(.system(size: 12, weight: .bold)).foregroundStyle(XTheme.blue).frame(width: 18)
-                                    } else {
-                                        Color.clear.frame(width: 18, height: 1)
-                                    }
-                                }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 9)
-                                .background(item.isCurrent ? XTheme.blue.opacity(0.09) : Color.clear)
-                                .contextMenu {
-                                    Button("设为当前节点") { chooseNode(item) }
-                                    Button("测试延迟") { runSingleTest(item) }
-                                    Button("复制节点名称") { copyToPasteboard(item.name) }
-                                }
-                                if idx < visibleNodes.count - 1 {
-                                    Divider().overlay(XTheme.hairline).padding(.leading, 57)
-                                }
-                            }
-                        }
-                        .background(Color(NSColor.controlBackgroundColor))
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(XTheme.hairline, lineWidth: 0.5))
-                    }
-                }
-
-                // 3. 智能工具双卡：一键选优 + 一键体检（原生守护）
+                // 2. 智能工具双卡：一键选优 + 一键体检（原生守护）
                 // 两张卡固定同高、按钮等宽贴底：标题 / 两行说明 / 主按钮形成统一基线
                 HStack(alignment: .top, spacing: 12) {
                     VStack(alignment: .leading, spacing: 9) {
@@ -1746,7 +1630,6 @@ struct HomeTabView: View {
                             engine.pickFastest { ok, name, d in
                                 let autoSmart = ((engine.settings()["smartPickGroup"] as? Bool) ?? false) || ((engine.settings()["smartPickCross"] as? Bool) ?? false)
                                 toastMsg = ok ? (autoSmart ? "已选最快节点 \(name)（\(d)ms）" : "已选最快并固定节点 \(name)（\(d)ms）") : "暂未测到可用节点"
-                                reloadPreview()
                             }
                         }
                         .buttonStyle(XPrimaryButtonStyle(height: 32, fullWidth: true))
@@ -1806,12 +1689,8 @@ struct HomeTabView: View {
         }
         .coordinateSpace(name: "imrocketScroll")
         .background(XTheme.pageBg)
-        .refreshable { await refreshPreviewAsync() }
         .xToast($toastMsg)
-        .onAppear { AppLog.log("ui.tab.appear.home"); reloadPreview() }
-        .onChange(of: engine.uiCurrentNode) { _ in syncCurrentFlag() }
-        .onReceive(engine.$dataRevision) { _ in reloadPreview() }
-        .overlay { if let n = detailNode { NodeDetailHost(node: n, wideMode: wideMode, engine: engine, onClose: { detailNode = nil }) } }
+        .onAppear { AppLog.log("ui.tab.appear.home") }
     }
 
     private var statusTitle: String {
@@ -1832,110 +1711,6 @@ struct HomeTabView: View {
             return node
         }
         return "点击开关开启连接"
-    }
-
-    private func syncCurrentFlag() {
-        let cur = engine.uiCurrentNode
-        previewNodes = previewNodes.map { var c = $0; c.isCurrent = (c.name == cur); return c }
-    }
-
-    /// 延迟变化后重新按最快排序，保证首页「最快 6」始终按最新延迟升序展示（未测出延迟的排最后）
-    private func resortPreview() {
-        previewNodes.sort { a, b in
-            switch (a.delay, b.delay) {
-            case let (x?, y?) where x != y: return x < y
-            case (_?, nil): return true
-            case (nil, _?): return false
-            default: return a.name.localizedCompare(b.name) == .orderedAscending
-            }
-        }
-    }
-
-    private func reloadPreview() {
-        loadingPreview = true
-        engine.fetchNodes { items, _, _ in
-            self.previewNodes = items.map { var c = $0; c.isCurrent = (c.name == self.engine.uiCurrentNode); return c }
-            self.resortPreview()
-            self.loadingPreview = false
-            // 自动补齐实时延迟：跨全部分组挑候选测速，完成后通过 dataRevision 刷新最快 6 列表
-            self.engine.refreshFastestDelays()
-        }
-    }
-
-    private func chooseNode(_ item: NodeItem) {
-        let previous = previewNodes
-        withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
-            previewNodes = previewNodes.map { var c = $0; c.isCurrent = (c.name == item.name); return c }
-        }
-        if !engine.uiCoreRunning {
-            engine.setConnected(true) { ok, msg in
-                if ok {
-                    applyHomeChoice(item, revert: previous)
-                } else {
-                    previewNodes = previous
-                    toastMsg = msg.isEmpty ? "开启连接失败，请稍后重试" : "开启连接失败：\(msg)"
-                }
-            }
-        } else {
-            applyHomeChoice(item, revert: previous)
-        }
-    }
-
-    private func applyHomeChoice(_ item: NodeItem, revert: [NodeItem]) {
-        engine.selectNode(item.name) { ok in
-            if !ok {
-                previewNodes = revert
-                toastMsg = "切换节点失败，请稍后重试"
-            }
-        }
-    }
-
-    private func runSingleTest(_ item: NodeItem) {
-        guard !testingNames.contains(item.id) else { return }
-        if !engine.uiCoreRunning { toastMsg = "请先开启连接再测速"; return }
-        testingNames.insert(item.id)
-        engine.testSingleDelay(item.name) { d in
-            testingNames.remove(item.id)
-            if let idx = previewNodes.firstIndex(where: { $0.id == item.id }) {
-                previewNodes[idx].delay = d > 0 ? d : nil
-                resortPreview()
-            }
-        }
-    }
-
-    private func testPreviewDelays() {
-        let names = visibleNodes.map { $0.name }
-        guard !names.isEmpty else { return }
-        guard engine.uiCoreRunning else { toastMsg = "请先开启连接再测速"; return }
-        for n in previewNodes where names.contains(n.name) { testingNames.insert(n.id) }
-        engine.testDelays(names) { map in
-            for i in previewNodes.indices where names.contains(previewNodes[i].name) {
-                let d = map[previewNodes[i].name] ?? 0
-                previewNodes[i].delay = d > 0 ? d : nil
-                testingNames.remove(previewNodes[i].id)
-            }
-            resortPreview()
-        }
-    }
-
-    private func refreshPreviewAndSubs() {
-        guard !refreshSpin else { return }
-        refreshSpin = true
-        engine.updateAllSubscriptions { ok, msg in
-            _ = ok
-            refreshSpin = false
-            reloadPreview()
-            toastMsg = msg
-        }
-    }
-
-    private func refreshPreviewAsync() async {
-        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-            engine.updateAllSubscriptions { _, _ in
-                self.reloadPreview()
-                cont.resume()
-            }
-        }
     }
 
     private func runHeal() {
@@ -1993,31 +1768,20 @@ enum NodeSortOrder: String, CaseIterable {
     case name = "名称"
 }
 
-private struct NodeGroupViewData: Identifiable {
-    let id: String
-    let name: String
-    let items: [NodeItem]
-}
-
 struct NodesTabView: View {
     @ObservedObject var engine: NativeEngine
     var wideMode: Bool = false
     @Binding var sortOrder: NodeSortOrder
     @State private var items: [NodeItem] = []
-    @State private var groups: [NodeGroupData] = []
-    // 默认只展开当前节点所在分组；其余分组折叠，避免上千个节点的分组在进入页面时一次性建完整视图树
-    @State private var expandedGroups: Set<String> = []
-    @State private var didInitGroups = false
-    // 单个分组分批渲染，首屏最多 60 行，展开更多再追加；防止超大订阅组把 SwiftUI 主线程和内存打满
-    @State private var groupRowLimits: [String: Int] = [:]
     @State private var query = ""
     @State private var loading = true
-    @State private var groupName = "PROXY"
-    @State private var groupDelayNote = ""
-    @State private var testingGroup = false
+    @State private var testingAll = false
     @State private var testingIds: Set<String> = []
     @State private var toastMsg = ""
     @State private var detailNode: NodeItem? = nil
+    @State private var note = ""
+    @State private var rowLimit = 80
+    @State private var refreshingSubs = false
 
     private var queryText: String { query.trimmingCharacters(in: .whitespaces) }
 
@@ -2028,27 +1792,17 @@ struct NodesTabView: View {
 
     private func sorted(_ list: [NodeItem]) -> [NodeItem] {
         switch sortOrder {
-        case .default: return list
-        case .delay:
+        case .default, .delay:
             return list.sorted { ($0.delay ?? 99999) < ($1.delay ?? 99999) }
         case .name:
             return list.sorted { $0.name.localizedCompare($1.name) == .orderedAscending }
         }
     }
 
-    var filtered: [NodeItem] { sorted(items.filter(matches)) }
-
-    private var shownGroups: [NodeGroupViewData] {
-        let byName = Dictionary(items.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
-        return groups.compactMap { g in
-            let list = sorted(g.nodeNames.compactMap { name -> NodeItem? in
-                guard let it = byName[name], matches(it) else { return nil }
-                return it
-            })
-            guard !list.isEmpty else { return nil }
-            return NodeGroupViewData(id: g.id, name: g.name, items: list)
-        }
-    }
+    /// 节点页只做一件事：跨全部订阅扁平展示当前有效、有实测网速的节点（不按订阅分组）。
+    /// 详细分组列表、完整节点明细和编辑功能已合并到订阅页每条订阅的展开/收起面板。
+    private var liveItems: [NodeItem] { sorted(items.filter { matches($0) && ($0.delay ?? 0) > 0 }) }
+    private var shownItems: [NodeItem] { Array(liveItems.prefix(max(1, rowLimit))) }
 
     var body: some View {
         VStack(spacing: 8) {
@@ -2057,7 +1811,7 @@ struct NodesTabView: View {
                 HStack(spacing: 8) {
                     HStack(spacing: 6) {
                         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                        TextField("搜索节点名称或协议", text: $query)
+                        TextField("搜索有效节点名称或协议", text: $query)
                             .textFieldStyle(.plain)
                         if !query.isEmpty {
                             Button { query = "" } label: {
@@ -2069,15 +1823,18 @@ struct NodesTabView: View {
                     .padding(.horizontal, 10).padding(.vertical, 7)
                     .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
-                    Button { reload() } label: {
-                        Image(systemName: "arrow.clockwise").font(.system(size: 13, weight: .medium))
+                    Button { refreshSubscriptions() } label: {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .font(.system(size: 13, weight: .medium))
+                            .rotationEffect(.degrees(refreshingSubs ? 360 : 0))
                     }
                     .buttonStyle(XSecondaryButtonStyle(height: 32))
-                    .help("刷新节点列表")
+                    .disabled(refreshingSubs)
+                    .help("更新全部订阅并刷新有效节点")
                 }
 
                 HStack(spacing: 8) {
-                    Text(groupDelayNote.isEmpty ? (groups.isEmpty ? "\(groupName) · \(filtered.count) 个节点" : "\(shownGroups.count) 个分组 · \(filtered.count) 个节点") : groupDelayNote)
+                    Text(note.isEmpty ? "全部订阅 · 当前有网速 \(liveItems.count) 个" : note)
                         .font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(1)
                     Spacer()
                     Picker("排序", selection: $sortOrder) {
@@ -2088,9 +1845,9 @@ struct NodesTabView: View {
                     .frame(width: 150)
                     .controlSize(.small)
 
-                    Button(testingGroup ? "测速中" : "测速") { testAll() }
+                    Button(testingAll ? "测速中" : "测速") { testAll() }
                         .buttonStyle(XPrimaryButtonStyle(height: 28))
-                        .disabled(testingGroup || items.isEmpty)
+                        .disabled(testingAll || items.isEmpty)
                 }
             }
             .padding(.horizontal, 16)
@@ -2103,23 +1860,49 @@ struct NodesTabView: View {
                 }
                 .padding(.top, 4)
                 Spacer()
-            } else if filtered.isEmpty {
+            } else if liveItems.isEmpty {
                 Spacer()
                 VStack(spacing: 8) {
-                    Image(systemName: items.isEmpty ? "server.rack" : "magnifyingglass")
+                    Image(systemName: items.isEmpty ? "server.rack" : "bolt.slash")
                         .font(.system(size: 34)).foregroundStyle(.secondary)
-                    Text(items.isEmpty ? "暂无节点" : "没有匹配的节点").font(.headline)
-                    Text(items.isEmpty ? "开启连接后同步订阅节点，或去订阅页导入" : "换个关键词试试")
+                    Text(items.isEmpty ? "暂无节点" : (queryText.isEmpty ? "暂无有效测速节点" : "没有匹配的有效节点"))
+                        .font(.headline)
+                    Text(items.isEmpty ? "开启连接后同步订阅节点，或去订阅页导入" : (queryText.isEmpty ? "点击测速刷新全部节点当前延迟，失效节点不会出现在这里" : "换个关键词试试"))
                         .font(.callout).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                    if !items.isEmpty && queryText.isEmpty {
+                        Button("立即测速") { testAll() }
+                            .buttonStyle(XPrimaryButtonStyle())
+                            .disabled(testingAll)
+                    }
                 }
+                .padding(.horizontal, 24)
                 Spacer()
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 12) {
-                        ForEach(shownGroups) { group in
-                            groupCard(group)
+                    LazyVStack(spacing: 0) {
+                        ForEach(Array(shownItems.enumerated()), id: \.element.id) { idx, item in
+                            nodeRow(item)
+                            if idx < shownItems.count - 1 || liveItems.count > shownItems.count {
+                                Divider().overlay(XTheme.hairline).padding(.leading, 62)
+                            }
+                        }
+                        if liveItems.count > shownItems.count {
+                            Button {
+                                rowLimit += 80
+                            } label: {
+                                Text("展开更多 · 还有 \(liveItems.count - shownItems.count) 个有效节点")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(XTheme.blue)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 11)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
+                    .background(Color(NSColor.controlBackgroundColor), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(XTheme.hairline, lineWidth: 0.5))
                     .padding(.horizontal, 16)
                     .padding(.top, 4)
                     .padding(.bottom, 12)
@@ -2129,91 +1912,16 @@ struct NodesTabView: View {
             }
         }
         .background(XTheme.pageBg)
-        .onAppear { AppLog.log("ui.tab.appear.nodes"); reload() }
+        .onAppear { AppLog.log("ui.tab.appear.nodes"); reload(); engine.refreshFastestDelays() }
         .onChange(of: engine.uiCurrentNode) { _ in syncCurrent() }
+        .onChange(of: engine.uiConnected) { connected in if connected { reload(); engine.refreshFastestDelays() } }
+        .onChange(of: engine.uiCoreRunning) { running in if running { reload(); engine.refreshFastestDelays() } }
         .onReceive(engine.$dataRevision) { _ in reload() }
+        .onReceive(Timer.publish(every: 120, on: .main, in: .common).autoconnect()) { _ in
+            if engine.uiConnected { reload(); engine.refreshFastestDelays() }
+        }
         .xToast($toastMsg)
         .overlay { if let n = detailNode { NodeDetailHost(node: n, wideMode: wideMode, engine: engine, onClose: { detailNode = nil }) } }
-    }
-
-    private func groupCard(_ group: NodeGroupViewData) -> some View {
-        // 搜索时强制展开所有命中的分组，避免结果藏在折叠组里
-        let collapsed = queryText.isEmpty && !expandedGroups.contains(group.id)
-        let locked = !engine.uiPinnedNode.isEmpty
-        let tint: Color = locked ? .orange : XTheme.blue
-        let pageSize = 60
-        let limit = groupRowLimits[group.id] ?? pageSize
-        var visibleItems = Array(group.items.prefix(limit))
-        // 当前节点若排在 60 行之后，用当前节点替换本批最后一行，保证锁定/当前状态始终可见
-        if visibleItems.count >= limit, let cur = group.items.first(where: { $0.isCurrent }),
-           !visibleItems.contains(where: { $0.id == cur.id }), !visibleItems.isEmpty {
-            visibleItems[visibleItems.count - 1] = cur
-        }
-        return VStack(spacing: 0) {
-            Button {
-                if queryText.isEmpty {
-                    if expandedGroups.contains(group.id) { expandedGroups.remove(group.id) }
-                    else { expandedGroups.insert(group.id) }
-                }
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: collapsed ? "chevron.right" : "chevron.down")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 12)
-                    Image(systemName: "square.stack.3d.up.fill")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(XTheme.blue)
-                    Text(group.name)
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    if group.items.contains(where: { $0.isCurrent }) {
-                        Text(locked ? "当前 · 已锁定" : "当前")
-                            .font(.system(size: 9.5, weight: .bold))
-                            .foregroundStyle(tint)
-                            .padding(.horizontal, 5).padding(.vertical, 1)
-                            .background(tint.opacity(0.13), in: Capsule())
-                    }
-                    Spacer(minLength: 4)
-                    Text("\(group.items.count)")
-                        .font(.system(size: 11, weight: .medium).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(Color.primary.opacity(0.055), in: Capsule())
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help(collapsed ? "展开分组 \(group.name)" : "收起分组 \(group.name)")
-            if !collapsed {
-                Divider().overlay(XTheme.hairline).padding(.leading, 12)
-                ForEach(Array(visibleItems.enumerated()), id: \.element.id) { idx, item in
-                    nodeRow(item)
-                    if idx < visibleItems.count - 1 || group.items.count > visibleItems.count {
-                        Divider().overlay(XTheme.hairline).padding(.leading, 62)
-                    }
-                }
-                if group.items.count > visibleItems.count {
-                    Button {
-                        groupRowLimits[group.id] = limit + pageSize
-                    } label: {
-                        Text("展开更多 · 还有 \(group.items.count - visibleItems.count) 个节点")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(XTheme.blue)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 11)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("再显示 \(min(pageSize, group.items.count - visibleItems.count)) 个节点")
-                }
-            }
-        }
-        .background(Color(NSColor.controlBackgroundColor), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(XTheme.hairline, lineWidth: 0.5))
     }
 
     private func nodeRow(_ item: NodeItem) -> some View {
@@ -2275,26 +1983,25 @@ struct NodesTabView: View {
         }
     }
 
+    private func refreshSubscriptions() {
+        guard !refreshingSubs else { return }
+        refreshingSubs = true
+        engine.updateAllSubscriptions { _, msg in
+            refreshingSubs = false
+            if !msg.isEmpty { toastMsg = msg }
+            reload()
+            if engine.uiCoreRunning { engine.refreshFastestDelays(force: true) }
+        }
+    }
+
     private func reload() {
-        loading = items.isEmpty && groups.isEmpty
-        engine.fetchNodeGroups { newGroups, newItems, group, _ in
+        loading = items.isEmpty
+        engine.fetchNodeGroups { _, newItems, _, _ in
             self.items = newItems.map { it in
                 var copy = it
                 copy.isCurrent = (it.name == engine.uiCurrentNode)
                 return copy
             }
-            self.groups = newGroups
-            let ids = Set(newGroups.map { $0.id })
-            if !self.didInitGroups && !newGroups.isEmpty {
-                let cur = engine.uiCurrentNode
-                let active = newGroups.first(where: { g in g.nodeNames.contains(cur) || (!g.nowLeaf.isEmpty && g.nowLeaf == cur) })
-                    ?? newGroups.first
-                self.expandedGroups = active.map { Set([$0.id]) } ?? []
-                self.didInitGroups = true
-            } else {
-                self.expandedGroups = self.expandedGroups.intersection(ids)
-            }
-            self.groupName = group
             self.loading = false
         }
     }
@@ -2344,12 +2051,13 @@ struct NodesTabView: View {
 
     private func testAll() {
         guard engine.uiCoreRunning else { toastMsg = "请先开启连接再测速"; return }
-        testingGroup = true
-        let names = filtered.map { $0.name }
+        guard !testingAll else { return }
+        testingAll = true
+        let names = items.map { $0.name }
         let nameSet = Set(names)
-        testingIds.formUnion(items.filter { nameSet.contains($0.name) }.map { $0.id })
+        testingIds.formUnion(items.map { $0.id })
         engine.testDelays(names) { map in
-            testingGroup = false
+            testingAll = false
             testingIds.removeAll()
             items = items.map { it in
                 var c = it
@@ -2357,7 +2065,8 @@ struct NodesTabView: View {
                 return c
             }
             let alive = map.count
-            groupDelayNote = "测速完成：\(alive)/\(names.count) 可用"
+            note = "测速完成：\(alive)/\(names.count) 个有效，有网速 \(alive) 个"
+            rowLimit = 80
             // 与桌面端测速行为一致：除非用户手动选了按名称，否则测速后按延迟排名并记住，不随后续操作回退默认
             if sortOrder != .name { sortOrder = .delay }
         }
@@ -3088,6 +2797,12 @@ struct SubsTabView: View {
     @State private var loading = true
     @State private var confirmRemoveId: String? = nil
     @State private var confirmRemoveName = ""
+    @State private var nodeGroups: [NodeGroupData] = []
+    @State private var allNodes: [NodeItem] = []
+    @State private var expandedSubs: Set<String> = []
+    @State private var expandedLimits: [String: Int] = [:]
+    @State private var testingSubNodeIds: Set<String> = []
+    @State private var detailNode: NodeItem? = nil
 
     var body: some View {
         ScrollView {
@@ -3127,7 +2842,35 @@ struct SubsTabView: View {
                     .padding(.horizontal, 16)
                 } else {
                     ForEach(Array(subs.enumerated()), id: \.offset) { _, item in
+                        let sid = (item["id"] as? String) ?? ""
+                        let subNodes = nodesForSub(item)
                         SubCard(item: item,
+                                nodes: subNodes,
+                                isExpanded: expandedSubs.contains(sid),
+                                rowLimit: expandedLimits[sid] ?? 40,
+                                testingIds: testingSubNodeIds,
+                                onToggle: {
+                                    if expandedSubs.contains(sid) { expandedSubs.remove(sid) } else { expandedSubs.insert(sid) }
+                                },
+                                onShowMore: {
+                                    expandedLimits[sid] = min(max(subNodes.count, 1), (expandedLimits[sid] ?? 40) + 60)
+                                },
+                                onSelectNode: { node in
+                                    engine.selectNode(node.name) { ok in
+                                        if ok { toastMsg = "已切换到 \(node.name)"; reloadNodes() } else { toastMsg = "切换节点失败，请稍后重试" }
+                                    }
+                                },
+                                onTestNode: { node in
+                                    guard engine.uiCoreRunning else { toastMsg = "请先开启连接再测速"; return }
+                                    guard !testingSubNodeIds.contains(node.id) else { return }
+                                    testingSubNodeIds.insert(node.id)
+                                    engine.testSingleDelay(node.name) { d in
+                                        testingSubNodeIds.remove(node.id)
+                                        if let idx = allNodes.firstIndex(where: { $0.id == node.id }) {
+                                            allNodes[idx].delay = d > 0 ? d : nil
+                                        }
+                                    }
+                                },
                                 onRefresh: { if let id = item["id"] as? String { doRefresh(id) } },
                                 onEdit: { openEditForm(item) },
                                 onCopy: {
@@ -3138,7 +2881,8 @@ struct SubsTabView: View {
                                         confirmRemoveId = id
                                         confirmRemoveName = (item["name"] as? String) ?? "订阅"
                                     }
-                                })
+                                },
+                                onDetailNode: { node in detailNode = node })
                         .padding(.horizontal, 16)
                     }
                 }
@@ -3159,10 +2903,14 @@ struct SubsTabView: View {
         .onAppear {
             AppLog.log("ui.tab.appear.subs")
             reload()
+            reloadNodes()
         }
+        .onReceive(engine.$dataRevision) { _ in reloadNodes() }
+        .onChange(of: engine.uiCurrentNode) { _ in reloadNodes() }
+        .onChange(of: engine.uiCoreRunning) { running in if running { reloadNodes() } }
         .refreshable {
             await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-                engine.updateAllSubscriptions { _, _ in self.reload(); cont.resume() }
+                engine.updateAllSubscriptions { _, _ in self.reload(); self.reloadNodes(); cont.resume() }
             }
         }
         .xToast($toastMsg)
@@ -3173,6 +2921,7 @@ struct SubsTabView: View {
                 }
             }
         }
+        .overlay { if let n = detailNode { NodeDetailHost(node: n, wideMode: wideMode, engine: engine, onClose: { detailNode = nil }) } }
         .animation(.spring(response: 0.30, dampingFraction: 0.86), value: addOpen)
         .animation(.spring(response: 0.30, dampingFraction: 0.86), value: editTarget?["id"] as? String)
         .alert("移除这个订阅？", isPresented: Binding(get: { confirmRemoveId != nil }, set: { if !$0 { confirmRemoveId = nil } })) {
@@ -3415,6 +3164,24 @@ struct SubsTabView: View {
         }
     }
 
+    /// 拉取按订阅来源分组的节点列表（运行态走内核 + 常驻 worker，离线走 worker）
+    private func reloadNodes() {
+        engine.fetchNodeGroups { groups, items, _, _ in
+            self.nodeGroups = groups
+            self.allNodes = items
+        }
+    }
+
+    /// 某条订阅对应的节点明细：按 node-groups 的订阅分组 id -> nodeNames 保序映射到 NodeItem
+    private func nodesForSub(_ item: [String: Any]) -> [NodeItem] {
+        let sid = (item["id"] as? String) ?? ""
+        guard !sid.isEmpty, let g = nodeGroups.first(where: { $0.id == sid }) else { return [] }
+        var map: [String: NodeItem] = [:]
+        map.reserveCapacity(allNodes.count)
+        for n in allNodes { map[n.name] = n }
+        return g.nodeNames.compactMap { map[$0] }
+    }
+
     private func refreshAll() {
         busy = true
         engine.updateAllSubscriptions { ok, msg in
@@ -3445,10 +3212,19 @@ struct SubsTabView: View {
 
 struct SubCard: View {
     let item: [String: Any]
+    let nodes: [NodeItem]
+    let isExpanded: Bool
+    let rowLimit: Int
+    let testingIds: Set<String>
+    let onToggle: () -> Void
+    let onShowMore: () -> Void
+    let onSelectNode: (NodeItem) -> Void
+    let onTestNode: (NodeItem) -> Void
     let onRefresh: () -> Void
     let onEdit: () -> Void
     let onCopy: () -> Void
     let onRemove: () -> Void
+    let onDetailNode: (NodeItem) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
@@ -3485,8 +3261,26 @@ struct SubCard: View {
 
             let pc = (item["proxyCount"] as? Int) ?? (item["nodeCount"] as? Int) ?? (item["nodeCount"] as? NSNumber)?.intValue ?? 0
             HStack {
-                Text("节点 \(pc)")
-                    .font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                Button(action: onToggle) {
+                    HStack(spacing: 5) {
+                        Text("节点 \(pc)")
+                            .font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                        if nodes.contains(where: { $0.delay != nil }) {
+                            Text("有速度 \(nodes.filter { $0.delay != nil }.count)")
+                                .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(XTheme.blue)
+                                .padding(.horizontal, 5).padding(.vertical, 1)
+                                .background(XTheme.blue.opacity(0.1), in: Capsule())
+                        }
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.secondary)
+                            .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(isExpanded ? "收起该订阅的节点明细" : "展开查看该订阅的节点详情")
                 Spacer()
                 Text(relativeUpdated)
                     .font(.system(size: 11)).foregroundStyle(.secondary)
@@ -3507,6 +3301,75 @@ struct SubCard: View {
                         Spacer()
                         if let exp = u.expire, exp > 0 {
                             Text(expiryText(exp)).font(.system(size: 10.5)).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+
+            if isExpanded {
+                Divider().overlay(XTheme.hairline)
+                if nodes.isEmpty {
+                    Text("暂无节点明细 · 更新订阅后可查看")
+                        .font(.system(size: 11.5)).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 4)
+                } else {
+                    VStack(spacing: 0) {
+                        ForEach(Array(nodes.prefix(max(1, rowLimit)).enumerated()), id: \.element.id) { idx, node in
+                            HStack(spacing: 8) {
+                                Button { onSelectNode(node) } label: {
+                                    HStack(spacing: 8) {
+                                        NodeAvatar(name: node.name, size: 24)
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            Text(node.name)
+                                                .font(.system(size: 12, weight: node.isCurrent ? .semibold : .regular))
+                                                .foregroundStyle(node.isCurrent ? XTheme.blue : Color.primary)
+                                                .lineLimit(1)
+                                            Text(node.type.isEmpty ? "节点" : node.type.uppercased())
+                                                .font(.system(size: 9.5, weight: .medium)).foregroundStyle(.secondary).lineLimit(1)
+                                        }
+                                        Spacer(minLength: 4)
+                                        if node.isCurrent {
+                                            Text("当前")
+                                                .font(.system(size: 9, weight: .bold))
+                                                .foregroundStyle(XTheme.blue)
+                                                .padding(.horizontal, 5).padding(.vertical, 1)
+                                                .background(XTheme.blue.opacity(0.12), in: Capsule())
+                                        }
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .help("切换到 \(node.name)")
+                                Button { onTestNode(node) } label: {
+                                    DelayPill(delay: node.delay, testing: testingIds.contains(node.id))
+                                }
+                                .buttonStyle(.plain)
+                                .help("点击测试此节点延迟")
+                                Button { onDetailNode(node) } label: {
+                                    Image(systemName: "info.circle").font(.system(size: 14)).foregroundStyle(.secondary.opacity(0.85))
+                                }
+                                .buttonStyle(.plain)
+                                .help("查看与编辑节点详情")
+                            }
+                            .padding(.vertical, 5)
+                            .contextMenu {
+                                Button("设为当前节点") { onSelectNode(node) }
+                                Button("测试延迟") { onTestNode(node) }
+                                Button("查看与编辑") { onDetailNode(node) }
+                                Button("复制节点名称") { copyToPasteboard(node.name) }
+                            }
+                            if idx < min(nodes.count, max(1, rowLimit)) - 1 {
+                                Divider().overlay(XTheme.hairline).padding(.leading, 32)
+                            }
+                        }
+                        if nodes.count > rowLimit {
+                            Button { onShowMore() } label: {
+                                Text("展开更多节点（还有 \(nodes.count - rowLimit) 个）")
+                                    .font(.system(size: 11, weight: .medium)).foregroundStyle(XTheme.blue)
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.top, 5)
                         }
                     }
                 }

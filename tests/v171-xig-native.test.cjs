@@ -29,12 +29,14 @@ ok(ui.includes('struct XToastModifier') && ui.includes('.xToast(') && ui.include
 
 // 功能层：修复旧版原生节点 delay 恒 nil 的问题，并支持单节点测速与速率历史
 ok(eng.includes('uiRateHistory') && eng.includes('hist.removeFirst(hist.count - 40)'), 'Engine 发布实时速率历史序列供首页曲线消费')
-ok(eng.includes('let histArr =') && eng.includes('items.append(NodeItem(id: n, name: n, type: t, delay: (lastDelay ?? 0) > 0 ? lastDelay : nil'), '节点列表直接填充内核 history 最新延迟（不再恒为 nil 显示 --）')
+ok(eng.includes('func ensureItem') && eng.includes('itemMap[n] = NodeItem(id: n, name: n, type: t, delay: (lastDelay ?? 0) > 0 ? lastDelay : nil'), '节点页分组列表填充内核 history 最新延迟（不再恒为 nil 显示 --）')
+ok(eng.includes('pickDelayCache.filter { cacheNow - $0.value.1 < 600 }'), '首页汇总只使用 10 分钟内实测延迟，不拿过期历史值冒充当前网速')
 ok(eng.includes('func testSingleDelay(_ name: String') && ui.includes('engine.testSingleDelay('), 'Engine 与原生 UI 接入单节点即时测速')
 
 // 首页：服务器列表直达 + 下拉刷新 + 快捷工具
-ok(ui.includes('var visibleNodes: [NodeItem]') && ui.includes('Text("服务器")') && ui.includes('.refreshable { await refreshPreviewAsync() }'), '首页内嵌可直达切换的服务器列表并支持下拉刷新')
-ok(ui.includes('chooseNode(item)') && ui.includes('runSingleTest(item)'), '首页节点行点击切换、延迟胶囊单独测速')
+ok(!ui.includes('previewNodes') && !ui.includes('服务器列表直达'), '首页不再重复嵌入服务器列表（统一收进节点页）')
+ok(ui.includes('private var liveItems: [NodeItem]') && ui.includes('全部订阅 · 当前有网速'), '节点页跨全部订阅扁平展示有效有网速节点并承接切换/测速')
+ok(ui.includes('refreshSubscriptions()') && ui.includes('updateAllSubscriptions'), '节点页承接更新全部订阅与刷新测速入口')
 
 // 节点页：排序分段 + 详情 Sheet + 下拉刷新联动 + 右键菜单
 ok(ui.includes('enum NodeSortOrder') && ui.includes('case delay = "延迟"') && ui.includes('case name = "名称"'), '节点页默认/延迟/名称分段排序')

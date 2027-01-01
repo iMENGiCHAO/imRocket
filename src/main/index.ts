@@ -1254,7 +1254,19 @@ function collectProxyLeaves(dict: Record<string, any>, names: string[], seen: Se
 function loadNodeQualityForPick(): Record<string, any> {
   try {
     const qf = path.join(app.getPath('userData'), 'node-quality.json')
-    if (fs.existsSync(qf)) return JSON.parse(fs.readFileSync(qf, 'utf-8')).nodes || {}
+    if (fs.existsSync(qf)) {
+      const nodes = JSON.parse(fs.readFileSync(qf, 'utf-8')).nodes || {}
+      // 只把 30 分钟内的样本带入选优短名单；更早的历史快节点不能挤掉当前实测更快的候选
+      const nowSec = Date.now() / 1000
+      const fresh: Record<string, any> = {}
+      for (const n of Object.keys(nodes)) {
+        const q = nodes[n]
+        if (!q) continue
+        if (q.lastAt && nowSec - Number(q.lastAt) > 1800) continue
+        fresh[n] = q
+      }
+      return fresh
+    }
   } catch { /* 质量文件缺失/损坏时退化到等距抽样 */ }
   return {}
 }
@@ -1407,7 +1419,7 @@ async function smartPickNow(manual = false): Promise<{ ok: boolean; name?: strin
   }
   candidates = Array.from(new Set(candidates.filter((n) => n && n !== curLeaf)))
   if (!candidates.length) return { ok: false, message: '没有可测速候选节点' }
-  const limit = manual ? 32 : 12
+  const limit = manual ? 32 : 24
   if (candidates.length > limit) {
     candidates = shortlistPickCandidates(candidates, limit, loadNodeQualityForPick())
   }
@@ -1432,13 +1444,15 @@ async function smartPickNow(manual = false): Promise<{ ok: boolean; name?: strin
   if (!bestName) return { ok: false, message: '没有可用节点' }
   if (!manual) {
     const curDelay = delays.get(curLeaf) ?? (curLeaf ? await measure(curLeaf) : -1)
-    if (curDelay > 0 && !(bestDelay <= curDelay * 0.78)) {
+    // 当前节点实测已明显变慢（>=1.2s）时只要新候选快 40% 以上就让位，避免被历史标签拖住
+    const significantlyBetter = curDelay > 0 && (bestDelay <= curDelay * 0.78 || (curDelay >= 1200 && bestDelay <= curDelay * 0.6))
+    if (curDelay > 0 && !significantlyBetter) {
       smartPickPendingName = ''
       smartPickPendingAt = 0
       return { ok: true, name: curLeaf || bestName, delay: curDelay }
     }
     const now = Date.now()
-    if (smartPickPendingName !== bestName || now - smartPickPendingAt > 15 * 60 * 1000) {
+    if (smartPickPendingName !== bestName || now - smartPickPendingAt > 10 * 60 * 1000) {
       smartPickPendingName = bestName
       smartPickPendingAt = now
       return { ok: true, name: curLeaf || bestName, delay: curDelay > 0 ? curDelay : bestDelay }
@@ -1478,7 +1492,8 @@ function startSmartPickTimer(): void {
       const st: any = loadSettings()
       if (!(st.smartPickGroup || st.smartPickCross)) return
       const now = Date.now()
-      if (!smartPickPendingName && now - lastAutoSmartPickAt < 10 * 60 * 1000) return
+      // 当前节点每 3 分钟复评一次；发现候选后下一轮 60 秒即复核确认，避免参考十几分钟前的旧测速结果
+      if (!smartPickPendingName && now - lastAutoSmartPickAt < 3 * 60 * 1000) return
       if (now - lastAutoSmartPickAt < 60 * 1000) return
       lastAutoSmartPickAt = now
       const r = await smartPickNow(false)
