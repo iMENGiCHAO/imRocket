@@ -78,5 +78,7 @@ ok(/var names = nodesForSub\(item\)\.map \{ \$0\.name \}[\s\S]{0,120}names = sub
 
 ok(/XSecondaryButtonStyle\(height: 32, iconOnly: !wideMode\)/.test(ui) && /XPrimaryButtonStyle\(height: 32, iconOnly: !wideMode\)/.test(ui) && /\.help\("添加订阅链接"\)/.test(ui) && /\.help\(engine\.uiBatchTestRunning \? "停止当前测速" : "测试全部订阅节点的当前延迟"\)/.test(ui), '订阅页边栏收起时工具栏只显示图标并带悬停提示，不再把文字挤成两行')
 
+ok(/边栏展开时 LOGO 只出现在左侧边栏[\s\S]*if !wideMode \{\s*MainStatusIcon\(engine: engine, size: 54\)/.test(ui) && /边栏展开时左侧边栏已有 LOGO[\s\S]*if !wideMode \{\s*MainStatusIcon\(engine: engine, size: 46\)/.test(ui), '边栏展开时右侧首页/设置页不重复显示 LOGO，边栏收起时才在内容区显示品牌图标')
+
 console.log(`PASS=${pass} FAIL=${fail}`)
 process.exit(fail ? 1 : 0)

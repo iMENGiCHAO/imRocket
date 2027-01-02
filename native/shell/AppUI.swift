@@ -1578,7 +1578,11 @@ struct HomeTabView: View {
     private var connectionCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 13) {
-                MainStatusIcon(engine: engine, size: 54)
+                // 边栏展开时 LOGO 只出现在左侧边栏，右侧内容区不重复展示；
+                // 边栏收起（紧凑窗口）后才在连接主卡显示品牌图标。
+                if !wideMode {
+                    MainStatusIcon(engine: engine, size: 54)
+                }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(statusTitle)
                         .font(.system(size: 21, weight: .bold))
@@ -4134,9 +4138,12 @@ struct SettingsTabView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                // 设置页头：品牌图标 + 页面标题 + 当前连接状态，让长设置列表有清晰起点
+                // 设置页头：紧凑模式显示品牌图标 + 页面标题 + 当前连接状态；
+                // 边栏展开时左侧边栏已有 LOGO，右侧设置页头不再重复显示图标。
                 HStack(spacing: 12) {
-                    MainStatusIcon(engine: engine, size: 46)
+                    if !wideMode {
+                        MainStatusIcon(engine: engine, size: 46)
+                    }
                     VStack(alignment: .leading, spacing: 2) {
                         Text("设置")
                             .font(.system(size: 22, weight: .bold))
