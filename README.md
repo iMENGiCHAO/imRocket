@@ -36,7 +36,7 @@
 | --- | --- | --- |
 | **macOS 13+** | Universal（Intel + Apple Silicon） | [iMrocket-2.0.12-universal.dmg](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.12-universal.dmg) |
 | **Windows 10/11** | x64 | [iMrocket-2.0.12-win-x64-setup.exe](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.12-win-x64-setup.exe) · [zip](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.12-win-x64.zip) |
-| **Linux** | x64 | [AppImage](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.12-linux-x64.AppImage) · [deb](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.12-linux-x64.deb) · [tar.gz](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.12-linux-x64.tar.gz) |
+| **Linux** | x64 | [AppImage](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.12-linux-x86_64.AppImage) · [deb](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.12-linux-amd64.deb) · [tar.gz](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.12-linux-x64.tar.gz) |
 | **Android** | 全架构 | [iMrocketLink-1.4.1-android.apk](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocketLink-1.4.1-android.apk)（iMrocket Link 局域网伴侣，minSdk 26） |
 | **HarmonyOS** | 手机 / 平板 | [iMrocketLink-1.4.1-harmonyos-unsigned.hap](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocketLink-1.4.1-harmonyos-unsigned.hap)（未签名调试包，需自备华为签名后安装） |
 

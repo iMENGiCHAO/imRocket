@@ -2,6 +2,13 @@
 
 > 说明：下方更早版本记录中的旧节点池 / 采集源 / `free-pool` 条目均为历史记录，相关能力已在 2027-01-01 移除，当前版本不再提供。
 
+## 2027-01-02 — v2.0.12 界面适配补丁：边栏展开时内容区不重复显示 LOGO（build6）
+
+- **响应式品牌图标**：`HomeTabView.connectionCard` 与 `SettingsTabView` 页头仅在 `!wideMode`（边栏收起/紧凑窗口）时显示 `MainStatusIcon`；边栏展开时 LOGO 只在左侧边栏出现，右侧首页连接主卡与设置页头不再重复显示图标，避免同一屏出现两枚品牌标识。
+- **回归与截图**：`tests/smart-pick-freshness.test.cjs` 新增响应式断言（PASS=58 FAIL=0）；`swiftc -typecheck` rc=0。最终安装包 `--snapshot-ui` 重导 13 张 `docs/images/v2-*.png`，确认 `v2-home-wide.png`/`v2-settings-wide.png` 内容区无 LOGO、`v2-home-compact.png` 保留 LOGO；`v2-banner.png` 同步更新（sha256 `25ea006bc0b2df57…`）。
+- **build6 构建与真机验收**：`dist/iMrocket-2.0.12-universal.dmg` 348,807,055 B，sha256 `b872abc6227c148e2fa35d7e0f6b71bfa2570f1156eafd32013474118a79bc2e`，`hdiutil verify` VALID；`build/native-shell/iMrocketNative` sha256 `dd7eaa3aa52ca0e1f0f0b293e977c20b7263c9f7f6966817469034c9073b71a0`；覆盖安装 `/Applications/iMrocket.app` 后 `codesign --verify --deep --strict` 通过，版本 2.0.12、`x86_64 arm64`，安装包原生壳 sha256 `b4c624d35aa3d6b66b83592d5f2a981e6c577b589995e5a251d585a8555652d6`。真机启动 `coreRunning=true, sysProxyActive=true, coreVersion=v1.19.36, node=🇫🇷 法国 03`，`curl --proxy http://127.0.0.1:7897 https://www.gstatic.com/generate_204` 返回 204；退出后 `scutil --proxy` HTTP/HTTPS/SOCKS Enable 全 0、无 `iMrocketNative`/`mihomo` 残留，直连百度返回 200。
+- **跨平台 CI**：`release-desktop.yml` workflow_dispatch（tag `v2.0.12`，commit `8eb534d`）成功，Windows NSIS + zip、Linux AppImage + tar.gz + deb 已上传 Release 并刷新 `latest.json`。
+
 ## 2027-01-02 — v2.0.12 界面打磨：节点总数/全部节点视图、紧凑工具栏图标化、品牌图标统一（build5）
 
 - **节点板块“只显示几个节点”排查与修复**：核对真实本机数据（5 条订阅共 1,168 个节点，mihomo `PROXY` 组 1,167 项，`native.log` 记录 `delay batch __all__: 5/1153 alive`，快照时实测仅 2 个节点有正延迟），确认不是板块数据未打通，而是节点页按既定规则只展示当前 10 分钟内实测有速度（`delay > 0`）的节点。为避免用户误以为测速结果丢失，`NodePageView` 顶部改为显示「全部订阅 · 当前有网速 N 个 / 共 M 个 · 最快 xxx ms」，并新增「显示全部」切换条：其余未测通/无速度节点会明确计数，切换后展示全部订阅节点（无速度节点灰色弱化、延迟显示 `-- ms`），仍保持默认扁平、不按订阅分组。测速结果的时效缓存、失败即清除旧正缓存、单测/批量测速回写与 `dataRevision` 刷新逻辑不变。
