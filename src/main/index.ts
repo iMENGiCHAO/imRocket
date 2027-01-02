@@ -3037,6 +3037,59 @@ function buildControlDeps(): ControlDeps {
       const limit = Number(params.limit) || 50
       const entries = getAuditLog(limit)
       return { entries, count: entries.length }
+    },
+    getPolicy: () => {
+      const st: any = loadSettings()
+      const group = !!st.smartPickGroup
+      const cross = !!st.smartPickCross
+      const pin = pinnedNodeName()
+      return {
+        smartPickGroup: group,
+        smartPickCross: cross,
+        smartPickMode: group && cross ? 'both' : (group ? 'group' : (cross ? 'cross' : 'off')),
+        pinnedNode: pin,
+        smartPickLocked: !!pin,
+        note: pin ? '当前已锁定节点，智能选优开关已保存但不会自动切换；需用户显式解锁' : '智能选优按当前模式生效'
+      }
+    },
+    setPolicy: async (params: Record<string, string>) => {
+      const parse = (v: string | undefined): boolean | null => {
+        const raw = String(v ?? '').trim().toLowerCase()
+        if (['1', 'true', 'yes', 'on'].includes(raw)) return true
+        if (['0', 'false', 'no', 'off'].includes(raw)) return false
+        return null
+      }
+      const cur: any = loadSettings()
+      const patch: Record<string, boolean> = {}
+      for (const key of ['smartPickGroup', 'smartPickCross'] as const) {
+        if (params[key] === undefined) continue
+        const val = parse(params[key])
+        if (val === null) return { ok: false, message: '用法：policy smartPickGroup=0|1 [smartPickCross=0|1]' }
+        if (!!cur[key] !== val) patch[key] = val
+      }
+      if (!Object.keys(patch).length) return { ...(buildControlDeps().getPolicy as any)(), unchanged: true }
+      updateSettings((c: any) => ({ ...c, ...patch }))
+      const pin = pinnedNodeName()
+      if (coreState.running && !pin) {
+        try {
+          await applyConfigIfRunning()
+          const next: any = loadSettings()
+          if (next.smartPickGroup || next.smartPickCross) await smartPickNow(true)
+        } catch { /* 保存已成功，应用失败交给原生壳/下一次重载兜底 */ }
+      }
+      const base: any = (buildControlDeps().getPolicy as any)()
+      return { ...base, changed: Object.keys(patch).sort(), applied: !pin }
+    },
+    importSource: async (params: Record<string, string>) => {
+      const content = String(params.content || params.url || '').trim()
+      if (!content) return { ok: false, message: '缺少 content（订阅地址 / 单节点分享链接 / Base64 内容）' }
+      if (content.length > 60000) return { ok: false, message: '内容超过 60KB 上限' }
+      try {
+        const r = await addSubscriptionPayload({ name: String(params.name || '').trim(), content })
+        return { ...r, ok: true, message: '订阅已导入并同步到节点组', source: 'agent' }
+      } catch (e: any) {
+        return { ok: false, message: String((e && e.message) || e) }
+      }
     }
   }
 }

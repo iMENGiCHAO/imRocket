@@ -2,6 +2,15 @@
 
 > 说明：下方更早版本记录中的旧节点池 / 采集源 / `free-pool` 条目均为历史记录，相关能力已在 2027-01-01 移除，当前版本不再提供。
 
+## 2027-01-02 — v2.0.12 节点数据打通、状态栏前五与 AI 控制面收尾（build9）
+
+- **节点板块跨全部订阅汇总**：根因是 `fetchNodeGroups` 只取主策略组直接叶子、`fetchNodes` 只读进程内 `pickDelayCache`，两处各自判断新鲜度。新增 `allLeafProxyNames` 汇总全部策略组/订阅叶子并补齐顶层节点，新增 `resolveFreshDelay` 统一 10 分钟新鲜度（进程缓存与内核 history 取较新者，过期正值/失败不采信）；节点页、订阅未映射节点归入“其他节点”、状态栏统一使用同一集合。叶子去重改用共享 `Set<String>` O(1)，修复千节点订阅下节点页卡在“正在同步 0/0”的平方级退化。
+- **状态栏点开显示网速前 5**：`MenuBarPopoverView` 只取 `delay > 0` 的 10 分钟内实测节点，按延迟升序最多展示 5 个，显示节点名、真实 `N ms` 与当前勾选；无有效结果时显示“暂无 10 分钟内测通的节点，打开主窗口测速”。实机弹层截图归档为 `docs/images/v2-menubar-top5.png`。
+- **节点名国旗去重与地区补齐**：新增 `XTheme.displayNodeName` 移除名称开头自带的国旗 Emoji，节点列表、订阅节点行、节点详情、首页当前节点卡、状态栏前五统一复用；补齐捷克、新西兰、瑞士、波兰等常见地区旗帜映射，避免与 NodeAvatar 叠加成两枚国旗。
+- **AI 智能体控制面扩到 17 工具**：新增 `imrocket_policy`（不带参数只读；写 `smartPickGroup`/`smartPickCross` 必须 `confirm: true`，固定节点只保存开关、不解锁不改出口）与 `imrocket_import_source`（必须 `confirm: true`，接受订阅 URL、单节点分享链接或 Base64，复用应用已有 `addSubscription` 导入链路热应用，返回公开免费节点稳定性/隐私/合规风险提示）。macOS 原生 `Engine.swift` 新增 `GET/POST /policy`、`POST /import`；Electron `control-server.ts`/`index.ts` 同步接线。应用不恢复免费节点池、不内置网络爬取。
+- **文档与截图刷新**：真实界面截图为已安装最终应用真机窗口捕获（宽屏 980×697、紧凑 480×697、状态栏弹层 350×334），覆盖 13 张宽屏/紧凑/深色界面 + 1 张状态栏前五共 14 张归档 `docs/images/`；`v2-banner.png` 用同批首页重新合成（1600×520，sha256 `3fb950486928276d94b4da5fdc1a493a14169ef8067afd5e62902e753ee63328`）。README、SCREENSHOTS、FEATURE-MATRIX、USER-GUIDE、STABLE-BASELINE 同步 17 工具/2 资源/4 提示词与节点数据口径；新增 `docs/ENGINEERING-AUDIT-2027-01-02.md` 记录全仓审计、外部 glash 参考评审与验收证据。
+- **构建与验收（build9）**：`swiftc -typecheck` rc=0，`npm run typecheck:node` rc=0，`tests/smart-pick-freshness.test.cjs` PASS=69 FAIL=0；原生壳 universal（`x86_64 arm64`）重编，`build/native-shell/iMrocketNative` sha256 `01c3f8e94e4fcb82c2c2ba6e825d7ba601ee4496585ee52a01affd7d06482b91`；DMG `dist/iMrocket-2.0.12-universal.dmg` 348,901,711 B，sha256 `38762ab8c370c97a60a4a6600efa10ada123d2735530ad2b6cfe039f2aeee38d`，`hdiutil verify` VALID；覆盖安装 `/Applications/iMrocket.app` 后 `codesign --verify --deep --strict` 通过，包内原生壳 sha256 `821e7b0bade71e1dbff811395cb5c5c6a56883f4435d543cb9dd944cd0add3fd`；`scripts/verify-live-mac.sh` PASS=8 FAIL=0，真机节点页显示“全部订阅 · 当前有网速 2 个 / 共 1163 个 · 最快 224 ms”，控制通道 `/quit` 后系统代理三项 Enable 归零；全量 `bash tests/run-all.sh` 130 套件全部通过（`SUITES_FAILED=0 ASSERT_TOTAL=2311 FULL_RC=0`）。Windows/Linux 包、`latest.json` 与 Release 资产刷新状态见文末发布记录。
+
 ## 2027-01-02 — v2.0.12 界面适配补丁：边栏展开时内容区不重复显示 LOGO（build6）
 
 - **响应式品牌图标**：`HomeTabView.connectionCard` 与 `SettingsTabView` 页头仅在 `!wideMode`（边栏收起/紧凑窗口）时显示 `MainStatusIcon`；边栏展开时 LOGO 只在左侧边栏出现，右侧首页连接主卡与设置页头不再重复显示图标，避免同一屏出现两枚品牌标识。

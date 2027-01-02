@@ -31,10 +31,14 @@ export interface ControlDeps {
   ruleAttribution?: (params: Record<string, string>) => Promise<Record<string, any>> | Record<string, any>
   ruleApply?: (params: Record<string, string>) => Promise<Record<string, any>> | Record<string, any>
   auditLog?: (params: Record<string, string>) => Promise<Record<string, any>> | Record<string, any>
+  /** 可选：读取/修改智能选优策略、导入订阅或节点来源（MCP 与 CLI 共用） */
+  getPolicy?: () => Promise<Record<string, any>> | Record<string, any>
+  setPolicy?: (params: Record<string, string>) => Promise<Record<string, any>> | Record<string, any>
+  importSource?: (params: Record<string, string>) => Promise<Record<string, any>> | Record<string, any>
 }
 
 export interface ControlRequest {
-  action: 'status' | 'on' | 'off' | 'mode' | 'node' | 'nodes' | 'show' | 'delay' | 'best' | 'health' | 'autoheal' | 'guard' | 'ping' | 'flow' | 'rule-attribution' | 'rule-apply' | 'audit-log' | 'unknown'
+  action: 'status' | 'on' | 'off' | 'mode' | 'node' | 'nodes' | 'show' | 'delay' | 'best' | 'health' | 'autoheal' | 'guard' | 'ping' | 'flow' | 'rule-attribution' | 'rule-apply' | 'audit-log' | 'policy' | 'import' | 'unknown'
   arg: string
   method: string
   /** 原始查询参数 / JSON 请求体扁平化参数（新增，旧 action 可忽略） */
@@ -87,6 +91,8 @@ export function parseControlRequest(method: string, rawUrl: string, bodyText = '
   if (head === 'health' && (m === 'POST' || m === 'GET')) return { action: 'health', arg: String(u.searchParams.get('limit') || form.get('limit') || '').trim(), method: m, params }
   if (head === 'autoheal' && (m === 'POST' || m === 'GET')) return { action: 'autoheal', arg: '', method: m, params }
   if (head === 'guard' && (m === 'GET')) return { action: 'guard', arg: '', method: m, params }
+  if (head === 'policy' && (m === 'GET' || m === 'POST')) return { action: 'policy', arg: '', method: m, params }
+  if (head === 'import' && (m === 'POST' || m === 'GET')) return { action: 'import', arg: '', method: m, params }
   // 流量账本 / 规则归因 / 规则清理 / 审计日志
   if (head === 'flow' && (parts[1] || 'query').toLowerCase() === 'query' && m === 'GET') return { action: 'flow', arg: '', method: m, params }
   if (head === 'rules' && (parts[1] || '').toLowerCase() === 'attribution' && m === 'GET') return { action: 'rule-attribution', arg: '', method: m, params }
@@ -184,6 +190,23 @@ export async function handleControlRequest(req: ControlRequest, deps: ControlDep
       if (!deps.auditLog) return { status: 501, body: { ok: false, message: '当前版本不支持审计日志' } }
       const r = await deps.auditLog(req.params || {})
       return { status: 200, body: { ok: true, ...r } }
+    }
+    if (req.action === 'policy') {
+      if (req.method === 'GET' && !Object.keys(req.params || {}).some((k) => k === 'smartPickGroup' || k === 'smartPickCross')) {
+        if (!deps.getPolicy) return { status: 501, body: { ok: false, message: '当前版本不支持策略读取' } }
+        const r = await deps.getPolicy()
+        return { status: 200, body: { ok: true, ...r } }
+      }
+      if (!deps.setPolicy) return { status: 501, body: { ok: false, message: '当前版本不支持策略配置' } }
+      const r = await deps.setPolicy(req.params || {})
+      return { status: r.ok === false ? 400 : 200, body: { ok: r.ok !== false, ...r } }
+    }
+    if (req.action === 'import') {
+      if (!deps.importSource) return { status: 501, body: { ok: false, message: '当前版本不支持来源导入' } }
+      const content = String(req.params.content || req.params.url || '').trim()
+      if (!content) return { status: 400, body: { ok: false, message: '缺少 content（订阅地址 / 单节点分享链接 / Base64 内容）' } }
+      const r = await deps.importSource(req.params || {})
+      return { status: r.ok === false ? 500 : 200, body: { ...r, ok: r.ok !== false } }
     }
     return { status: 404, body: { ok: false, message: '未知命令' } }
   } catch (e: any) {

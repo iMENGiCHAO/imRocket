@@ -55,8 +55,35 @@ enum XTheme {
         return Color(red: 0.90, green: 0.30, blue: 0.28)
     }
 
+    /// 节点名常自带国旗 Emoji（如「🇺🇸 美国 242」），界面已用 NodeAvatar / 国旗图标展示地区，
+    /// 再原样输出会重复显示两个国旗；这里只去掉名称开头的一枚国旗与紧随空格，其余名称原样保留。
+    static func displayNodeName(_ name: String) -> String {
+        let scalars = Array(name.unicodeScalars)
+        var idx = 0
+        var sawFlag = false
+        while idx < scalars.count {
+            let v = scalars[idx].value
+            if (0x1F1E6...0x1F1FF).contains(v) {
+                sawFlag = true
+                idx += 1
+            } else if sawFlag && scalars[idx] == " " {
+                idx += 1
+            } else {
+                break
+            }
+        }
+        guard sawFlag, idx < scalars.count else { return name }
+        return String(String.UnicodeScalarView(scalars[idx...]))
+    }
+
     static func flagEmoji(for name: String) -> String? {
         let pairs: [(String, String)] = [
+            ("新西兰", "🇳🇿"), ("NZ", "🇳🇿"), ("New Zealand", "🇳🇿"),
+            ("捷克", "🇨🇿"), ("CZ", "🇨🇿"), ("Czech", "🇨🇿"),
+            ("瑞士", "🇨🇭"), ("瑞典", "🇸🇪"), ("波兰", "🇵🇱"), ("奥地利", "🇦🇹"),
+            ("爱尔兰", "🇮🇪"), ("西班牙", "🇪🇸"), ("意大利", "🇮🇹"), ("乌克兰", "🇺🇦"),
+            ("以色列", "🇮🇱"), ("墨西哥", "🇲🇽"), ("南非", "🇿🇦"), ("智利", "🇨🇱"),
+            ("罗马尼亚", "🇷🇴"), ("芬兰", "🇫🇮"), ("挪威", "🇳🇴"), ("丹麦", "🇩🇰"),
             ("香港", "🇭🇰"), ("HK", "🇭🇰"), ("Hong Kong", "🇭🇰"),
             ("台湾", "🇹🇼"), ("TW", "🇹🇼"), ("Taiwan", "🇹🇼"),
             ("日本", "🇯🇵"), ("JP", "🇯🇵"), ("Japan", "🇯🇵"), ("东京", "🇯🇵"), ("大阪", "🇯🇵"),
@@ -1724,7 +1751,7 @@ struct HomeTabView: View {
                 NodeAvatar(name: hasNode ? name : "未选择", size: 32)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 5) {
-                        Text(hasNode ? name : (engine.uiCoreRunning ? "尚未选择节点" : "连接后自动选择节点"))
+                        Text(hasNode ? XTheme.displayNodeName(name) : (engine.uiCoreRunning ? "尚未选择节点" : "连接后自动选择节点"))
                             .font(.system(size: 13.5, weight: .semibold))
                             .foregroundStyle(hasNode ? Color.primary : Color.secondary)
                             .lineLimit(1)
@@ -2303,7 +2330,7 @@ struct NodesTabView: View {
                     NodeAvatar(name: item.name, size: 36)
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 5) {
-                            Text(item.name)
+                            Text(XTheme.displayNodeName(item.name))
                                 .font(.system(size: 14, weight: item.isCurrent ? .semibold : .regular))
                                 .foregroundStyle(item.isCurrent ? XTheme.blue : Color.primary)
                                 .lineLimit(1)
@@ -2892,7 +2919,7 @@ struct NodeDetailSheet: View {
         HStack(spacing: 12) {
             NodeAvatar(name: node.name, size: 44)
             VStack(alignment: .leading, spacing: 3) {
-                Text(node.name).font(.system(size: 16, weight: .bold)).lineLimit(2)
+                Text(XTheme.displayNodeName(node.name)).font(.system(size: 16, weight: .bold)).lineLimit(2)
                 Text(typeLabel + (isCurrentLocal ? " · 当前节点" : ""))
                     .font(.system(size: 11.5, weight: .medium)).foregroundStyle(isCurrentLocal ? XTheme.blue : .secondary)
             }
@@ -3886,7 +3913,7 @@ struct SubCard: View {
                                     HStack(spacing: 8) {
                                         NodeAvatar(name: node.name, size: 24)
                                         VStack(alignment: .leading, spacing: 1) {
-                                            Text(node.name)
+                                            Text(XTheme.displayNodeName(node.name))
                                                 .font(.system(size: 12, weight: node.isCurrent ? .semibold : .regular))
                                                 .foregroundStyle(node.isCurrent ? XTheme.blue : Color.primary)
                                                 .lineLimit(1)
@@ -4576,6 +4603,11 @@ struct MenuBarPopoverView: View {
     @State private var healBusy = false
     @State private var healText = ""
 
+    /// 状态栏只展示 10 分钟内实测有网速的前 5 个节点（与节点页共用全订阅汇总数据源）
+    private var topNodes: [NodeItem] {
+        Array(model.items.filter { ($0.delay ?? 0) > 0 }.prefix(5))
+    }
+
     private func runHealInPopover() {
         healBusy = true
         healText = "正在体检…"
@@ -4648,15 +4680,20 @@ struct MenuBarPopoverView: View {
                 }
             }
 
-            if !model.items.isEmpty {
+            if !topNodes.isEmpty {
                 Divider().overlay(XTheme.hairline)
-                ForEach(Array(model.items.prefix(6))) { item in
+                Text("网速前 5 · 10 分钟内实测")
+                    .font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.secondary)
+                ForEach(topNodes) { item in
                     Button { onSelectNode(item.name) } label: {
                         HStack(spacing: 8) {
                             Text(XTheme.flagEmoji(for: item.name) ?? "•").font(.system(size: 13))
-                            Text(item.name).font(.system(size: 12)).lineLimit(1)
+                            Text(XTheme.displayNodeName(item.name)).font(.system(size: 12)).lineLimit(1)
                                 .foregroundStyle(item.isCurrent ? XTheme.blue : Color.primary)
                             Spacer()
+                            Text("\(item.delay ?? 0) ms")
+                                .font(.system(size: 11, weight: .medium).monospacedDigit())
+                                .foregroundStyle(.secondary)
                             if item.isCurrent {
                                 Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundStyle(XTheme.blue)
                             }
@@ -4667,6 +4704,10 @@ struct MenuBarPopoverView: View {
                     }
                     .buttonStyle(.plain)
                 }
+            } else if !model.items.isEmpty {
+                Divider().overlay(XTheme.hairline)
+                Text("暂无 10 分钟内测通的节点，打开主窗口测速")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
             }
 
             Divider().overlay(XTheme.hairline)

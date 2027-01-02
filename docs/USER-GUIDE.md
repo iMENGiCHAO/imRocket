@@ -500,7 +500,7 @@ v0.1.0 起已修复，v0.2.0 沿用并加了崩溃兜底：首次授权后，提
 
 ### 20.2 原生菜单栏伴侣（设置 → 启动与系统 → 原生菜单栏伴侣）
 
-默认关闭，开启后由随包 universal 原生程序 `imrocket-menubar`（AppKit `NSStatusItem` + `NSPopover` + SwiftUI）在菜单栏常驻纸飞机图标，通过本机 Unix Socket 控制通道读取状态：
+默认关闭，开启后由随包 universal 原生程序 `imrocket-menubar`（AppKit `NSStatusItem` + `NSPopover` + SwiftUI）在菜单栏显示 iMrocket 品牌火箭状态图标（连接时火焰强调，不再使用旧版红色飞机），通过本机 Unix Socket 控制通道读取状态：
 
 - 开关连接、查看内核/路由模式/当前节点/出口 IP/TUN/系统代理状态；
 - 通过 Picker 切换 `rule` / `global` / `direct` 与节点；
@@ -509,10 +509,10 @@ v0.1.0 起已修复，v0.2.0 沿用并加了崩溃兜底：首次授权后，提
 
 ### 20.3 本地 MCP 控制接口（给 AI 客户端/自动化用）
 
-随包提供 `Contents/Resources/bin/imrocket-mcp` 启动器与 `imrocket-mcp.cjs`（stdio JSON-RPC 2.0 MCP server，v1.4.0），通过 `imrocket-control.sock` 调用主应用控制通道，不开 TCP 端口；Socket 所在目录 0700、Socket 0600，只允许当前用户读写，请求体上限 64KB。
+随包提供 `Contents/Resources/bin/imrocket-mcp` 启动器与 `imrocket-mcp.cjs`（stdio JSON-RPC 2.0 MCP server，当前随应用版本 v2.0.12 发布），通过 `imrocket-control.sock` 调用主应用控制通道，不开 TCP 端口；Socket 所在目录 0700、Socket 0600，只允许当前用户读写，请求体上限 64KB。
 
 - 查看接入配置：`"/Applications/iMrocket.app/Contents/Resources/bin/imrocket-mcp" --print-config`；查看版本：`--version`。
-- **12 个工具**：`imrocket_status`（状态/出口 IP/内核/接管方式）、`imrocket_list_nodes`（节点及当前选中）、`imrocket_diagnose`（组合状态给出 0–100 评分、阻塞项与可执行建议）、`imrocket_test_delay`（实测指定节点或当前节点延迟）、`imrocket_connect`、`imrocket_disconnect`、`imrocket_set_mode`（`rule`/`global`/`direct`）、`imrocket_select_node`、`imrocket_pick_fastest`（实测 PROXY 组所有节点并自动切到延迟最低的节点）、`imrocket_node_health`（只测速不切换，返回存活/失效/当前延迟/最快节点与 Top 列表，支持 limit 1–200）、`imrocket_autoheal`（一键自愈：诊断 → 连接/切节点/切最快/还原直连 → 回读确认，返回逐步结果）、`imrocket_show_window`。
+- **17 个工具**：`imrocket_status`（状态/出口 IP/内核/接管方式）、`imrocket_list_nodes`（节点及当前选中）、`imrocket_diagnose`（组合状态给出 0–100 评分、阻塞项与可执行建议）、`imrocket_test_delay`（实测指定节点或当前节点延迟）、`imrocket_connect`、`imrocket_disconnect`、`imrocket_set_mode`（`rule`/`global`/`direct`）、`imrocket_select_node`、`imrocket_pick_fastest`（实测 PROXY 组所有节点并自动切到延迟最低的节点）、`imrocket_node_health`（只测速不切换，返回存活/失效/当前延迟/最快节点与 Top 列表，支持 limit 1–200）、`imrocket_autoheal`（一键自愈：诊断 → 连接/切节点/切最快/还原直连 → 回读确认，返回逐步结果）、`imrocket_show_window`、`imrocket_flow_query`、`imrocket_rule_attribution`、`imrocket_audit_log`、`imrocket_policy`（不带开关参数只读选网策略；带 `smartPickGroup`/`smartPickCross` 时必须 `confirm: true`，只改开关，不解锁固定节点）、`imrocket_import_source`（带 `confirm: true` 导入订阅 URL、单节点分享链接或 Base64 节点内容并热应用；应用不内置抓取或免费节点池，公开免费节点的稳定性与隐私风险由使用者自行判断）。
 - **2 个资源**：`imrocket://status`、`imrocket://nodes`，供支持 Resources 的客户端直接读取 JSON 快照。
 - **4 个场景提示词**：`fix-connection`（连不上/网页打不开：诊断 → 按建议修复 → 回读确认）、`pick-fastest`（实测延迟自动选最快节点）、`node-health`（节点健康巡检：批量实测后给出可用/失效与推荐节点）、`status-brief`（一句话报状态/模式/出口/当前节点）。
 - 如果测试的是隔离实例或非默认数据目录，可设环境变量 `IMROCKET_SOCKET=/path/to/imrocket-control.sock` 指向对应控制 Socket。
@@ -577,7 +577,7 @@ v0.1.0 起已修复，v0.2.0 沿用并加了崩溃兜底：首次授权后，提
    - **不知道选哪个节点**：调用 `imrocket_pick_fastest` 实测 PROXY 组延迟并自动切到最低的节点；也可先 `imrocket_test_delay` 单独测某个节点。
    - **一句话查状态 / 换地区**：`imrocket_status` 返回内核、路由模式、当前节点、出口 IP、TUN 与系统代理接管状态；按地区名用 `imrocket_select_node` 切换，例如「切到日本」。
 2. **接入配置**：在 Claude Desktop / Cursor / 通用 MCP 三个标签间切换，复制 JSON 或启动命令；页头状态胶囊通过 `agent:test` 实测控制 Socket `/ping` 延迟，显示「控制通道可用 · x ms」或不可用原因。
-3. **能力与边界**：列出 15 工具 / 2 资源 / 4 提示词；说明 Socket 仅本机、权限 0600、无 TCP 监听、不读取订阅与密码。
+3. **能力与边界**：列出 17 工具 / 2 资源 / 4 提示词；说明 Socket 仅本机、权限 0600、无 TCP 监听、不读取订阅与密码；`imrocket_import_source` 仅在用户明确同意并带 confirm 时写入。
 
 ### 22.2 怎么验证它真的能干活
 
@@ -646,12 +646,14 @@ v0.1.0 起已修复，v0.2.0 沿用并加了崩溃兜底：首次授权后，提
 - **一键清理与回滚**：点「应用删除建议」只删「自定义规则」里能精确匹配到的条目，删除前自动打配置快照，随后热载生效；结果卡片上有「回滚本次清理」，一键恢复到清理前快照。GEO / 规则集 / 场景规则不会被改。
 - **写操作审计**：清理与快照回滚都会往 `audit-log.jsonl` 追加一条记录（动作、时间、快照 id、删了哪几条），体检页底部「写操作审计」直接可查最近 8 条。
 
-### 24.3 给 AI 客户端的新工具（MCP 15 工具）
+### 24.3 给 AI 客户端的新工具（MCP 17 工具）
 
 - `imrocket_flow_query`：按时间段 / 域名 / 规则 / 节点 / 进程查账本，可按 domain / rule / sub / node / process 聚合看上下行与占比。
 - `imrocket_rule_attribution`：读当前规则 + 账本，返回每条规则的命中 / 流量 / 内核 hitCount 与三类建议（只读，不替你改配置）。
 - `imrocket_audit_log`：查看最近的写操作审计记录（含快照 id，可据此回滚）。
-- 这三个工具直接读本机 `flow-ledger/*.jsonl`、`audit-log.jsonl` 并只读请求本机控制器 `/rules`，所以即使安装版由原生 Swift 壳常驻（不代理新路由），在 Claude Desktop / Cursor 里调用也能工作；可用环境变量 `IMROCKET_USER_DATA` 指向别的数据目录。
+- `imrocket_policy`：不带开关参数只读当前智能选优模式与锁定状态；带 `smartPickGroup` / `smartPickCross` 时必须 `confirm: true`，只保存策略开关，不会自动解锁用户固定的节点。
+- `imrocket_import_source`：带 `confirm: true` 导入订阅 URL、单节点分享链接或 Base64 节点内容并热应用；应用不内置抓取或免费节点池，智能体可先自行检索公开节点再把内容传入，公开免费节点的稳定性、隐私与合规风险由使用者自行判断。
+- 账本三工具直接读本机 `flow-ledger/*.jsonl`、`audit-log.jsonl` 并只读请求本机控制器 `/rules`，所以即使安装版由原生 Swift 壳常驻，在 Claude Desktop / Cursor 里调用也能工作；`imrocket_policy` 与 `imrocket_import_source` 走本机控制 Socket 的 `/policy`、`/import` 路由，macOS 原生壳与 Windows/Linux Electron 控制通道均已接线；可用环境变量 `IMROCKET_USER_DATA` 指向别的数据目录。
 
 ### 24.4 已知边界
 

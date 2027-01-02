@@ -16,7 +16,7 @@ const tools = countBetween(bridge, 'export const AGENT_TOOL_CATALOG', 'export co
 const resources = countBetween(bridge, 'export const AGENT_RESOURCE_CATALOG', 'export const AGENT_PROMPT_CATALOG')
 const prompts = countBetween(bridge, 'export const AGENT_PROMPT_CATALOG', 'export const AGENT_CLIENTS')
 console.log('catalog:', { tools, resources, prompts })
-ok(tools === 15 && resources === 2 && prompts === 4, '源码目录数量为 15/2/4')
+ok(tools === 17 && resources === 2 && prompts === 4, '源码目录数量为 17/2/4')
 const expected = `${tools} 工具 / ${resources} 资源 / ${prompts} 提示词`
 for (const f of ['README.md', 'docs/FEATURE-MATRIX.md', 'docs/USER-GUIDE.md']) {
   const doc = read(f)

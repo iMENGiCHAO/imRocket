@@ -49,8 +49,8 @@
 ## 界面预览
 
 <p align="center">
-  <img src="docs/images/v2-home-wide.png" width="780" alt="iMrocket 2.0.12 宽屏首页：本地代理已连接、实时速率曲线、当前运行分组卡、网络测速、智能选优与健康自愈">
-  <br><sub><b>宽屏首页</b> — 已连接（本地代理模式）、实时上下行速率、当前节点与实测延迟、网络测速卡（延迟 / 抖动 / 下载 / 上传 + 代理 / 直连双入口与本地记录）、智能选优 / 健康自愈双卡；当前节点、路由模式、订阅节点与本地端口收在一张 Apple 设置风格的原生分组卡片中，左侧栏在首页 / 节点 / 连接 / 订阅 / 设置之间切换</sub>
+  <img src="docs/images/v2-home-wide.png" width="780" alt="iMrocket 2.0.12 宽屏首页：已连接状态、实时速率曲线、当前运行分组卡、网络测速、智能选优与健康自愈">
+  <br><sub><b>宽屏首页</b> — 已连接状态、实时上下行速率、当前节点与实测延迟、网络测速卡（延迟 / 抖动 / 下载 / 上传 + 代理 / 直连双入口与本地记录）、智能选优 / 健康自愈双卡；当前节点、路由模式、订阅节点与本地端口收在一张 Apple 设置风格的原生分组卡片中，左侧栏在首页 / 节点 / 连接 / 订阅 / 设置之间切换</sub>
 </p>
 
 <table>
@@ -78,7 +78,7 @@
   <br><sub><b>设置</b> — 系统代理与 TUN 增强、混合 / MIPS / gVisor / 系统网络栈、mihomo / sing-box 切换、组内与跨组智能选优、外观与启动项</sub>
 </p>
 
-> 以上截图取自 macOS 原生版 v2.0.12 真机安装包导出的真实界面（本地代理模式，不修改系统代理）。完整 13 张宽屏 / 紧凑 / 深色截图（含连接页、节点与订阅紧凑视图、各页深色模式）见 [docs/SCREENSHOTS.md](docs/SCREENSHOTS.md)。Windows / Linux 源码沿用相同的侧栏结构、卡片层级与配色 token，并按各自平台能力显示 TUN / 系统代理开关（安装包待真机验收后发布）。
+> 以上截图取自 macOS 原生版 v2.0.12 已安装应用的真机实时界面（已连接状态）。完整 14 张宽屏 / 紧凑 / 深色截图与状态栏「网速前 5」弹层见 [docs/SCREENSHOTS.md](docs/SCREENSHOTS.md)。Windows / Linux 源码沿用相同的侧栏结构、卡片层级与配色 token，并按各自平台能力显示 TUN / 系统代理开关；安装包由 GitHub Actions 在目标 runner 构建并上传 Release。
 
 ---
 
@@ -113,7 +113,7 @@
 
 ### 自动化与开放能力
 
-- **本地 MCP Server**：**15 工具 / 2 资源 / 4 提示词**，包含 `imrocket_flow_query`、`imrocket_rule_attribution`、`imrocket_audit_log`，直接读取本机账本与控制器。
+- **本地 MCP Server**：**17 工具 / 2 资源 / 4 提示词**，支持读取/配置智能选优策略（`imrocket_policy`）、导入订阅或节点来源（`imrocket_import_source`），以及 `imrocket_flow_query`、`imrocket_rule_attribution`、`imrocket_audit_log` 直读本机账本与控制器；不内置抓取或免费节点池。
 - **CLI / URL Scheme**：`imrocket` CLI 与 `imrocket://` 深度链接，支持连接 / 断开 / 切换节点 / 更新订阅等动作。
 - **AI 安全护栏**：MCP 工具标注只读 / 破坏性；高风险操作（断开连接、切换 rule / global / direct）需用户确认并携带 `confirm: true`。
 - **一键健康自愈**：体检 → 修复 → 反馈；局域网 iPhone 伴侣 RemoteLink（HTTPS + 证书指纹固定）。
@@ -129,7 +129,7 @@
 | 代理 / 直连带宽测速 | ✅ 首页原生 | ✅ 工具箱 | ✅ 工具箱 |
 | 应用内自动更新 | ✅ DMG | ✅ zip | ✅ AppImage |
 | 内核独立更新与回滚 | ✅ | ✅ | ✅ |
-| TUN 模式与 pf 断网保护 | ✅ | 源码支持，待真机验收后发布 | 源码支持，待真机验收后发布 |
+| TUN 模式与断网保护 | ✅ macOS 真机验收（pf） | ✅ 已接入 TUN，待 Windows 真机人工复核 | 暂未开放 TUN，使用系统代理 |
 
 ## 性能实测（v2.0.12 稳定版）
 
@@ -198,6 +198,7 @@ npx electron-builder --linux --x64 --config electron-builder.linux.yml --publish
 | [架构概览](docs/ARCHITECTURE.md) | 原生常驻壳、一次性 worker、Electron 工具箱、特权助手、iOS 伴侣的分工与数据流 |
 | [路由规则说明](docs/ROUTING-RULES.md) | 规则优先级、`MATCH` 唯一性、去重与常见问题 |
 | [性能实测](docs/PERFORMANCE.md) | v2.0.12 空闲 CPU / RSS、TUN 开关耗时与复跑方法 |
+| [工程审计记录](docs/ENGINEERING-AUDIT-2027-01-02.md) | 本轮节点数据联动、状态栏前五、MCP 策略/导入、全仓冗余与过时信息审计、平台边界 |
 | [TUN 验收](docs/TUN-ACCEPTANCE.md) | v2.0.12 TUN 开关、系统代理恢复与固定节点锁定验收 |
 | [版本管理](docs/VERSIONING.md) | v2.0.12 冻结规则与经批准后的发版流程 |
 | [更新日志](CHANGELOG.md) | 按版本记录新增、变更、修复与验证证据 |

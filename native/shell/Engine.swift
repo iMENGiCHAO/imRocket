@@ -3420,28 +3420,20 @@ final class NativeEngine: NSObject, ObservableObject {
                     let grp = dict[groupName] as? [String: Any] ?? [:]
                     current = (grp["now"] as? String) ?? current
                     let all = grp["all"] as? [String] ?? []
-                    let groupTypes: Set<String> = ["Selector", "URLTest", "Fallback", "LoadBalance", "Relay"]
-                    // 合并全部分组叶子节点并使用实时/本会话缓存的真实延迟：首页「服务器」区按最快延迟取前 10，
-                    // 不再按订阅原始顺序展示导致很慢/不可用节点占满首屏。
+                    // 汇总全部分组/订阅叶子节点，使用 10 分钟内的真实实测延迟；
+                    // 节点页与状态栏前五都消费这份结果，过期缓存不再冒充“当前网速”。
                     let cacheNow = Date().timeIntervalSince1970
                     self.pickCacheLock.lock()
-                    // 首页只展示 10 分钟内的真实实测延迟；过期缓存/历史值不再冒充“当前网速”
-                    let cachedDelays = self.pickDelayCache.filter { cacheNow - $0.value.1 < 600 }.mapValues { $0.0 }
+                    // 只展示 10 分钟内的真实实测延迟；过期缓存/历史值不再冒充“当前网速”
+                    let cachedDelays = self.pickDelayCache.filter { cacheNow - $0.value.1 < 600 }
                     self.pickCacheLock.unlock()
-                    var seenLeaf = Set<String>()
-                    func appendLeaf(_ n: String) {
-                        guard seenLeaf.insert(n).inserted else { return }
+                    // 汇总全部分组/订阅的真实叶子节点，而不是只看主策略组直接成员
+                    let leaves = self.allLeafProxyNames(dict: dict, primaryOrder: all)
+                    for n in leaves {
                         let obj = dict[n] as? [String: Any] ?? [:]
                         let t = (obj["type"] as? String) ?? ""
-                        if groupTypes.contains(t) || self.proxySpecialNames.contains(n) { return }
-                        let fresh = cachedDelays[n]
-                        items.append(NodeItem(id: n, name: n, type: t, delay: (fresh ?? 0) > 0 ? fresh : nil, isCurrent: n == current))
-                    }
-                    for n in all { appendLeaf(n) }
-                    // 订阅自带策略组/自动组里可能有不在主组直接成员中的节点，补全后再统一按延迟排序
-                    for (_, obj) in dict {
-                        guard let g = obj as? [String: Any], let gt = g["type"] as? String, groupTypes.contains(gt) else { continue }
-                        if let sub = g["all"] as? [String] { for n in sub { appendLeaf(n) } }
+                        let fresh = self.resolveFreshDelay(n, dict: dict, freshCached: cachedDelays, now: cacheNow)
+                        items.append(NodeItem(id: n, name: n, type: t, delay: fresh, isCurrent: n == current))
                     }
                     items.sort { a, b in
                         switch (a.delay, b.delay) {
@@ -3578,7 +3570,10 @@ final class NativeEngine: NSObject, ObservableObject {
                     }
 
                     let primaryLeaves = leafNames(groupName)
-                    let leafSet = Set(primaryLeaves)
+                    let primaryRaw = (primary["all"] as? [String]) ?? primaryLeaves
+                    // 节点页汇总所有策略组/订阅的叶子节点，避免部分订阅节点只存在于子策略组时被漏掉
+                    let allLeaves = self.allLeafProxyNames(dict: dict, primaryOrder: primaryRaw)
+                    let leafSet = Set(allLeaves)
                     let cacheNow = Date().timeIntervalSince1970
                     self.pickCacheLock.lock()
                     let freshCached = self.pickDelayCache.filter { cacheNow - $0.value.1 < 600 }
@@ -3589,24 +3584,8 @@ final class NativeEngine: NSObject, ObservableObject {
                         guard itemMap[n] == nil else { return }
                         let obj = dict[n] as? [String: Any] ?? [:]
                         let t = (obj["type"] as? String) ?? ""
-                        let histArr = obj["history"] as? [[String: Any]] ?? []
-                        let histLast = histArr.last
-                        let histDelay = histLast.flatMap { ($0["delay"] as? Int) ?? ($0["delay"] as? NSNumber)?.intValue }
-                        let histAt = Self.parseProxyHistoryTime(histLast?["time"])
-                        // 延迟来源必须带时间戳：优先用本进程实测缓存（10 分钟内），
-                        // 只有当内核 history 的时间确实比缓存新（或缓存不存在且 history 在 10 分钟内）才采信 history；
-                        // history 里的旧正值（甚至失败记录）不再被当成当前有效网速，避免失效节点长期赖在有效列表里。
-                        var lastDelay: Int?
-                        if let c = freshCached[n] {
-                            if let ht = histAt, ht > c.1 {
-                                lastDelay = (histDelay ?? 0) > 0 ? histDelay : nil
-                            } else {
-                                lastDelay = c.0
-                            }
-                        } else if let ht = histAt, cacheNow - ht < 600, (histDelay ?? 0) > 0 {
-                            lastDelay = histDelay
-                        }
-                        itemMap[n] = NodeItem(id: n, name: n, type: t, delay: (lastDelay ?? 0) > 0 ? lastDelay : nil, isCurrent: n == current)
+                        let lastDelay = self.resolveFreshDelay(n, dict: dict, freshCached: freshCached, now: cacheNow)
+                        itemMap[n] = NodeItem(id: n, name: n, type: t, delay: lastDelay, isCurrent: n == current)
                         itemOrder.append(n)
                     }
                     // 节点页按订阅链接来源分组：优先读配置构建时落盘的 node-sub-map.json（O(n) 无 IPC），
@@ -3627,7 +3606,7 @@ final class NativeEngine: NSObject, ObservableObject {
                         var order: [String] = []
                         var subsNodes: [String: [String]] = [:]
                         var subsName: [String: String] = [:]
-                        for n in primaryLeaves {
+                        for n in allLeaves {
                             guard let meta = subIdByName[n] else { continue }
                             if subsNodes[meta.id] == nil {
                                 order.append(meta.id)
@@ -3655,14 +3634,14 @@ final class NativeEngine: NSObject, ObservableObject {
                         groups.append(NodeGroupData(id: gid, name: gname, type: "Subscription", nowLeaf: names.contains(current) ? current : "", nodeNames: names))
                         for n in names { ensureItem(n) }
                     }
-                    let unassigned = primaryLeaves.filter { !used.contains($0) }
+                    let unassigned = allLeaves.filter { !used.contains($0) }
                     if !unassigned.isEmpty {
                         groups.append(NodeGroupData(id: "__other__", name: "其他节点", type: "Subscription", nowLeaf: unassigned.contains(current) ? current : "", nodeNames: unassigned))
                         for n in unassigned { ensureItem(n) }
                     }
-                    if groups.isEmpty && !primaryLeaves.isEmpty {
-                        groups.append(NodeGroupData(id: "__all__", name: "全部节点", type: (primary["type"] as? String) ?? "", nowLeaf: current, nodeNames: primaryLeaves))
-                        for n in primaryLeaves { ensureItem(n) }
+                    if groups.isEmpty && !allLeaves.isEmpty {
+                        groups.append(NodeGroupData(id: "__all__", name: "全部节点", type: (primary["type"] as? String) ?? "", nowLeaf: current, nodeNames: allLeaves))
+                        for n in allLeaves { ensureItem(n) }
                     }
                     items = itemOrder.compactMap { itemMap[$0] }
                 }
@@ -4269,6 +4248,12 @@ final class NativeEngine: NSObject, ObservableObject {
 
     /// 递归收集策略组下的真实叶子节点（跳过内置策略与组名），用于组内/跨组合并选优
     private func collectProxyLeaves(_ names: [String], dict: [String: Any], seen: inout Set<String>, out: inout [String]) {
+        var leafSet = Set(out)
+        collectProxyLeaves(names, dict: dict, seen: &seen, out: &out, leafSet: &leafSet)
+    }
+
+    /// O(1) 叶子去重：千节点订阅下避免用数组 contains 做平方级扫描阻塞节点页加载。
+    private func collectProxyLeaves(_ names: [String], dict: [String: Any], seen: inout Set<String>, out: inout [String], leafSet: inout Set<String>) {
         for n in names {
             if proxySpecialNames.contains(n) { continue }
             guard let obj = dict[n] as? [String: Any] else { continue }
@@ -4276,8 +4261,10 @@ final class NativeEngine: NSObject, ObservableObject {
             if proxyGroupTypes.contains(t) {
                 if seen.contains(n) { continue }
                 seen.insert(n)
-                if let sub = obj["all"] as? [String] { collectProxyLeaves(sub, dict: dict, seen: &seen, out: &out) }
-            } else if !out.contains(n) {
+                if let sub = obj["all"] as? [String] {
+                    collectProxyLeaves(sub, dict: dict, seen: &seen, out: &out, leafSet: &leafSet)
+                }
+            } else if leafSet.insert(n).inserted {
                 out.append(n)
             }
         }
@@ -4288,6 +4275,52 @@ final class NativeEngine: NSObject, ObservableObject {
         var leaves: [String] = []
         collectProxyLeaves([name], dict: dict, seen: &seen, out: &leaves)
         return leaves
+    }
+
+    /// 全部分组/订阅的叶子节点（主策略组顺序优先，其余策略组按名称稳定补齐）：
+    /// 节点页、状态栏前五和测速缓存共用这份集合，避免不同板块各自只取主组导致数据割裂。
+    private func allLeafProxyNames(dict: [String: Any], primaryOrder: [String]) -> [String] {
+        var seen = Set<String>()
+        var leaves: [String] = []
+        var leafSet = Set<String>()
+        collectProxyLeaves(primaryOrder, dict: dict, seen: &seen, out: &leaves, leafSet: &leafSet)
+        for key in dict.keys.sorted() {
+            guard let obj = dict[key] as? [String: Any],
+                  let t = obj["type"] as? String, proxyGroupTypes.contains(t),
+                  let sub = obj["all"] as? [String] else { continue }
+            collectProxyLeaves(sub, dict: dict, seen: &seen, out: &leaves, leafSet: &leafSet)
+        }
+        // 兜底：未挂到任何策略组的顶层真实节点也属于可用节点来源
+        for key in dict.keys.sorted() {
+            guard !proxySpecialNames.contains(key), !proxyGroupTypes.contains((dict[key] as? [String: Any])?["type"] as? String ?? "") else { continue }
+            if let obj = dict[key] as? [String: Any],
+               !(obj["type"] as? String ?? "").isEmpty,
+               leafSet.insert(key).inserted {
+                leaves.append(key)
+            }
+        }
+        return leaves
+    }
+
+    /// 读取单个节点的新鲜实测延迟：进程内 10 分钟缓存与内核最近 10 分钟 history 取较新者，
+    /// 过期正值与失败结果一律不采信，防止旧网速长期占位。
+    private func resolveFreshDelay(_ name: String, dict: [String: Any], freshCached: [String: (Int, TimeInterval)], now: TimeInterval) -> Int? {
+        let obj = dict[name] as? [String: Any] ?? [:]
+        let histArr = obj["history"] as? [[String: Any]] ?? []
+        let histLast = histArr.last
+        let histDelay = histLast.flatMap { ($0["delay"] as? Int) ?? ($0["delay"] as? NSNumber)?.intValue }
+        let histAt = Self.parseProxyHistoryTime(histLast?["time"])
+        var lastDelay: Int?
+        if let c = freshCached[name] {
+            if let ht = histAt, ht > c.1 {
+                lastDelay = (histDelay ?? 0) > 0 ? histDelay : nil
+            } else {
+                lastDelay = c.0
+            }
+        } else if let ht = histAt, now - ht < 600, (histDelay ?? 0) > 0 {
+            lastDelay = histDelay
+        }
+        return (lastDelay ?? 0) > 0 ? lastDelay : nil
     }
 
     private func measureCandidateDelays(_ candidates: [String], directAll: [String], proxyGroup: String, dict: [String: Any]) -> [String: Int] {
@@ -4644,6 +4677,9 @@ final class NativeEngine: NSObject, ObservableObject {
             if head == "guard" {
                 return (200, guardDict())
             }
+            if head == "policy" {
+                return (200, policyDict())
+            }
         }
         if head == "show" {
             // 唤醒窗口不排引擎串行网络队列，避免测速/自愈进行中唤醒卡顿或客户端超时断开
@@ -4744,6 +4780,24 @@ final class NativeEngine: NSObject, ObservableObject {
             return box.result
         }
 
+        // 智能体/CLI 导入订阅、单节点链接或 Base64 节点内容：独立连接线程等待完整导入并热应用，不占用引擎串行队列
+        if head == "import" && (method == "POST" || method == "GET") {
+            let content = (params["content"] ?? params["url"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !content.isEmpty else { return (400, ["ok": false, "error": "缺少 content（订阅地址 / 单节点分享链接 / Base64 内容）"]) }
+            guard content.utf8.count <= 60000 else { return (400, ["ok": false, "error": "内容超过 60KB 上限"]) }
+            let name = (params["name"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let sem = DispatchSemaphore(value: 0)
+            let box = ResultBox()
+            addSubscription(url: content, name: name) { ok, msg in
+                box.result = (ok ? 200 : 500, ["ok": ok, "message": msg, "source": "agent"])
+                sem.signal()
+            }
+            if sem.wait(timeout: .now() + 130) == .timedOut {
+                return (504, ["ok": false, "error": "导入超时，请检查链接可达性或稍后在主窗口查看订阅状态"])
+            }
+            return box.result
+        }
+
         // 其余操作排入引擎串行队列；只读/非关键请求超时排队丢弃，但「开关连接 / 开关 TUN / 开关系统代理」等用户主动操作永不丢弃！
         let enqueuedAt = Date()
         let isCriticalControl = ["on", "off", "tun", "sysproxy", "kernel", "restart", "apply-settings", "rebuild"].contains(head)
@@ -4815,6 +4869,31 @@ final class NativeEngine: NSObject, ObservableObject {
         ]
     }
 
+    /// 当前选网策略快照（供 MCP / CLI 读取；固定节点时明确标记 smartPickLocked，避免误以为策略已生效）
+    private func policyDict() -> [String: Any] {
+        let s = settings()
+        let group = (s["smartPickGroup"] as? Bool) ?? false
+        let cross = (s["smartPickCross"] as? Bool) ?? false
+        let pin = pinnedNodeName()
+        let mode = group && cross ? "both" : (group ? "group" : (cross ? "cross" : "off"))
+        return [
+            "ok": true,
+            "smartPickGroup": group,
+            "smartPickCross": cross,
+            "smartPickMode": mode,
+            "pinnedNode": pin,
+            "smartPickLocked": !pin.isEmpty,
+            "note": pin.isEmpty ? "智能选优按当前模式生效" : "当前已锁定节点，智能选优开关已保存但不会自动切换；需用户显式解锁"
+        ]
+    }
+
+    private func parseControlBool(_ raw: String?) -> Bool? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !raw.isEmpty else { return nil }
+        if ["1", "true", "yes", "on"].contains(raw) { return true }
+        if ["0", "false", "no", "off"].contains(raw) { return false }
+        return nil
+    }
+
     private func handleControlSync(method: String, head: String, segs: [String], params: [String: String]) -> (Int, [String: Any]) {
         let writeAction = (method == "POST" || method == "GET")
         if writeAction {
@@ -4877,6 +4956,28 @@ final class NativeEngine: NSObject, ObservableObject {
                 return (ok ? 200 : 500, ["ok": ok, "node": name, "message": msg])
             case "autoheal":
                 return (200, autoHeal())
+            case "policy":
+                let current = settings()
+                var patch: [String: Any] = [:]
+                for key in ["smartPickGroup", "smartPickCross"] {
+                    guard let raw = params[key] else { continue }
+                    guard let val = parseControlBool(raw) else {
+                        return (400, ["ok": false, "error": "用法：policy smartPickGroup=0|1 [smartPickCross=0|1]"])
+                    }
+                    if ((current[key] as? Bool) ?? false) != val { patch[key] = val }
+                }
+                guard !patch.isEmpty else {
+                    var out = policyDict(); out["unchanged"] = true
+                    return (200, out)
+                }
+                _ = updateSettings(patch)
+                let pinned = !pinnedNodeName().isEmpty
+                // 固定节点锁 IP 只能由用户显式解除：只保存策略开关，不自动解锁、不自动切节点
+                if !pinned { refreshSmartPickAfterToggle() }
+                var out = policyDict()
+                out["changed"] = Array(patch.keys).sorted()
+                out["applied"] = !pinned
+                return (200, out)
             default:
                 break
             }

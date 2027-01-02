@@ -63,7 +63,7 @@ async function main() {
     ok(info.ok && info.app === 'iMrocket' && info.version === '1.5.0')
     eq(info.launcherPath, path.join(base, 'resources/bin/imrocket-mcp'))
     ok(info.launcherExists === true && info.scriptExists === true && info.socketExists === false)
-    eq(info.tools.length, 15)
+    eq(info.tools.length, 17)
     eq(info.resources.length, 2)
     eq(info.prompts.length, 4)
     eq(info.clients.length, 3)
@@ -73,11 +73,11 @@ async function main() {
     ok(info.tools.every((t) => t.name && t.title && t.title.zh && t.title.en && t.description && t.description.zh && t.description.en && (t.category === 'read' || t.category === 'control')))
   })
 
-  await test('主进程工具清单与 MCP 脚本工具清单一致（15 个，含诊断/测速/选优/体检/自愈/流量账本/规则归因/审计）', () => {
+  await test('主进程工具清单与 MCP 脚本工具清单一致（17 个，含诊断/测速/选优/体检/自愈/流量账本/规则归因/审计/策略/来源导入）', () => {
     const mcpSrc = read('resources/bin/imrocket-mcp.cjs')
     const names = [...mcpSrc.matchAll(/^\s{4}name: '(imrocket_[a-z_]+)'/gm)].map((m) => m[1])
     const catalog = agent.AGENT_TOOL_CATALOG.map((t) => t.name)
-    ok(names.length === 15, 'mcp tools=' + names.length)
+    ok(names.length === 17, 'mcp tools=' + names.length)
     eq(catalog.slice().sort(), names.slice().sort())
     ok(names.includes('imrocket_diagnose') && names.includes('imrocket_test_delay') && names.includes('imrocket_pick_fastest') && names.includes('imrocket_node_health') && names.includes('imrocket_autoheal'))
   })
@@ -125,6 +125,31 @@ async function main() {
     ok(r3.status === 400 && r3.body.ok === false)
     const r4 = await control.handleControlRequest(p1, { ...deps, testDelay: undefined })
     ok(r4.status === 501 && r4.body.ok === false)
+  })
+
+  await test('control-server 暴露 policy / import 供智能体配置策略与导入来源', async () => {
+    const pg = control.parseControlRequest('GET', '/policy')
+    eq(pg.action, 'policy'); eq(pg.method, 'GET')
+    const pp = control.parseControlRequest('POST', '/policy', 'smartPickGroup=1&smartPickCross=0')
+    eq(pp.action, 'policy'); eq(pp.params.smartPickGroup, '1')
+    const imp = control.parseControlRequest('POST', '/import', 'content=' + encodeURIComponent('ss://demo') + '&name=x')
+    eq(imp.action, 'import'); eq(imp.params.content, 'ss://demo')
+    const deps = {
+      getStatus: () => ({}), on: () => ({ ok: true }), off: () => ({ ok: true }), setMode: () => ({ ok: true }), selectNode: () => ({ ok: true }),
+      getPolicy: () => ({ smartPickGroup: false, smartPickCross: false, smartPickMode: 'off', pinnedNode: '', smartPickLocked: false }),
+      setPolicy: (p) => ({ smartPickGroup: p.smartPickGroup === '1', smartPickCross: false, smartPickMode: p.smartPickGroup === '1' ? 'group' : 'off', applied: true }),
+      importSource: (p) => ({ ok: true, message: '导入成功', content: p.content })
+    }
+    const r = await control.handleControlRequest(pg, deps)
+    ok(r.status === 200 && r.body.ok === true && r.body.smartPickMode === 'off')
+    const r2 = await control.handleControlRequest(pp, deps)
+    ok(r2.status === 200 && r2.body.smartPickMode === 'group' && r2.body.applied === true)
+    const r3 = await control.handleControlRequest(imp, deps)
+    ok(r3.status === 200 && r3.body.ok === true && r3.body.content === 'ss://demo')
+    const r4 = await control.handleControlRequest(control.parseControlRequest('POST', '/import', ''), deps)
+    ok(r4.status === 400 && r4.body.ok === false)
+    const r5 = await control.handleControlRequest(pp, { ...deps, setPolicy: undefined })
+    ok(r5.status === 501 && r5.body.ok === false)
   })
 
   console.log('\n== B. 底栏主页按钮靠左 + Apple 交互 ==')

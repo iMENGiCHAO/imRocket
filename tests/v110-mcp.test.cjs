@@ -57,6 +57,17 @@ function startMockServer() {
           state.node = '日本 03'
           return send({ ok: true, name: '日本 03', delay: 42, tested: 3, failed: 0 })
         }
+        if (req.url === '/policy' && req.method === 'GET') {
+          return send({ ok: true, smartPickGroup: false, smartPickCross: false, smartPickMode: 'off', pinnedNode: '', smartPickLocked: false })
+        }
+        if (req.url === '/policy' && req.method === 'POST') {
+          const g = form.smartPickGroup === '1' || form.smartPickGroup === 'true'
+          const c = form.smartPickCross === '1' || form.smartPickCross === 'true'
+          return send({ ok: true, smartPickGroup: g, smartPickCross: c, smartPickMode: g && c ? 'both' : (g ? 'group' : (c ? 'cross' : 'off')), pinnedNode: '', smartPickLocked: false, applied: true })
+        }
+        if (req.url === '/import' && req.method === 'POST') {
+          return send({ ok: true, message: '订阅已导入并同步到节点组', source: 'agent' })
+        }
         return send({ ok: false, message: 'not found' }, 404)
       })
     })
@@ -120,8 +131,8 @@ async function main() {
     const list = await mcp.call({ jsonrpc: '2.0', id: 3, method: 'tools/list' })
     const names = (list.result.tools || []).map((t) => t.name)
     const expected = ['imrocket_status', 'imrocket_connect', 'imrocket_disconnect', 'imrocket_set_mode', 'imrocket_list_nodes', 'imrocket_select_node', 'imrocket_show_window', 'imrocket_diagnose', 'imrocket_test_delay', 'imrocket_pick_fastest', 'imrocket_node_health', 'imrocket_autoheal']
-    expected.push('imrocket_flow_query', 'imrocket_rule_attribution', 'imrocket_audit_log')
-    ok('tools/list 返回 15 个工具', names.length === 15 && expected.every((n) => names.includes(n)), names.join(','))
+    expected.push('imrocket_flow_query', 'imrocket_rule_attribution', 'imrocket_audit_log', 'imrocket_policy', 'imrocket_import_source')
+    ok('tools/list 返回 17 个工具', names.length === 17 && expected.every((n) => names.includes(n)), names.join(','))
     const modeTool = (list.result.tools || []).find((t) => t.name === 'imrocket_set_mode')
     ok('imrocket_set_mode schema 枚举 rule/global/direct', modeTool && modeTool.inputSchema.properties.mode.enum.join(',') === 'rule,global,direct')
     ok('imrocket_select_node 必填 name', (() => { const t = (list.result.tools || []).find((x) => x.name === 'imrocket_select_node'); return t && t.inputSchema.required.includes('name') })())
@@ -219,6 +230,22 @@ async function main() {
     const best = await mcp.call({ jsonrpc: '2.0', id: 27, method: 'tools/call', params: { name: 'imrocket_pick_fastest', arguments: {} } })
     const bestObj = JSON.parse(best.result.content[0].text)
     ok('pick_fastest 切到最低延迟节点', best.result.isError === false && bestObj.name === '日本 03' && bestObj.delay === 42 && state.node === '日本 03' && state.calls.some((c) => c.url === '/best'))
+
+    // 12f. policy 只读/写需 confirm；import_source 需 confirm 且透传到控制通道
+    const pol = await mcp.call({ jsonrpc: '2.0', id: 28, method: 'tools/call', params: { name: 'imrocket_policy', arguments: {} } })
+    const polObj = JSON.parse(pol.result.content[0].text)
+    ok('policy 无参数只读当前策略', pol.result.isError === false && polObj.ok === true && polObj.smartPickMode === 'off')
+    const polDenied = await mcp.call({ jsonrpc: '2.0', id: 29, method: 'tools/call', params: { name: 'imrocket_policy', arguments: { smartPickGroup: true } } })
+    const polDeniedObj = JSON.parse(polDenied.result.content[0].text)
+    ok('policy 修改缺少 confirm 被拒绝', polDenied.result.isError === true && /confirm/.test(polDeniedObj.error || ''))
+    const polSet = await mcp.call({ jsonrpc: '2.0', id: 30, method: 'tools/call', params: { name: 'imrocket_policy', arguments: { smartPickGroup: true, smartPickCross: true, confirm: true } } })
+    const polSetObj = JSON.parse(polSet.result.content[0].text)
+    ok('policy 带 confirm 写入组内+跨组', polSet.result.isError === false && polSetObj.smartPickMode === 'both' && state.calls.some((c) => c.url === '/policy' && c.method === 'POST' && c.form.smartPickGroup === '1'))
+    const impDenied = await mcp.call({ jsonrpc: '2.0', id: 31, method: 'tools/call', params: { name: 'imrocket_import_source', arguments: { content: 'ss://demo' } } })
+    ok('import_source 缺少 confirm 被拒绝', impDenied.result.isError === true && JSON.parse(impDenied.result.content[0].text).ok === false)
+    const imp = await mcp.call({ jsonrpc: '2.0', id: 32, method: 'tools/call', params: { name: 'imrocket_import_source', arguments: { content: 'ss://demo', name: '公开节点', confirm: true } } })
+    const impObj = JSON.parse(imp.result.content[0].text)
+    ok('import_source 带 confirm 转发到 /import', imp.result.isError === false && impObj.ok === true && state.calls.some((c) => c.url === '/import' && c.form.content === 'ss://demo'))
 
     // 13. Content-Length 帧兼容
     const body = JSON.stringify({ jsonrpc: '2.0', id: 14, method: 'ping' })

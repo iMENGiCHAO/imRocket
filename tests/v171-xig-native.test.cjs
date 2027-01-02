@@ -29,7 +29,7 @@ ok(ui.includes('struct XToastModifier') && ui.includes('.xToast(') && ui.include
 
 // 功能层：修复旧版原生节点 delay 恒 nil 的问题，并支持单节点测速与速率历史
 ok(eng.includes('uiRateHistory') && eng.includes('hist.removeFirst(hist.count - 40)'), 'Engine 发布实时速率历史序列供首页曲线消费')
-ok(eng.includes('func ensureItem') && eng.includes('itemMap[n] = NodeItem(id: n, name: n, type: t, delay: (lastDelay ?? 0) > 0 ? lastDelay : nil'), '节点页分组列表填充内核 history 最新延迟（不再恒为 nil 显示 --）')
+ok(eng.includes('func ensureItem') && eng.includes('func resolveFreshDelay') && eng.includes('let lastDelay = self.resolveFreshDelay(n, dict: dict, freshCached: freshCached, now: cacheNow)') && eng.includes('now - ht < 600'), '节点页分组列表只用 10 分钟内新鲜内核 history 延迟（过期正值不冒充当前网速）')
 ok(eng.includes('pickDelayCache.filter { cacheNow - $0.value.1 < 600 }'), '首页汇总只使用 10 分钟内实测延迟，不拿过期历史值冒充当前网速')
 ok(eng.includes('func testSingleDelay(_ name: String') && ui.includes('engine.testSingleDelay('), 'Engine 与原生 UI 接入单节点即时测速')
 

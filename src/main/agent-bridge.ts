@@ -117,6 +117,16 @@ export const AGENT_TOOL_CATALOG: AgentToolMeta[] = [
     title: { zh: '查看写操作审计', en: 'Read write audit log' },
     description: { zh: '读取规则清理、快照回滚等写操作留下的本地审计记录（含快照 id，可回滚）。', en: 'Reads local audit records for write operations such as rule cleanup and snapshot rollback, including rollback snapshot ids.' }
   },
+  {
+    name: 'imrocket_policy', category: 'control', icon: 'target',
+    title: { zh: '读取或配置选网策略', en: 'Read or set selection policy' },
+    description: { zh: '不传开关时只读当前智能选优模式与锁定状态；传 smartPickGroup / smartPickCross 并带 confirm 时仅修改策略开关，不会解锁已固定节点。', en: 'Reads the smart-selection mode and lock state; when smartPickGroup / smartPickCross are supplied with confirm, updates only the policy flags and never unlocks a pinned node.' }
+  },
+  {
+    name: 'imrocket_import_source', category: 'control', icon: 'nodes',
+    title: { zh: '导入订阅或节点来源', en: 'Import subscription or node source' },
+    description: { zh: '带 confirm 导入订阅地址、单节点分享链接或 Base64 节点内容并热应用；应用不内置抓取或免费节点池，公开免费节点的稳定性与隐私风险由使用者判断。', en: 'With confirm, imports a subscription URL, node share link or Base64 node payload and hot-applies it. The app does not crawl or bundle a free-node pool; users judge stability and privacy of public free nodes.' }
+  },
 
 ]
 

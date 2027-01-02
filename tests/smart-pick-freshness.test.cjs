@@ -80,5 +80,18 @@ ok(/XSecondaryButtonStyle\(height: 32, iconOnly: !wideMode\)/.test(ui) && /XPrim
 
 ok(/边栏展开时 LOGO 只出现在左侧边栏[\s\S]*if !wideMode \{\s*MainStatusIcon\(engine: engine, size: 54\)/.test(ui) && /边栏展开时左侧边栏已有 LOGO[\s\S]*if !wideMode \{\s*MainStatusIcon\(engine: engine, size: 46\)/.test(ui), '边栏展开时右侧首页/设置页不重复显示 LOGO，边栏收起时才在内容区显示品牌图标')
 
+// H. 全订阅节点汇总 + 状态栏网速前五共用数据源
+ok(eng.includes('func allLeafProxyNames(dict: [String: Any], primaryOrder: [String]) -> [String]') && /for key in dict\.keys\.sorted\(\)[\s\S]{0,500}collectProxyLeaves\(sub, dict: dict, seen: &seen, out: &leaves, leafSet: &leafSet\)/.test(eng), 'Engine 汇总所有策略组/订阅的叶子节点，不再只取主策略组直接成员')
+ok(eng.includes('leafSet.insert(n).inserted') && !/!out\.contains\(n\)/.test(eng) && !/!leaves\.contains\(key\)/.test(eng), '节点叶子收集使用 Set 去重，千节点订阅不会因数组 contains 平方级扫描卡住节点页')
+ok(eng.includes('let allLeaves = self.allLeafProxyNames(dict: dict, primaryOrder: primaryRaw)') && eng.includes('let unassigned = allLeaves.filter { !used.contains($0) }') && eng.includes('groups.append(NodeGroupData(id: "__other__", name: "其他节点"'), '节点页使用全订阅叶子集合，未映射订阅的节点也进入“其他节点”而不是被丢弃')
+ok(eng.includes('func resolveFreshDelay') && (eng.match(/resolveFreshDelay\(/g) || []).length >= 3, 'fetchNodes 与 fetchNodeGroups 共用 resolveFreshDelay 统一 10 分钟新鲜度判断')
+ok(/fetchNodes[\s\S]{0,2500}allLeafProxyNames\(dict: dict, primaryOrder: all\)/.test(eng) && /fetchNodes[\s\S]{0,2500}resolveFreshDelay\(n, dict: dict, freshCached: cachedDelays, now: cacheNow\)/.test(eng), '状态栏 fetchNodes 同样汇总全订阅并采信内核 10 分钟内 history')
+ok(ui.includes('private var topNodes: [NodeItem]') && /model\.items\.filter \{ \(\$0\.delay \?\? 0\) > 0 \}\.prefix\(5\)/.test(ui), '状态栏弹层只取实测有网速的前 5 个节点')
+ok(ui.includes('网速前 5 · 10 分钟内实测') && ui.includes('Text("\\(item.delay ?? 0) ms")') && ui.includes('暂无 10 分钟内测通的节点，打开主窗口测速'), '状态栏前五展示真实延迟与空态提示，不再把无速度节点排进列表')
+ok(eng.includes('if head == "policy"') && eng.includes('case "policy":') && eng.includes('smartPickLocked') && eng.includes('if !pinned { refreshSmartPickAfterToggle() }'), '选网策略接口支持读写且固定节点时不自动解锁/切换')
+ok(eng.includes('if head == "import" && (method == "POST" || method == "GET")') && eng.includes('addSubscription(url: content, name: name)'), '智能体/CLI 来源导入复用应用 addSubscription 链路并热应用')
+ok(ui.includes('static func displayNodeName') && /Text\(XTheme\.displayNodeName\(item\.name\)\)/.test(ui) && /Text\(XTheme\.displayNodeName\(node\.name\)\)/.test(ui), '节点名自带国旗时界面只显示一枚国旗，节点页/状态栏/订阅/详情共用 displayNodeName')
+ok(/Text\(hasNode \? XTheme\.displayNodeName\(name\)/.test(ui) && /XTheme\.flagEmoji\(for: item\.name\)/.test(ui), '首页当前节点卡片与状态栏前五不重复显示两枚国旗')
+
 console.log(`PASS=${pass} FAIL=${fail}`)
 process.exit(fail ? 1 : 0)

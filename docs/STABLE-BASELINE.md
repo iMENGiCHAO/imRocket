@@ -6,7 +6,7 @@
 
 - **版本冻结**：`2.0.12` 是当前唯一稳定版；未经用户明确书面指令，不执行 `version:bump`、不升级版本号、不新建其他版本标签，也不把旧版本包重新上传。
 - **文档以本文件为准**：旧版本专项报告已清理，只保留与当前稳定版相关的文档；过期描述（旧版本号、旧安装包下载、旧 TUN/性能结论）不得再改回去。
-- **发布范围**：当前 GitHub Release 仅保留 macOS Universal 安装包与 `latest.json`；Windows / Linux 旧安装包因存在未在目标平台真机验收的问题已下架，源码保留在仓库，待目标平台真机验收通过后再发布。
+- **发布范围**：当前 GitHub Release 提供 macOS Universal DMG、Windows x64（NSIS + zip）、Linux x64（AppImage / deb / tar.gz）、Android APK、HarmonyOS HAP 与 `latest.json`。Windows / Linux 由 GitHub Actions 目标 runner 构建并做启动冒烟，TUN 等仍需目标平台真机人工复核；Android / HarmonyOS 尚未真机安装验证，边界见 [CROSS-PLATFORM.md](CROSS-PLATFORM.md)。
 - **验收纪律**：任何改动先跑门禁与实机检查，不合格不发布；交付只写真实跑过的命令、日志、测试结果。
 
 ## 2. 本版实机验收记录（2026-12-31）
@@ -22,8 +22,8 @@
   - 开启：`ok=true`，`tunActive=true`，单次代理 `curl` 返回 `204`，日志 `tun: enabled ok`。
   - 关闭：`ok=true`，恢复普通内核，日志 `tun: pre-tun system proxy re-applied ok=true`，状态 `sysProxyOn=true / sysProxyActive=true`，不再出现关掉 TUN 像断网。
   - 本次高负载宿主下内层计时：开 18.75s、关 9.77s（详见 [TUN-ACCEPTANCE.md](TUN-ACCEPTANCE.md)）。
-- **首页「服务器」最快 6 条**
-  - 界面标题：`最快 6` / `按实时延迟从所有分组中选出最快的 6 个节点`；辅助功能枚举到 6 个节点按钮。
+- **首页「服务器」最快 6 条（历史记录，该首页区块已于 2027-01-01 移除，现由节点页承接）**
+  - 当时的验收标题：`最快 6` / `按实时延迟从所有分组中选出最快的 6 个节点`；现节点页汇总全部订阅有效节点，状态栏弹层展示网速前 5。
   - 配置剔除实验性 MASQUE/AmneziaWG 引用并裁剪空策略组，`config.yaml` 中引用为 0。
 - **资源占用（10 秒采样）**
   - 原生壳：CPU 增 0.26s / 10s（约 2.6% 单核），RSS 约 118MB；mihomo：CPU 增 0.10s / 10s（约 1%），RSS 约 96MB；采样时宿主 load average 约 200。详见 [PERFORMANCE.md](PERFORMANCE.md)。
@@ -137,3 +137,13 @@
 - **HarmonyOS**：`harmonyos/dist/iMrocketLink-1.4.1-harmonyos-unsigned.hap`，232 KB，sha256 `bfcc4b0fb7d8865d7c879d76c0169fb81097f0cedd4bac811e96fe4f2d58c947`；hvigor `BUILD SUCCESSFUL`，`CompileArkTS 41.359s`、`PackageHap 4.046s`；bundleName `com.imengichao.imrocketlink`、versionName 1.4.1、compileSdkVersion 5.0.1.106、targetAPIVersion 50001013；明确警告 `No signingConfig found for product default`，未签名、需华为账号签名安装，未真机验证。
 - **共用移动端 H5**：`mobile/shared/www/{index.html,styles.css,app.js}` 零外部依赖；本机 Chrome + playwright-core 在 390×844 验证无 JS 错误、无横向溢出，错误证书指纹被拒绝并提示“配对链接中的证书与指纹不匹配，已拒绝配对”；`tests/mobile-link.test.cjs` PASS=29 FAIL=0 并纳入 `tests/run-all.sh`。
 - **质量门禁**：`tests/run-all.sh` 共 130 个套件；`docs-consistency`、`v150-native`、`smart-pick-freshness`、`mobile-link`、`native-speedtest` 等全部通过后提交并推送。
+
+## 14. 节点数据打通、状态栏前五、AI 控制面与最终打包（2027-01-02，build9）
+
+- **节点板块**：修复取数口径割裂，`allLeafProxyNames` 汇总全部策略组 / 订阅叶子，`resolveFreshDelay` 统一 10 分钟新鲜度（进程内测速缓存与内核 history 取较新者，过期正值和失败不采信）；节点页、订阅“其他节点”归集与状态栏弹层共用同一集合。叶子去重改用 `Set<String>` O(1)，修复千节点订阅下节点页卡在“正在同步 0/0”的性能回归。
+- **状态栏前五**：`MenuBarPopoverView` 过滤 `delay > 0`、按延迟升序取前 5，显示节点名、`N ms` 与当前勾选；无新鲜有效节点时显示空态提示。实机核对弹层真实显示“网速前 5 · 10 分钟内实测”与法国 / 美国节点延迟。
+- **界面细节**：`XTheme.displayNodeName` 去掉名称开头国旗，节点列表、订阅节点行、节点详情、首页当前节点卡、状态栏前五共用，避免叠加两枚国旗；补齐捷克、新西兰等常见地区旗帜映射。
+- **AI 控制面**：MCP 17 工具 / 2 资源 / 4 提示词，新增 `imrocket_policy`（读写组内 / 跨组智能选优，写需 `confirm: true`，固定节点时只保存不改出口）与 `imrocket_import_source`（带 `confirm: true` 导入订阅或节点来源并热应用，不内置抓取或免费节点池）；原生 `/policy`、`/import` 与 Electron 控制通道同步接线。
+- **文档与截图**：`docs/ENGINEERING-AUDIT-2027-01-02.md` 记录修复、全仓审计与 glash 参考结论；已安装最终应用真机捕获 14 张界面截图（13 张宽屏 / 紧凑 / 深色 + 1 张状态栏弹层）归档 `docs/images/`，`v2-banner.png` 同批重合成（1600×520，sha256 `3fb950486928276d94b4da5fdc1a493a14169ef8067afd5e62902e753ee63328`）。
+- **验收**：`swiftc -typecheck` rc=0、`npm run typecheck` rc=0、`npm run lint` rc=0、`smart-pick-freshness` PASS=69 FAIL=0、`v171-xig-native` PASS=34 FAIL=0；全量 `bash tests/run-all.sh` 130 套件全部通过（`SUITES_FAILED=0 ASSERT_TOTAL=2311 FULL_RC=0`）。`scripts/verify-live-mac.sh` PASS=8 FAIL=0，真机节点页显示“全部订阅 · 当前有网速 2 个 / 共 1163 个 · 最快 224 ms”；控制通道 `/quit` 后 `scutil --proxy` HTTP/HTTPS/SOCKS Enable 全 0、无 `iMrocketNative` / `mihomo` 残留。
+- **构建产物**：原生壳 universal `x86_64 arm64`，`build/native-shell/iMrocketNative` sha256 `01c3f8e94e4fcb82c2c2ba6e825d7ba601ee4496585ee52a01affd7d06482b91`；DMG `dist/iMrocket-2.0.12-universal.dmg` 348,901,711 B，sha256 `38762ab8c370c97a60a4a6600efa10ada123d2735530ad2b6cfe039f2aeee38d`，`hdiutil verify` VALID；覆盖安装 `/Applications/iMrocket.app` 后 `codesign --verify --deep --strict` 通过，包内原生壳 sha256 `821e7b0bade71e1dbff811395cb5c5c6a56883f4435d543cb9dd944cd0add3fd`。

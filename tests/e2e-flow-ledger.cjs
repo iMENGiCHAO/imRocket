@@ -359,7 +359,7 @@ async function launchApp(userData) {
       mcp.notify('notifications/initialized')
       const list = await mcp.call('tools/list', {})
       const names = ((list.result && list.result.tools) || []).map((t) => t.name)
-      ok(names.length === 15 && names.includes('imrocket_flow_query') && names.includes('imrocket_rule_attribution') && names.includes('imrocket_audit_log'), 'MCP tools/list 15 个且含 3 个新工具', names.length + ' 个')
+      ok(names.length === 17 && names.includes('imrocket_flow_query') && names.includes('imrocket_rule_attribution') && names.includes('imrocket_audit_log') && names.includes('imrocket_policy') && names.includes('imrocket_import_source'), 'MCP tools/list 17 个且含账本/审计/策略/导入工具', names.length + ' 个')
       const fq = mcpJson(await mcp.call('tools/call', { name: 'imrocket_flow_query', arguments: { since: '24h', groupBy: 'domain', limit: 10 } }))
       ok(fq && fq.ok && fq.matched >= 1 && fq.summary && fq.summary.bytes > 0 && Array.isArray(fq.rows) && fq.rows[0].key === 'flowtest.example', 'MCP imrocket_flow_query 返回真实账本（域名聚合 flowtest.example）', JSON.stringify(fq && { total: fq.total, matched: fq.matched, bytes: fq.summary && fq.summary.bytes, rows: fq.rows && fq.rows.map((r) => r.key) }))
       const ra = mcpJson(await mcp.call('tools/call', { name: 'imrocket_rule_attribution', arguments: { days: 1 } }))
