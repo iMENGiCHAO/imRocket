@@ -378,7 +378,33 @@ async function runCommand(args: string[]): Promise<any> {
     process.stdout.write('__CORE_STAGE__verified\n')
     return { ok: true, version: info.version, file: dl.file, sha256: dl.sha256, kernel: k }
   }
-  throw new Error('未知 worker 命令：' + cmd + '（支持 rebuild / import-sub / refresh-sub / update-subs / remove-sub / ensure-geo / install-helper / ping / core-check-update / core-update-download）')
+  if (cmd === 'speedtest') {
+    // 原生首页「网络测速」走同一套安全测速引擎（原生 net/tls + 代理 CONNECT），避免在 Swift 里重复一套网络实现
+    const { runSpeedtest } = await import('../main/speedtest')
+    const via = argVal(args, '--via', 'direct') === 'proxy' ? 'proxy' : 'direct'
+    const proxyPort = via === 'proxy' ? Math.max(0, Math.round(Number(argVal(args, '--port', '0')) || 0)) : 0
+    if (via === 'proxy' && proxyPort <= 0) return { ok: false, error: '代理测速缺少本地端口' }
+    const baseUrl = argVal(args, '--base-url', process.env.IMROCKET_SPEEDTEST_BASE || '') || undefined
+    const numOpt = (key: string): number | undefined => {
+      const raw = argVal(args, key, '')
+      if (raw === '') return undefined
+      const n = Number(raw)
+      return Number.isFinite(n) && n > 0 ? n : undefined
+    }
+    const result = await runSpeedtest({
+      proxyHost: argVal(args, '--proxy-host', '127.0.0.1') || '127.0.0.1',
+      proxyPort,
+      baseUrl,
+      timeoutMs: numOpt('--timeout-ms'),
+      downBytes: numOpt('--down-bytes'),
+      upBytes: numOpt('--up-bytes'),
+      streams: numOpt('--streams'),
+      latencySamples: numOpt('--latency-samples'),
+      windowMs: numOpt('--window-ms')
+    })
+    return { ok: true, result }
+  }
+  throw new Error('未知 worker 命令：' + cmd + '（支持 rebuild / import-sub / refresh-sub / update-subs / remove-sub / ensure-geo / install-helper / ping / core-check-update / core-update-download / speedtest）')
 }
 
 /** 常驻快速 worker（原生壳内置）：按行接收 {"id":n,"args":[...]}，顺序执行并回写 __WORKER_RESULT__。

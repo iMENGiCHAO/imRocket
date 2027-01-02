@@ -25,6 +25,7 @@ final class RemoteLinkManager {
     private var portNumber = 47821
     private var tokenValue = ""
     private var fingerprintValue = ""
+    private var certificatePemValue = ""
     private var urlsValue: [String] = []
     private var lastErrorValue = ""
     private var identityCache: SecIdentity?
@@ -85,6 +86,20 @@ final class RemoteLinkManager {
         return digest.map { String(format: "%02X", $0) }.joined(separator: ":")
     }
 
+    /// 从 PEM 提取证书 DER 并编码为无填充 base64url（供移动端 HarmonyOS 作为 caData 固定信任锚）
+    static func certificateBase64URLFromPEM(_ pem: String) -> String? {
+        guard let begin = pem.range(of: "-----BEGIN CERTIFICATE-----"),
+              let end = pem.range(of: "-----END CERTIFICATE-----"),
+              begin.upperBound <= end.lowerBound else { return nil }
+        let body = String(pem[begin.upperBound..<end.lowerBound])
+            .components(separatedBy: .whitespacesAndNewlines).joined()
+        guard let der = Data(base64Encoded: body), !der.isEmpty else { return nil }
+        return der.base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
     static func constantTimeEquals(_ a: String, _ b: String) -> Bool {
         guard !a.isEmpty, !b.isEmpty else { return false }
         let ha = Array(SHA256.hash(data: Data(a.utf8)))
@@ -135,6 +150,7 @@ final class RemoteLinkManager {
         let port = portNumber
         let token = tokenValue
         let fp = fingerprintValue
+        let certB64 = certificatePemValue.isEmpty ? "" : (Self.certificateBase64URLFromPEM(certificatePemValue) ?? "")
         let urls = urlsValue
         let running = runningFlag
         var d: [String: Any] = [
@@ -152,7 +168,9 @@ final class RemoteLinkManager {
                 guard let r = u.range(of: "https://"), let r2 = u.range(of: ":", range: r.upperBound..<u.endIndex) else { return nil }
                 return String(u[r.upperBound..<r2.lowerBound])
             } ?? "127.0.0.1"
-            d["pairUrl"] = "imrocketlink://pair?host=\(Self.queryEncode(host))&port=\(port)&token=\(Self.queryEncode(token))&fp=\(Self.queryEncode(fp))"
+            var pairUrl = "imrocketlink://pair?host=\(Self.queryEncode(host))&port=\(port)&token=\(Self.queryEncode(token))&fp=\(Self.queryEncode(fp))"
+            if !certB64.isEmpty { pairUrl += "&cert=\(Self.queryEncode(certB64))" }
+            d["pairUrl"] = pairUrl
         }
         if !lastErrorValue.isEmpty { d["message"] = lastErrorValue }
         return d
@@ -368,6 +386,7 @@ final class RemoteLinkManager {
             return
         }
 
+        let certPem = (try? String(contentsOfFile: EnvPaths.userData + "/remote-link-cert.pem", encoding: .utf8)) ?? ""
         let lanIPs = Self.listLanIPv4()
         let urls = (lanIPs.isEmpty ? ["127.0.0.1"] : lanIPs).map { "https://\($0):\(port)" }
         lock.lock()
@@ -375,6 +394,7 @@ final class RemoteLinkManager {
         portNumber = port
         tokenValue = token
         fingerprintValue = fp
+        certificatePemValue = certPem
         urlsValue = urls
         lastErrorValue = ""
         lock.unlock()

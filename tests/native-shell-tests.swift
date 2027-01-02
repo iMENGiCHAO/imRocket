@@ -370,7 +370,7 @@ if rlPort == 0 {
     let fpFromInfo = (rlInfo["fingerprint"] as? String) ?? ""
     check(expectedFp != nil && expectedFp == fpFromInfo && fpFromInfo.contains(":"), "RemoteLink info fingerprint matches certificate DER SHA-256")
     let pairUrl = (rlInfo["pairUrl"] as? String) ?? ""
-    check(pairUrl.hasPrefix("imrocketlink://pair?") && pairUrl.contains("port=\(rlPort)") && pairUrl.contains("fp="), "RemoteLink pairUrl format valid")
+    check(pairUrl.hasPrefix("imrocketlink://pair?") && pairUrl.contains("port=\(rlPort)") && pairUrl.contains("fp=") && pairUrl.contains("cert=") && RemoteLinkManager.certificateBase64URLFromPEM(certPem) != nil, "RemoteLink pairUrl format valid incl. cert trust anchor")
 
     // 签名不变时重复同步不得重启监听器（防 EADDRINUSE 与握手抖动）
     RemoteLinkManager.shared.syncFromSettings(["remoteLink": ["enabled": true, "port": rlPort, "token": rlToken]])
@@ -657,6 +657,20 @@ check(rrNext.first == "DOMAIN-SUFFIX,example.com,PROXY" && rrNext.filter { $0.co
       "RouteRuleDraft replaces same-match rule and moves it to top (got \(rrNext))")
 let rrNoDup = RouteRuleDraft.applying(existing: rrNext, rule: "DOMAIN-SUFFIX,example.com,PROXY")
 check(rrNoDup == rrNext, "RouteRuleDraft applying identical top rule is idempotent")
+
+// MARK: - SpeedHistoryStore（原生网络测速历史：倒序追加、30 条上限、清空）
+let speedFile = userDataDir + "/speed-history.json"
+for i in 0..<35 {
+    _ = SpeedHistoryStore.append(userData: userDataDir, result: ["ts": 1_000 + i, "via": i % 2 == 0 ? "proxy" : "direct", "downMbps": Double(i) + 0.5])
+}
+let speedLoaded = SpeedHistoryStore.load(userData: userDataDir)
+let speedTs = speedLoaded.map { SoakStore.number($0["ts"]) }
+check(speedLoaded.count == 30 && speedTs.first == 1034 && speedTs.last == 1005, "SpeedHistoryStore keeps newest 30 entries newest-first (count=\(speedLoaded.count) first=\(String(describing: speedTs.first)) last=\(String(describing: speedTs.last)))")
+check(JSONFile.readArray(speedFile).count == 30, "SpeedHistoryStore persists 30 entries to speed-history.json")
+_ = SpeedHistoryStore.append(userData: userDataDir, result: ["bad": Date()])
+check(SpeedHistoryStore.load(userData: userDataDir).count == 30, "SpeedHistoryStore ignores non-JSON result without corrupting history")
+SpeedHistoryStore.clear(userData: userDataDir)
+check(!fm.fileExists(atPath: speedFile) && SpeedHistoryStore.load(userData: userDataDir).isEmpty, "SpeedHistoryStore.clear removes history file")
 
 try? fm.removeItem(atPath: tmpRoot)
 print("SWIFT_NATIVE_TESTS_SUMMARY pass=\(passCount) fail=\(failCount)")

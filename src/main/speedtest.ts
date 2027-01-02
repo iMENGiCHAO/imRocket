@@ -27,6 +27,12 @@ export interface SpeedtestOptions {
   latencySamples?: number
   /** 下载/上传慢速窗口（毫秒，默认 12000）：到窗口按已传输字节结算，避免慢链路固定包超时 */
   windowMs?: number
+  /** 主测速端点被拦截（例如 Cloudflare 403 人机校验）时是否自动切备用线路；自定义 baseUrl 默认关闭 */
+  enableFallback?: boolean
+  /** 备用线路静态下载文件（默认 CacheFly 5MB，按窗口截断） */
+  fallbackDownloadUrl?: string
+  /** 备用线路上传接收端点（默认 httpbin POST） */
+  fallbackUploadUrl?: string
   onPhase?: (p: SpeedtestPhase) => void
 }
 
@@ -54,6 +60,8 @@ export interface SpeedtestResult {
   upBytes: number
   samples: number[]
   durationMs: number
+  /** 主测速端点不可用时是否已自动切到备用线路 */
+  fallback?: boolean
   error?: string
 }
 
@@ -475,7 +483,14 @@ export async function runSpeedtest(opts: SpeedtestOptions = {}): Promise<Speedte
   const downTotal = Math.max(1024, Math.round(opts.downBytes || 25_000_000))
   const upTotal = Math.max(1024, Math.round(opts.upBytes || 10_000_000))
   const latSamples = Math.max(1, Math.min(12, Math.round(opts.latencySamples || 5)))
+  // 生产默认访问 Cloudflare 测速端点：被 403 / 人机校验拦截时自动切备用线路；
+  // 自定义 baseUrl（本地测试、企业私有部署、IMROCKET_SPEEDTEST_BASE 隔离验收）默认不访问外部备用服务器。
+  const allowFallback = opts.enableFallback === true || (opts.enableFallback !== false && !opts.baseUrl)
+  const fbDownUrl = opts.fallbackDownloadUrl || 'https://cachefly.cachefly.net/5mb.test'
+  const fbUpUrl = opts.fallbackUploadUrl || 'https://httpbin.org/post'
+  const fbStreams = Math.max(1, Math.min(2, streams))
   const emit = (p: SpeedtestPhase) => { try { if (opts.onPhase) opts.onPhase(p) } catch { /* UI 回调异常不影响测速 */ } }
+  const errText = (e: any) => String((e && e.message) || e)
   const started = Date.now()
   const result: SpeedtestResult = {
     ts: started,
@@ -494,6 +509,7 @@ export async function runSpeedtest(opts: SpeedtestOptions = {}): Promise<Speedte
   }
   const errors: string[] = []
   const baseReq = { proxyHost, proxyPort, timeoutMs }
+  let fallbackUsed = false
 
   // 1) trace：出口 IP / Cloudflare 边缘节点（本地测试服务器没有该路径时忽略）
   emit({ phase: 'trace' })
@@ -506,41 +522,69 @@ export async function runSpeedtest(opts: SpeedtestOptions = {}): Promise<Speedte
     }
   } catch { /* 非致命 */ }
 
-  // 2) 延迟：1 次预热 + N 次采样（请求 0 字节，按收到响应首字节计时）
+  // 2) 延迟：1 次预热 + N 次采样。主端点用 0 字节下载；备用线路用大文件 HEAD（只收响应头）。
+  const measureLatency = async (fb: boolean): Promise<number[]> => {
+    const xs: number[] = []
+    for (let i = 0; i <= latSamples; i++) {
+      let r: RawHttpResponse
+      if (fb) {
+        r = await rawHttpRequest({ ...baseReq, url: fbDownUrl, method: 'HEAD', timeoutMs: Math.min(timeoutMs, 10000) })
+      } else {
+        r = await rawHttpRequest({ ...baseReq, url: base + '/__down?bytes=0', timeoutMs: Math.min(timeoutMs, 10000) })
+      }
+      if (r.status < 200 || r.status >= 300) throw new Error('HTTP ' + r.status)
+      if (i > 0) xs.push(round1(r.ttfbMs))
+    }
+    return xs
+  }
   emit({ phase: 'latency' })
   try {
-    for (let i = 0; i <= latSamples; i++) {
-      const r = await rawHttpRequest({ ...baseReq, url: base + '/__down?bytes=0', timeoutMs: Math.min(timeoutMs, 10000) })
-      if (r.status >= 400) throw new Error('HTTP ' + r.status)
-      if (i > 0) result.samples.push(round1(r.ttfbMs))
+    result.samples = await measureLatency(false)
+  } catch (e1: any) {
+    if (allowFallback) {
+      try {
+        result.samples = await measureLatency(true)
+        fallbackUsed = true
+      } catch (e2: any) {
+        errors.push('延迟：' + errText(e1) + '；备用线路：' + errText(e2))
+        result.durationMs = Date.now() - started
+        result.error = errors.join('；')
+        emit({ phase: 'error', error: result.error, result })
+        emit({ phase: 'done', result })
+        return result
+      }
+    } else {
+      errors.push('延迟：' + errText(e1))
+      result.durationMs = Date.now() - started
+      result.error = errors.join('；')
+      emit({ phase: 'error', error: result.error, result })
+      emit({ phase: 'done', result })
+      return result
     }
+  }
+  {
     const s = summarizeLatency(result.samples)
     result.latencyMs = s.latencyMs
     result.jitterMs = s.jitterMs
-  } catch (e: any) {
-    errors.push('延迟：' + String((e && e.message) || e))
-    result.durationMs = Date.now() - started
-    result.error = errors.join('；')
-    emit({ phase: 'error', error: result.error, result })
-    emit({ phase: 'done', result })
-    return result
   }
 
   const windowMs = Math.max(1000, Math.round(opts.windowMs || 12000))
 
-  // 3) 下载：streams 条并行流；到窗口后按已接收字节结算，慢速网络不因固定 25MB 超时
-  emit({ phase: 'download', progress: 0 })
-  try {
-    const per = Math.max(1, Math.ceil(downTotal / streams))
+  // 3) 下载：主端点并行下载；被拦截/失败时切备用静态文件（窗口内已接收字节结算）
+  const runDownload = async (fb: boolean) => {
+    emit({ phase: 'download', progress: 0 })
+    const useStreams = fb ? fbStreams : streams
+    const per = fb ? 5_000_000 : Math.max(1, Math.ceil(downTotal / useStreams))
+    const target = Math.max(1, per * useStreams)
     let progressed = 0
-    const rs = await Promise.all(Array.from({ length: streams }, () => rawHttpRequest({
+    const rs = await Promise.all(Array.from({ length: useStreams }, () => rawHttpRequest({
       ...baseReq,
-      url: base + '/__down?bytes=' + per,
+      url: fb ? fbDownUrl : base + '/__down?bytes=' + per,
       timeoutMs: Math.max(timeoutMs, windowMs + 8000),
       deadlineMs: windowMs,
       onData: (n) => {
         progressed += n
-        emit({ phase: 'download', progress: Math.max(0, Math.min(1, progressed / downTotal)) })
+        emit({ phase: 'download', progress: Math.max(0, Math.min(1, progressed / target)) })
       }
     })))
     const bad = rs.find((r) => r.status < 200 || r.status >= 300)
@@ -551,17 +595,39 @@ export async function runSpeedtest(opts: SpeedtestOptions = {}): Promise<Speedte
     result.downBytes = bytes
     result.downMbps = round1((bytes * 8) / (elapsedMs / 1000) / 1e6)
     emit({ phase: 'download', progress: 1 })
+  }
+  try {
+    if (fallbackUsed) {
+      await runDownload(true)
+    } else {
+      try {
+        await runDownload(false)
+      } catch (e1: any) {
+        if (allowFallback) {
+          try {
+            await runDownload(true)
+            fallbackUsed = true
+          } catch (e2: any) {
+            errors.push('下载：' + errText(e1) + '；备用线路：' + errText(e2))
+          }
+        } else {
+          errors.push('下载：' + errText(e1))
+        }
+      }
+    }
   } catch (e: any) {
-    errors.push('下载：' + String((e && e.message) || e))
+    errors.push('下载：' + errText(e))
   }
 
-  // 4) 上传：streams 条并行分块流，按窗口内真正写出的字节计算吞吐
-  emit({ phase: 'upload', progress: 0 })
-  try {
-    const per = Math.max(1, Math.ceil(upTotal / streams))
+  // 4) 上传：主端点并行分块流；失败时切备用上传端点，按窗口内真正写出的字节计算吞吐
+  const runUpload = async (fb: boolean) => {
+    emit({ phase: 'upload', progress: 0 })
+    const useStreams = fb ? fbStreams : streams
+    const targetBytes = fb ? Math.min(upTotal, 4_000_000) : upTotal
+    const per = Math.max(1, Math.ceil(targetBytes / useStreams))
     let progressed = 0
-    const rs = await Promise.all(Array.from({ length: streams }, () => uploadWindow({
-      url: base + '/__up',
+    const rs = await Promise.all(Array.from({ length: useStreams }, () => uploadWindow({
+      url: fb ? fbUpUrl : base + '/__up',
       proxyHost,
       proxyPort,
       bytes: per,
@@ -569,7 +635,7 @@ export async function runSpeedtest(opts: SpeedtestOptions = {}): Promise<Speedte
       windowMs,
       onData: (n) => {
         progressed += n
-        emit({ phase: 'upload', progress: Math.max(0, Math.min(1, progressed / upTotal)) })
+        emit({ phase: 'upload', progress: Math.max(0, Math.min(1, progressed / targetBytes)) })
       }
     })))
     const bytes = rs.reduce((n, r) => n + r.bytes, 0)
@@ -578,13 +644,34 @@ export async function runSpeedtest(opts: SpeedtestOptions = {}): Promise<Speedte
     result.upBytes = bytes
     result.upMbps = round1((bytes * 8) / (elapsedMs / 1000) / 1e6)
     emit({ phase: 'upload', progress: 1 })
+  }
+  try {
+    if (fallbackUsed) {
+      await runUpload(true)
+    } else {
+      try {
+        await runUpload(false)
+      } catch (e1: any) {
+        if (allowFallback) {
+          try {
+            await runUpload(true)
+            fallbackUsed = true
+          } catch (e2: any) {
+            errors.push('上传：' + errText(e1) + '；备用线路：' + errText(e2))
+          }
+        } else {
+          errors.push('上传：' + errText(e1))
+        }
+      }
+    }
   } catch (e: any) {
-    errors.push('上传：' + String((e && e.message) || e))
+    errors.push('上传：' + errText(e))
   }
 
+  if (fallbackUsed) result.fallback = true
   result.durationMs = Date.now() - started
   if (errors.length) result.error = errors.join('；')
-  emit({ phase: errors.length ? 'error' : 'done', error: result.error, result })
+  if (errors.length) emit({ phase: 'error', error: result.error, result })
   emit({ phase: 'done', result })
   return result
 }

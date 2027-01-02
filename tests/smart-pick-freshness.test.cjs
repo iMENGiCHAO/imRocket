@@ -44,6 +44,7 @@ ok(/展开更多节点（还有/.test(ui), '订阅节点过多时分页展开')
 // E. 信息架构：节点页扁平展示所有有效有网速节点；详细分组/编辑合并到订阅展开
 ok(/private var liveItems: \[NodeItem\] \{ sorted\(items\.filter \{ matches\(\$0\) && \(\$0\.delay \?\? 0\) > 0 \}\) \}/.test(ui), '节点页只保留有效且有实测网速的节点')
 ok(/全部订阅 · 当前有网速/.test(ui) && /节点页只做一件事/.test(ui), '节点页跨全部订阅扁平展示，不按订阅分组')
+ok(/showAllNodes/.test(ui) && /显示全部/.test(ui) && /visibleItems/.test(ui), '节点页提供全部节点视图，能看到测速未通过/无速度的订阅节点，避免误以为数据没打通')
 ok(!/groupCard\(/.test(ui) && !/shownGroups/.test(ui), '节点页已移除分组卡片与分组折叠状态')
 ok(/onDetailNode/.test(ui) && /查看与编辑节点详情/.test(ui), '订阅展开明细提供节点详情/编辑入口')
 ok(/pickDelayCache\.filter \{ cacheNow - \$0\.value\.1 < 600 \}/.test(eng), '节点页分组数据优先使用 10 分钟内实测延迟')
@@ -74,6 +75,8 @@ ok(/currentSlowStreak/.test(eng) && /TUN egress dead, switched/.test(eng), '当�
 ok(/node-sub-map\.json/.test(eng) && /if subGroups\.isEmpty \{[\s\S]{0,200}callPersistentWorker\(\["node-groups"\]/.test(eng), '订阅分组优先读本地 node-sub-map 缓存，冷启动 worker 慢时也不阻塞单组测速与展开')
 ok(/readSubNodeNamesFromMap/.test(ui) && /let canTest: Bool/.test(ui) && /canTest: !subNodes\.isEmpty \|\| !\(subNodeNames\[sid\] \?\? \[\]\)\.isEmpty/.test(ui), '单组测速按钮在订阅列表加载后即可用，不依赖内核 /proxies 明细返回')
 ok(/var names = nodesForSub\(item\)\.map \{ \$0\.name \}[\s\S]{0,120}names = subNodeNames\[sid\]/.test(ui) && /for n in subNodeNames\[sid\] \?\? \[\] where seen\.insert\(n\)\.inserted/.test(ui), '单组/全部测速在明细未返回前用本地节点映射回退启动')
+
+ok(/XSecondaryButtonStyle\(height: 32, iconOnly: !wideMode\)/.test(ui) && /XPrimaryButtonStyle\(height: 32, iconOnly: !wideMode\)/.test(ui) && /\.help\("添加订阅链接"\)/.test(ui) && /\.help\(engine\.uiBatchTestRunning \? "停止当前测速" : "测试全部订阅节点的当前延迟"\)/.test(ui), '订阅页边栏收起时工具栏只显示图标并带悬停提示，不再把文字挤成两行')
 
 console.log(`PASS=${pass} FAIL=${fail}`)
 process.exit(fail ? 1 : 0)

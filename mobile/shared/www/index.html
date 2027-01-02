@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#F2F2F7" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+  <title>iMrocket Link</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div id="app" class="app">
+    <div class="top-safe"></div>
+    <main id="screen" class="screen" aria-live="polite"></main>
+    <nav id="tabbar" class="tabbar" aria-label="主导航">
+      <button class="tab active" data-tab="status" aria-label="状态">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.2a8.8 8.8 0 1 0 0 17.6 8.8 8.8 0 0 0 0-17.6Zm0 2.2a6.6 6.6 0 1 1 0 13.2 6.6 6.6 0 0 1 0-13.2Zm-.9 3.1v4.1l3.4 2 1.1-1.8-2.6-1.5V8.5h-1.9Z"/></svg>
+        <span>状态</span>
+      </button>
+      <button class="tab" data-tab="nodes" aria-label="节点">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.4 6.4c0-1.1.9-2 2-2h11.2c1.1 0 2 .9 2 2v11.2c0 1.1-.9 2-2 2H6.4c-1.1 0-2-.9-2-2V6.4Zm2 .2v3h11.2v-3H6.4Zm0 5v2.8h11.2v-2.8H6.4Zm0 4.8v1h11.2v-1H6.4ZM8 7.4h1.6v.8H8v-.8Zm0 5h1.6v.8H8v-.8Z"/></svg>
+        <span>节点</span>
+      </button>
+      <button class="tab" data-tab="settings" aria-label="设置">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8.4a3.6 3.6 0 1 0 0 7.2 3.6 3.6 0 0 0 0-7.2Zm0 1.9a1.7 1.7 0 1 1 0 3.4 1.7 1.7 0 0 1 0-3.4Zm8.2 2.3-.9-.4a7.4 7.4 0 0 0-.2-1.2l.6-.8c.2-.3.2-.7 0-1l-1.4-1.4c-.3-.2-.7-.2-1 0l-.8.6c-.4-.2-.8-.3-1.2-.4l-.4-.9c-.1-.4-.5-.6-.9-.6h-2c-.4 0-.8.2-.9.6l-.4.9c-.4.1-.8.3-1.2.4l-.8-.6c-.3-.2-.7-.2-1 0L5.1 8c-.2.3-.2.7 0 1l.6.8c-.1.4-.2.8-.2 1.2l-.9.4c-.4.1-.6.5-.6.9v2c0 .4.2.8.6.9l.9.4c.1.4.2.8.2 1.2l-.6.8c-.2.3-.2.7 0 1l1.4 1.4c.3.2.7.2 1 0l.8-.6c.4.2.8.3 1.2.4l.4.9c.1.4.5.6.9.6h2c.4 0 .8-.2.9-.6l.4-.9c.4-.1.8-.3 1.2-.4l.8.6c.3.2.7.2 1 0l1.4-1.4c.2-.3.2-.7 0-1l-.6-.8c.1-.4.2-.8.2-1.2l.9-.4c.4-.1.6-.5.6-.9v-2c0-.4-.2-.8-.6-.9Z"/></svg>
+        <span>设置</span>
+      </button>
+    </nav>
+    <div id="modal" class="modal hidden" role="dialog" aria-modal="true"></div>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

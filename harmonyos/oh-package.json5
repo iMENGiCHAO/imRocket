@@ -1,0 +1,8 @@
+{
+  "modelVersion": "5.0.0",
+  "name": "imrocket-link-harmony",
+  "version": "1.4.1",
+  "description": "iMrocket Link HarmonyOS companion for macOS client",
+  "dependencies": {},
+  "devDependencies": {}
+}

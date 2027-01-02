@@ -17,7 +17,7 @@ ok('Swift 源码使用 AppKit + SwiftUI', swift.includes('import AppKit') && swi
 ok('使用 NSStatusItem + NSPopover 原生菜单栏组件', swift.includes('NSStatusItem') && swift.includes('NSPopover'))
 ok('通过 Unix Socket HTTP 访问控制通道', swift.includes('AF_UNIX') && swift.includes('sockaddr_un') && swift.includes('connect(fd'))
 ok('调用 /status /nodes /ping 与控制动作', ['"/status"', '"/nodes"', '"/ping"', '"/on"', '"/off"', '"/mode"', '"/node"', '"/show"'].every((s) => swift.includes(s)))
-ok('菜单栏图标使用 SF Symbol paperplane', swift.includes('paperplane'))
+ok('菜单栏图标使用与主应用统一的火箭图标资源', swift.includes('tray-normal.png') && !swift.includes('paperplane') && swift.includes('rocketTrayIcon'))
 ok('提供路由模式与节点切换绑定', swift.includes('store.setMode') && swift.includes('store.selectNode'))
 ok('打开主窗口回退到 com.imengichao.imrocket', swift.includes('com.imengichao.imrocket'))
 ok('界面书面用名为 iMrocket', swift.includes('Text("iMrocket")') && !swift.includes('梦火箭'))

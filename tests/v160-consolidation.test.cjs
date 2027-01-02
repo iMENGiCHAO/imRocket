@@ -44,11 +44,11 @@ async function main() {
     ok(appUI.includes('if window?.isVisible ?? false { restoreMainAfterStudio = true }'), '未记录进入工具箱前主窗口是否可见')
   })
 
-  await test('菜单栏红色小飞机与品牌状态色一致', () => {
-    ok(appUI.includes('NSImage.SymbolConfiguration(paletteColors: [.systemRed])'), '连接态未使用 systemRed 染色')
-    ok(appUI.includes('img?.isTemplate = false'), '染色图必须关闭 template，否则被系统强制单色')
-    ok(appUI.includes('paperplane.fill') && appUI.includes('accessibilityDescription: "iMrocket 已连接"'), '连接态图标缺失')
-    ok(appUI.includes('func planeTint(connected: Bool') && appUI.includes('planeTint(connected: engine.uiConnected)'), '主窗口/弹窗品牌小飞机未随连接态变红')
+  await test('应用内品牌图标统一为同一枚火箭 LOGO，无旧版红色小飞机', () => {
+    ok(!appUI.includes('paperplane'), '主应用壳已移除旧版 paperplane 小飞机符号')
+    ok(!appUI.includes('func planeTint'), '已移除旧版红色飞机染色函数')
+    ok(appUI.includes('struct MainStatusIcon') && appUI.includes('Image(nsImage: BrandIcon.image)'), '主窗口状态图标使用 BrandIcon 品牌 LOGO')
+    ok(appUI.includes('BrandIcon.image') && appUI.includes('MenuBarPopoverView') && !appUI.includes('NSImage.SymbolConfiguration(paletteColors: [.systemRed])'), '菜单栏弹窗与兜底不再用系统红飞机')
   })
 
   await test('原生菜单含编辑/窗口，文本输入快捷键可用', () => {

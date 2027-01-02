@@ -12,7 +12,7 @@
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Personal%20Use%20%C2%B7%20Commercial%20by%20permission-2ea44f"></a>
 </p>
 
-**iMrocket** 是一款桌面代理客户端：macOS 采用 SwiftUI / AppKit 原生常驻壳作为当前发布主版本；Windows / Linux 桌面端源码保留并沿用同一套信息架构与视觉语言，需在目标平台真机验收通过后才会重新发布安装包。内置 **mihomo + sing-box 双内核**、规则分流、系统代理自动接管与退出还原、TUN 增强、固定节点锁 IP 与智能选优、按订阅来源分组的节点列表、订阅与单节点分享链接直接导入、流量账本，以及开放的本地 MCP / AI 智能体控制面。
+**iMrocket** 是一款跨平台代理客户端：macOS 采用 SwiftUI / AppKit 原生常驻壳作为当前发布主版本；Windows / Linux 桌面端沿用同一套信息架构与视觉语言并提供安装包；Android / HarmonyOS 提供局域网伴侣「iMrocket Link」（共用移动端 H5 界面，HTTPS + 证书指纹固定）。内置 **mihomo + sing-box 双内核**、规则分流、系统代理自动接管与退出还原、TUN 增强、原生代理 / 直连网络测速、固定节点锁 IP 与智能选优、按订阅来源分组的节点列表、订阅与单节点分享链接直接导入、流量账本，以及开放的本地 MCP / AI 智能体控制面。
 
 当前稳定版为 **v2.0.12（冻结基线）**，不自动升级小版本，旧版本与有问题的安装包已清理，说明见 [docs/STABLE-BASELINE.md](docs/STABLE-BASELINE.md)。逐版变更与实测记录见 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -35,18 +35,22 @@
 | 平台 | 架构 | 安装包 |
 | --- | --- | --- |
 | **macOS 13+** | Universal（Intel + Apple Silicon） | [iMrocket-2.0.12-universal.dmg](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.12-universal.dmg) |
+| **Windows 10/11** | x64 | [iMrocket-2.0.12-win-x64-setup.exe](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.12-win-x64-setup.exe) · [zip](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.12-win-x64.zip) |
+| **Linux** | x64 | [AppImage](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.12-linux-x64.AppImage) · [deb](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.12-linux-x64.deb) · [tar.gz](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocket-2.0.12-linux-x64.tar.gz) |
+| **Android** | 全架构 | [iMrocketLink-1.4.1-android.apk](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocketLink-1.4.1-android.apk)（iMrocket Link 局域网伴侣，minSdk 26） |
+| **HarmonyOS** | 手机 / 平板 | [iMrocketLink-1.4.1-harmonyos-unsigned.hap](https://github.com/iMENGiCHAO/imRocket/releases/latest/download/iMrocketLink-1.4.1-harmonyos-unsigned.hap)（未签名调试包，需自备华为签名后安装） |
 
 安装提示：
 
 - **macOS**：打开 DMG 将 `iMrocket.app` 拖入「应用程序」。本包为开源 ad-hoc 签名，首次启动若被 Gatekeeper 拦截，请在「系统设置 → 隐私与安全性」点击「仍要打开」。
-- **Windows / Linux**：旧安装包存在未在目标平台真机验收的问题，已从当前 Release 下架；源码与构建脚本仍保留在仓库，待目标平台真机验收通过后重新发布。
-- **移动端**：Android / HarmonyOS 暂未发布原生客户端。
+- **Windows / Linux**：桌面端由 GitHub Actions 在原生 runner 上构建并执行 `--smoke-test` / xvfb 启动检查；旧版安装包已清理，当前 Release 仅保留本版本资产。
+- **移动端**：Android APK 为已签名安装包（`apksigner` v3 校验通过）；HarmonyOS HAP 为未签名调试产物，需在 DevEco Studio 配置华为开发者签名后安装。移动端当前是局域网伴侣，不提供设备级 VPN。
 
 ## 界面预览
 
 <p align="center">
-  <img src="docs/images/v2-home-wide.png" width="780" alt="iMrocket 2.0.12 宽屏首页：本地代理已连接、实时速率曲线、当前运行分组卡、智能选优与健康自愈">
-  <br><sub><b>宽屏首页</b> — 已连接（本地代理模式）、实时上下行速率、当前节点与实测延迟、智能选优 / 健康自愈双卡；当前节点、路由模式、订阅节点与本地端口收在一张 Apple 设置风格的原生分组卡片中，左侧栏在首页 / 节点 / 连接 / 订阅 / 设置之间切换</sub>
+  <img src="docs/images/v2-home-wide.png" width="780" alt="iMrocket 2.0.12 宽屏首页：本地代理已连接、实时速率曲线、当前运行分组卡、网络测速、智能选优与健康自愈">
+  <br><sub><b>宽屏首页</b> — 已连接（本地代理模式）、实时上下行速率、当前节点与实测延迟、网络测速卡（延迟 / 抖动 / 下载 / 上传 + 代理 / 直连双入口与本地记录）、智能选优 / 健康自愈双卡；当前节点、路由模式、订阅节点与本地端口收在一张 Apple 设置风格的原生分组卡片中，左侧栏在首页 / 节点 / 连接 / 订阅 / 设置之间切换</sub>
 </p>
 
 <table>
@@ -85,6 +89,7 @@
 - **启动即用，退出还原**：启动自动连接并按规则分流；临时接管系统代理前先快照原设置（macOS 各网络服务 / Windows 注册表 / Linux GNOME gsettings），退出、关闭窗口、崩溃或强杀后自动恢复，不把系统留在失效代理上。
 - **双内核可选**：默认 mihomo，可切换 sing-box；事务式切换失败自动回滚，旧内核端口彻底让出。
 - **原生效率**：macOS 原生「连接」页、⌘K 命令面板、全局快捷键；Windows / Linux 桌面端提供完整主窗口与高级工具箱。
+- **网络测速**：macOS 首页原生分组卡一键实测当前线路带宽——「代理测速」经本机混合端口 CONNECT 隧道，「直连测速」绕过系统代理做裸网对照；同时给出延迟、抖动、下载 / 上传 Mbps、边缘节点与耗时（结果内保留出口 IP）。主测速端点被 Cloudflare 403 人机校验拦截时自动切换备用线路（CacheFly 静态文件 + httpbin 上传，界面标注「备用线路」）；结果与最近 30 条历史保存在本地 `speed-history.json`，首页展示最近 3 条并可清空，控制接口提供 `/speedtest?via=proxy|direct`。
 - **TUN 与断网保护**：macOS 支持持久化特权助手（一次授权免密启停）+ pf 断网保护 + 系统代理漂移自愈；关闭 TUN 自动恢复进入 TUN 前的系统代理选择，守护在控制器瞬时超时时不误撤系统代理。Windows / Linux 代码保留，安装包待目标平台真机验收。
 - **应用与内核自动更新**：启动后自动巡检并在主窗口提示新版本；macOS 应用内下载 DMG 校验替换，Windows 下载 zip 由辅助脚本覆盖安装并重启，Linux AppImage 原位替换重启；内核更新安装到用户目录，免管理员授权，失败自动回滚。
 
@@ -94,7 +99,7 @@
 - **组内 / 跨组选优**：可单独启用组内选优，也可交叉启用跨组选优（相当于把各组节点合并后统一挑选更快节点），两种模式可同时运行。
 - **智能节点优选**：结合实时延迟与历史质量分（成功率、延迟 EWMA、时间衰减）选路，带滞回与双次确认，避免节点抖动时来回切换。
 - **订阅与单节点直接导入**：在「添加订阅 / 节点」粘贴订阅链接、`vless://` / `vmess://` / `trojan://` / `ss://` / `tailscale://` 等单节点分享链接或 Base64 内容即可直接入库；支持从剪贴板粘贴、读取二维码图片自动填入；不提供公开节点采集或节点池，节点只来自用户主动添加的订阅与分享链接。
-- **信息分层**：首页只做连接与运行总览（连接主卡 + 原生分组式「当前运行」卡 + 智能工具）；节点页负责「当前有哪些节点真的有网速」；订阅页提供「全部测速」、每条订阅的「测速」与展开后的单节点测速，并可在展开面板查看完整分组节点明细（延迟、当前标识、切换、编辑）。
+- **信息分层**：首页只做连接、运行总览、网络测速与智能工具（连接主卡 + 原生分组式「当前运行」卡 + 网络测速卡 + 智能工具双卡）；节点页跨全部订阅扁平展示当前有网速的节点，并显示「有速度 N / 共 M 个」与「显示全部」切换，可查看未测通或无速度的订阅节点及实时延迟；订阅页提供「全部测速」、每条订阅的「测速」与展开后的单节点测速，并可在展开面板查看完整分组节点明细（延迟、当前标识、切换、编辑）。边栏收起时订阅页工具栏只显示图标，悬停给出完整提示。
 - **测速时效性**：测速成功立即写回带时间戳的缓存，失败或超时立刻清掉旧的正延迟；节点页只认新鲜的实测结果，内置 history 旧值不再冒充当前有速度。当前出口每 30 秒实测，变慢会按 60 秒复评切换，彻底无响应会撤下系统代理并切到实测可用节点（TUN 下先尝试切节点，找不到活节点再关闭 TUN 保网络）；手动固定的节点保持锁 IP 语义，失效时先撤代理、恢复后自动接回。
 - **订阅格式兼容**：自动识别 Clash / mihomo YAML、sing-box、V2Ray / Xray JSON、Surge、Quantumult X、Loon、SSD、多层 base64 与裸 URI；抓取遇 UA 拦截或 HTML 自动切换 UA 重试，失败保留旧节点。
 - **单节点详情与编辑**：可改名称、服务器、端口、凭据、TLS / SNI / UDP、Tailscale 组网字段并热重载；TLS 用 IP 且无 SNI 时给出告警并支持从节点名补全 SNI；详情页可复制分享链接、生成分享二维码。
@@ -121,6 +126,7 @@
 | 系统代理接管与退出还原 | ✅ | ✅ 注册表 / WinINET | ✅ GNOME gsettings |
 | 规则分流 / 双内核 / 订阅 / 单节点导入 | ✅ | ✅ | ✅ |
 | 智能节点优选与固定节点 | ✅ | ✅ | ✅ |
+| 代理 / 直连带宽测速 | ✅ 首页原生 | ✅ 工具箱 | ✅ 工具箱 |
 | 应用内自动更新 | ✅ DMG | ✅ zip | ✅ AppImage |
 | 内核独立更新与回滚 | ✅ | ✅ | ✅ |
 | TUN 模式与 pf 断网保护 | ✅ | 源码支持，待真机验收后发布 | 源码支持，待真机验收后发布 |
@@ -170,11 +176,11 @@ npx electron-builder --linux --x64 --config electron-builder.linux.yml --publish
 
 | 层 | 位置 | 职责 |
 |---|---|---|
-| 原生常驻壳（macOS） | `native/shell/*.swift` | 主窗口 UI、菜单栏、内核生命周期、TUN / 代理守护、RemoteLink 服务 |
+| 原生常驻壳（macOS） | `native/shell/*.swift` | 主窗口 UI、菜单栏、内核生命周期、TUN / 代理守护、RemoteLink 服务；应用内统一使用蓝底白火箭品牌 LOGO，旧版红色小飞机已移除 |
 | Electron 桌面端 | `src/main/` + `src/renderer/` | Windows / Linux 主界面、跨平台系统代理、更新安装、高级工具箱 |
 | 一次性 worker | `src/worker/index.ts` | 订阅导入 / 刷新、配置预校验与写盘（跑完即退） |
 | 特权助手（macOS） | `native/helperd.c` + `src/main/persistent-helper.ts` | root 守护 TUN 内核与 pf 断网保护（uid 校验 + 固定命令白名单） |
-| iOS 伴侣 | `ios/iMrocketLink/` | iPhone 局域网控制伴侣（HTTPS + 证书指纹固定） |
+| 移动端伴侣 | `ios/iMrocketLink/`、`android/`、`harmonyos/`、`mobile/shared/www/` | iOS / Android / HarmonyOS 局域网控制伴侣（HTTPS + 证书指纹固定，共用移动端 H5 界面） |
 
 ## 安全与隐私
 

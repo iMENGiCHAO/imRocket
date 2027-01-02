@@ -51,7 +51,7 @@ ok(ui.includes('func applyAppTheme(_ theme: String)') && ui.includes('Picker("�
 ok(ui.includes('SettingsRowIcon(icon: icon, color: color)') && ui.includes('启用全局快捷键'), '设置页彩色图标分组且保留全局快捷键开关')
 
 // Popover 与既有 AppKit 契约
-ok(ui.includes('planeTint(connected: engine.uiConnected)') && ui.includes('NSImage.SymbolConfiguration(paletteColors: [.systemRed])'), '菜单栏弹窗与状态图标保留连接态红飞机语义')
+ok(!ui.includes('paperplane') && ui.includes('BrandIcon.image') && ui.includes('tray-normal.png'), '主窗口/弹窗/菜单栏统一使用品牌火箭图标，无旧版红色飞机')
 ok(ui.includes('if window?.isVisible ?? false { restoreMainAfterStudio = true }') && ui.includes('NSSelectorFromString("paste:")'), '工具箱恢复主窗口意图与标准编辑菜单快捷键完好')
 
 // CSS 微交互层

@@ -1,0 +1,8 @@
+{
+  "string": [
+    { "name": "module_desc", "value": "iMrocket Link 远程控制伴侣" },
+    { "name": "EntryAbility_desc", "value": "连接局域网内的 Mac 并控制 iMrocket" },
+    { "name": "EntryAbility_label", "value": "iMrocket Link" },
+    { "name": "paste_reason", "value": "用于从剪贴板粘贴 Mac 生成的配对链接" }
+  ]
+}

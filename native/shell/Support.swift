@@ -346,6 +346,24 @@ enum JSONFile {
     }
 }
 
+enum SpeedHistoryStore {
+    static let maxItems = 30
+    static func path(_ userData: String) -> String { userData + "/speed-history.json" }
+    static func load(userData: String) -> [[String: Any]] {
+        Array(JSONFile.readArray(path(userData)).prefix(maxItems))
+    }
+    @discardableResult
+    static func append(userData: String, result: [String: Any]) -> [[String: Any]] {
+        guard JSONSerialization.isValidJSONObject(result) else { return load(userData: userData) }
+        let next = Array(([result] + load(userData: userData)).prefix(maxItems))
+        _ = JSONFile.write(path(userData), next, permissions: 0o600)
+        return next
+    }
+    static func clear(userData: String) {
+        try? FileManager.default.removeItem(atPath: path(userData))
+    }
+}
+
 // MARK: - 长稳采样（原生壳常驻 72h 监测，schema 与 src/main/soak.ts 对齐）
 
 enum SoakStore {

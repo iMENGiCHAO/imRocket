@@ -32,6 +32,7 @@ description: iMrocket 的自治迭代工作流。非平凡修复、性能优化�
 - **订阅删减先草稿校验**：worker 删除/刷新订阅时先在草稿 settings 上剪掉悬空节点引用（pinnedNode/folders/groups/proxyChains），内核预校验通过后再落盘，失败回滚订阅不误删设置。
 - **代理归属识别**：跳过本应用代理必须同时校验回环主机 + 端口；远端主机同端口也是外来冲突（`tests/sysproxy-state.test.cjs`）。
 - **退出只清本机回环，不还原死端口**：`sysproxy-snapshot.json` 里任何 `127.0.0.1` / `localhost` / `::1` 历史快照（如其他工具遗留的 `10808`）在退出/崩溃/强杀守护脚本中一律关闭并清空地址端口，只精确还原非回环远端代理；原生与 Electron 双侧同时覆盖，回归见 `tests/sysproxy-state.test.cjs`、`tests/native-shell-tests.swift` 的 legacy 10808 用例。
+- **外部测速端点必须真实网络复现并兜底**：Cloudflare `speed.cloudflare.com` 在部分出口会返回 403 人机校验（`Just a moment...`），不能只凭本地 mock 判定可用；测速引擎需在主端点被拦截/失败时自动切备用线路（CacheFly 静态文件下载 + httpbin 上传，最长 12 秒窗口），结果标记 `fallback: true`，控制路由与原生首页能显示「备用线路」；自定义 `baseUrl` / `IMROCKET_SPEEDTEST_BASE` 默认不访问外部备用，保护私有部署与隔离验收。回归覆盖 `tests/native-speedtest.test.cjs`（本地 mock 主端点 403 的延迟/下载两条切换路径 + worker 直连/代理/环境覆盖）与 `tests/v120-workstation.test.cjs`（原路径）。
 - **纯逻辑先抽模块再测**：如 `src/main/node-shortlist.ts` 这类选优/筛选逻辑抽成无副作用模块，用 `tests/node-shortlist.test.cjs` 直接跑真实模块，不靠读源码字符串验收。
 
 ## 常用验证命令

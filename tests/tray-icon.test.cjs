@@ -173,8 +173,8 @@ test('独立红色火焰叠层：透明底仅左下火焰有红色像素，供�
   ok(ui.includes('override func hitTest(_ point: NSPoint) -> NSView? { nil }'), '火焰叠层不拦截点击')
   const ms = ui.indexOf('struct MainStatusIcon')
   const iconSlice = ui.slice(ms, ui.indexOf('final class TabSelection', ms))
-  ok(iconSlice.length > 100 && !iconSlice.includes('Color.green'), '主窗口状态图标不再叠绿色圆点（火焰红即连接标识）')
-  ok(iconSlice.includes('Color.secondary'), '未连接主窗口图标为灰白次级色')
+  ok(iconSlice.length > 100 && iconSlice.includes('BrandIcon.image') && !iconSlice.includes('paperplane'), '主窗口图标统一使用品牌火箭 LOGO，不再使用旧版小飞机')
+  ok(!iconSlice.includes('Color.green') && !iconSlice.includes('Color.red'), '主窗口 LOGO 不叠加红/绿状态点，保持与边栏/应用图标一致')
 })
 
 test('托盘状态判定与模板渲染：内核运行且有节点=connected(红火焰)，否则 disconnected(模板)', () => {

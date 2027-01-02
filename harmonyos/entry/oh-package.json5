@@ -1,0 +1,9 @@
+{
+  "name": "entry",
+  "version": "1.4.1",
+  "description": "iMrocket Link entry HAP",
+  "main": "",
+  "author": "iMENGiCHAO",
+  "license": "SEE LICENSE IN LICENSE",
+  "dependencies": {}
+}

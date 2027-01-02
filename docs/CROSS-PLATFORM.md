@@ -1,19 +1,19 @@
 # 跨平台路线与现状（v2.0.12 基线）
 
-> 本文区分三件事：仓库与 Release 已交付的代码、需要在目标平台真机复核的细节、尚未开始的移动端。没有经过目标平台真机验证的能力，不写成“已真机验证”。
+> 本文区分三件事：仓库与 Release 已交付的代码、需要在目标平台真机复核的细节、移动端伴侣的交付边界。没有经过目标平台真机验证的能力，不写成“已真机验证”。
 
 ## 1. 当前真实状态
 
 | 平台 | 形态 | 状态 | 说明 |
 | --- | --- | --- | --- |
-| macOS 13+ | 原生 SwiftUI 常驻壳 + 内嵌 Electron Studio | ✅ 当前发布主版本（v2.0.12 真机验收） | 主窗口、菜单栏、系统代理、TUN 特权助手、固定节点锁 IP、应用与内核更新均已跑通 |
-| Windows 10/11 | Electron Studio + 平台适配 | ⚠️ 源码保留，当前 Release 未发布 | 旧 NSIS / zip 安装包存在未完成真机验收的问题，已下架；WinINET 注册表系统代理、自启、托盘等源码保留；TUN（UAC + wintun.dll）待 Windows 真机验收后重新发布 |
-| Linux x64 | Electron Studio + 平台适配 | ⚠️ 源码保留，当前 Release 未发布 | 旧 AppImage / deb / tar.gz 安装包已下架；GNOME gsettings 系统代理等源码保留；TUN 暂未开放，待目标平台真机验收后重新发布 |
-| Android | 原生 App + 内核库 | ⛔ 未开始 | 需要 VPNService、前台服务、移动端 UI 与安装包体系 |
-| HarmonyOS | 原生 ArkTS App + 内核库 | ⛔ 未开始 | 需要 VpnExtensionAbility、ArkUI 页面与分发签名流程 |
+| macOS 13+ | 原生 SwiftUI 常驻壳 + 内嵌 Electron Studio | ✅ 当前发布主版本（v2.0.12 真机验收） | 主窗口、菜单栏、系统代理、TUN 特权助手、固定节点锁 IP、应用与内核更新均已跑通；应用内统一蓝底白火箭 LOGO，菜单栏使用同形状火箭模板 + 连接态红焰 |
+| Windows 10/11 | Electron 桌面端 + 平台适配 | ✅ 安装包由 GitHub Actions Windows runner 原生构建并做启动冒烟 | NSIS 安装包 + zip；旧包已清理。WinINET 注册表系统代理、自启、托盘等已实现；TUN（UAC + wintun.dll）仍需 Windows 真机人工复核 |
+| Linux x64 | Electron 桌面端 + 平台适配 | ✅ 安装包由 GitHub Actions Ubuntu runner 原生构建并做 xvfb 启动冒烟 | AppImage / deb / tar.gz；旧包已清理。GNOME gsettings 系统代理已实现；TUN 暂未开放，界面提示使用系统代理 |
+| Android | 原生 WebView 壳 + PinTrust + 共用 H5 界面 | ✅ 已签名 APK 构建交付（iMrocket Link 局域网伴侣） | package `com.imengichao.imrocketlink`、versionName 1.4.1、minSdk 26、targetSdk 35，仅 INTERNET 权限；`apksigner` v3 校验通过；无 Android 真机/模拟器，未做实机安装运行验证 |
+| HarmonyOS | ArkTS Stage 工程 + LinkBridge + 共用 H5 界面 | ✅ unsigned HAP 编译交付（iMrocket Link 局域网伴侣） | bundleName `com.imengichao.imrocketlink`、versionName 1.4.1、compileSdk 5.0.1.106；caPath 写入应用沙箱做证书精确信任；未配置华为签名，未实机验证 |
 | iOS | 原生 App | ⛔ 受账号限制 | 无 Apple Developer 账号，无法使用 Network Extension 签名分发；仓库中的 `ios/` 是局域网 RemoteLink 伴侣 |
 
-Windows / Linux 与 macOS 使用同一套 Electron Studio 界面、订阅/规则/配置生成、mihomo / sing-box 双内核与 MCP 工具语义；平台差异集中在系统代理、自启、窗口/托盘、更新安装器和权限边界。
+Windows / Linux 与 macOS 使用同一套 Electron Studio 界面、订阅/规则/配置生成、mihomo / sing-box 双内核与 MCP 工具语义；平台差异集中在系统代理、自启、窗口/托盘、更新安装器和权限边界。Android / HarmonyOS / iOS 当前均为局域网伴侣（iMrocket Link），不是设备级 VPN 客户端。
 
 ## 2. 平台适配现状
 
@@ -30,15 +30,16 @@ Windows / Linux 与 macOS 使用同一套 Electron Studio 界面、订阅/规则
 
 ## 3. 仍需真机复核的项目
 
-- Windows 10/11：安装 v2.0.9 后确认启动即自动接管系统代理、退出后恢复原代理；重点真机复核 TUN：点击开关出现 UAC → 确认后 `Mihomo`/`sing-box` 虚拟网卡出现且可访问网络 → 关闭 TUN / 退出应用后内核与虚拟网卡无残留，并确认未破坏原系统代理。
-- Linux（Ubuntu GNOME 优先）：AppImage 与 deb 启动后确认 gsettings 接管/还原、托盘显示、AppImage 应用内更新；KDE 等非 GNOME 桌面的错误提示是否清晰。
-- Windows TUN 已按独立提权（UAC 包装器）+ wintun.dll 接入，仍需在 Windows 10/11 真机复核驱动加载与退出无残留；Linux TUN 需要独立提权/路由恢复方案，完成前不开启开关。
+- Windows 10/11：CI 已执行 `--smoke-test` 与启动检查；人工真机复核重点为安装后启动即自动接管系统代理、退出后恢复原代理；TUN 点击开关出现 UAC → 确认后虚拟网卡出现且可访问网络 → 关闭 TUN / 退出应用后内核与虚拟网卡无残留，并确认未破坏原系统代理。
+- Linux（Ubuntu GNOME 优先）：CI 已用 xvfb 做启动与 smoke 检查；人工真机复核重点为 AppImage 与 deb 启动后 gsettings 接管/还原、托盘显示、AppImage 应用内更新；KDE 等非 GNOME 桌面的错误提示是否清晰。
+- Android：已通过 `PINTRUST` 8 项单测与 APK 结构门禁；需要 Android 8+ 真机/模拟器安装，验证配对、HTTPS 证书指纹固定、状态/节点/设置页与退出释放。
+- HarmonyOS：已通过 ArkTS 编译与 HAP 结构门禁；需要华为开发者账号签名后在 DevEco Studio 真机运行，验证深链配对、`caPath` 信任锚与共用 H5 页面。
 
-## 4. 移动端规划
+## 4. 移动端交付边界
 
-- Android：mihomo gomobile 绑定 + Kotlin/Compose 壳 + VPNService 前台服务；验收真机安装后启动 VPN、切换节点、退出释放。
-- HarmonyOS：ArkTS/ArkUI + Native C/Go 动态库 + VpnExtensionAbility；按华为要求签名上架。
-- 移动端不搬 Electron；复用同一份协议、配置格式与 MCP 工具语义，按平台重写薄适配层。
+- 当前交付的是局域网伴侣 **iMrocket Link**：手机与 Mac 在同一局域网，Mac 开启 RemoteLink 后展示配对二维码/链接（包含 HTTPS 证书信任锚与指纹），手机端通过 HTTPS + 证书指纹固定 + Bearer 鉴权访问状态、节点、模式、体检与自愈接口。
+- **未做**：设备级 VPN（Android VPNService / HarmonyOS VpnExtensionAbility / iOS Network Extension）与内核库集成；因此不宣称可用作手机全局代理。
+- 移动端不搬 Electron；三端共用一份零外部依赖的 `mobile/shared/www/`（`index.html` / `styles.css` / `app.js`）。Android 壳用 Java + 系统 WebView，HarmonyOS 壳用 ArkTS Stage + Web 组件，iOS 伴侣为 SwiftUI。
 
 ## 5. 验证记录
 
@@ -46,3 +47,7 @@ Windows / Linux 与 macOS 使用同一套 Electron Studio 界面、订阅/规则
 - 2026-12-30：`node tests/platform-adapters.test.cjs` PASS=15 FAIL=0（含 Windows/Linux 系统代理读写、图标一致性、启动自动接管平台适配、Windows 更新脚本）。
 - 2026-12-30：`node tests/ruletypes.test.cjs`、`node tests/v070-profiles-conf.test.cjs` 通过；完整门禁与构建结果见发布说明。
 - 2026-12-30：`node tests/win-tun.test.cjs` PASS=6 FAIL=0（Windows 平台放行、wintun.dll 随包与 PE 校验、UAC 包装脚本生成/停止监听/提前失败标记、sing-box 参数）。
+- 2027-01-02：macOS build4 真机验收（`coreRunning=true, sysProxyActive=true`，`/speedtest?via=direct` HTTP 200，返回 `latencyMs=430, jitterMs=194.8, downMbps=15.6, upMbps=25.1`，退出后 `scutil --proxy` 三个 Enable 全归 0）；`tests/v150-native.test.cjs` PASS=69 FAIL=0；`npm run typecheck`、`npm run lint` 通过。
+- 2027-01-02：Android 签名 APK 构建成功（`android/dist/iMrocketLink-1.4.1-android.apk`，144,390 B，sha256 `8226b3186d9501d4a2099a2258c0ba8a79c140f81377cb87f1441b3d087a3396`，`aapt2 dump badging` minSdk 26 / targetSdk 35，`apksigner` v3 true，`android/test-pin.sh` PINTRUST PASS=8 FAIL=0）。
+- 2027-01-02：HarmonyOS unsigned HAP 构建成功（`harmonyos/dist/iMrocketLink-1.4.1-harmonyos-unsigned.hap`，232 KB，sha256 `bfcc4b0fb7d8865d7c879d76c0169fb81097f0cedd4bac811e96fe4f2d58c947`，hvigor BUILD SUCCESSFUL，未签名）。
+- 2027-01-02：共用移动端 H5 用本机 Chrome + playwright-core 在 390×844 验证无 JS 错误、无横向溢出，错指纹证书被拒绝；`tests/mobile-link.test.cjs` PASS=29 FAIL=0 并接入 `tests/run-all.sh`。

@@ -2457,6 +2457,38 @@ final class NativeEngine: NSObject, ObservableObject {
         }
     }
 
+    // MARK: - 原生首页网络测速（复用 worker 的 TCP/TLS 测速引擎，支持经本机混合端口代理或直连）
+
+    /// 运行带宽测速并写入本地历史（最多 30 条）。代理测速走当前混合端口；直连测速绕过系统代理。
+    /// 完成回调固定回到主线程；失败时给出可展示的短错误。
+    func runSpeedtest(via: String, completion: @escaping ([String: Any]?, String?) -> Void) {
+        let isProxy = via == "proxy"
+        if isProxy {
+            lock.lock(); let running = coreRunning; lock.unlock()
+            if !running {
+                DispatchQueue.main.async { completion(nil, "请先开启连接再测速") }
+                return
+            }
+        }
+        let port = mixedPort()
+        let envBase = ProcessInfo.processInfo.environment["IMROCKET_SPEEDTEST_BASE"] ?? ""
+        slowWorkerQueue.async { [weak self] in
+            guard let self = self else { return }
+            var args = ["speedtest", "--via", isProxy ? "proxy" : "direct"]
+            if isProxy { args += ["--port", String(port)] }
+            if !envBase.isEmpty { args += ["--base-url", envBase] }
+            let r = self.runWorkerRaw(args, timeout: 110)
+            if r.ok, let res = r.obj?["result"] as? [String: Any] {
+                _ = SpeedHistoryStore.append(userData: self.userData, result: res)
+                AppLog.log("speedtest: via=\(via) down=\(res["downMbps"] ?? "-") up=\(res["upMbps"] ?? "-") latency=\(res["latencyMs"] ?? "-")")
+                DispatchQueue.main.async { completion(res, nil) }
+            } else {
+                let msg = self.lastErrorSnapshot()
+                DispatchQueue.main.async { completion(nil, msg.isEmpty ? "测速失败" : msg) }
+            }
+        }
+    }
+
     // MARK: - 一次性 worker 调用（跑完即退，绝不常驻）
 
     private func runWorker(_ args: [String], timeout: Double) -> Bool {
@@ -4687,6 +4719,27 @@ final class NativeEngine: NSObject, ObservableObject {
             }
             if sem.wait(timeout: .now() + 20) == .timedOut {
                 return (504, ["ok": false, "error": "delay 超时"])
+            }
+            return box.result
+        }
+
+        // 网络测速最长约 30-60 秒，独立于引擎串行队列执行，不阻塞连接/切换节点等操作
+        if head == "speedtest" {
+            let raw = (params["via"] ?? "proxy").lowercased()
+            let via = raw == "direct" ? "direct" : "proxy"
+            let sem = DispatchSemaphore(value: 0)
+            let box = ResultBox()
+            let started = Date()
+            runSpeedtest(via: via) { res, err in
+                if let res = res {
+                    box.result = (200, ["ok": true, "via": via, "result": res, "elapsedMs": Int(Date().timeIntervalSince(started) * 1000)])
+                } else {
+                    box.result = (500, ["ok": false, "via": via, "error": err ?? "测速失败"])
+                }
+                sem.signal()
+            }
+            if sem.wait(timeout: .now() + 120) == .timedOut {
+                return (504, ["ok": false, "error": "测速超时"])
             }
             return box.result
         }

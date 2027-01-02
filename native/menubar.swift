@@ -247,9 +247,11 @@ struct MenubarPopoverView: View {
         VStack(spacing: 0) {
             // 顶部品牌区
             HStack(spacing: 10) {
-                Image(systemName: "paperplane.circle.fill")
-                    .font(.system(size: 30))
-                    .foregroundStyle(.tint)
+                Image(nsImage: NSApp.applicationIconImage ?? NSImage())
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: 30, height: 30)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text("iMrocket").font(.system(size: 16, weight: .bold))
@@ -384,12 +386,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let store = MenubarStore()
     var timer: Timer?
 
+    /// 菜单栏统一使用与主应用一致的火箭剪影（连接态用带红焰的版本），不再使用旧版小飞机符号
+    private static func rocketTrayIcon(connected: Bool) -> NSImage? {
+        let dir = (Bundle.main.resourcePath ?? "") + "/"
+        for name in (connected ? ["tray-connected.png", "tray-normal.png"] : ["tray-normal.png"]) {
+            if let img = NSImage(contentsOfFile: dir + name) {
+                img.size = NSSize(width: 18, height: 18)
+                img.isTemplate = !connected
+                return img
+            }
+        }
+        let fallback = (NSApp.applicationIconImage?.copy() as? NSImage) ?? NSImage(size: NSSize(width: 18, height: 18))
+        fallback.size = NSSize(width: 18, height: 18)
+        fallback.isTemplate = false
+        return fallback
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = statusItem.button {
-            button.image = NSImage(systemSymbolName: "paperplane", accessibilityDescription: "iMrocket")
-            button.image?.isTemplate = true
+            button.image = Self.rocketTrayIcon(connected: false)
             button.toolTip = "iMrocket 菜单栏"
             button.target = self
             button.action = #selector(togglePopover(_:))
@@ -402,8 +419,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popover.contentViewController = host
         store.onStatusChanged = { [weak self] running in
             guard let button = self?.statusItem.button else { return }
-            button.image = NSImage(systemSymbolName: running ? "paperplane.fill" : "paperplane", accessibilityDescription: "iMrocket")
-            button.image?.isTemplate = true
+            button.image = Self.rocketTrayIcon(connected: running)
             button.toolTip = running ? "iMrocket：已连接" : "iMrocket：未连接"
         }
         store.refresh()

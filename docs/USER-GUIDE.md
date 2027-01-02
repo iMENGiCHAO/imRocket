@@ -12,7 +12,7 @@
 
 | 主 Tab | 作用 | 主要二级页 |
 |---|---|---|
-| **首页** | 连接开关、当前节点、全局路由、连通性测试、订阅节点列表、测速/排序 | 全局路由（含场景入口）、订阅管理 |
+| **首页** | 连接主卡、当前运行、网络测速（代理 / 直连）、智能选优与健康自愈 | 节点（有效有网速节点汇总）、订阅（分组节点明细与测速）、连接、设置 |
 | **配置** | 当前生效配置概览、多配置文件切换、导入/新建/预览/编译 | 策略组、DNS、站点分流、分流规则、配置预览 |
 | **数据** | 流量曲线与累计统计、DNS 记录开关、高级工具入口、日志与连接 | MITM（HTTPS 解密）、URL/头部/正文重写、Hosts、脚本、模块、代理日志、连接、全部节点 |
 | **设置** | 更新、内核状态、延迟测试、系统代理、TUN、端口、前置代理、代理共享、开机自启、通知、关于与许可 | 订阅、开源许可 |
@@ -531,12 +531,13 @@ v0.1.0 起已修复，v0.2.0 沿用并加了崩溃兜底：首次授权后，提
 
 ## 21. 专业网络工作台与底栏自动收缩
 
-### 21.1 专业测速（数据 → 专业测速）
+### 21.1 网络测速（macOS 首页卡片 / Windows·Linux 数据 → 专业测速）
 
-- 指标：延迟（5 次首包采样中位值）、抖动（相邻样本差）、下载（4 并发流 / 25 MB）、上传（4 并发流 / 10 MB），并显示出口 IP 与 Cloudflare colo。
-- 两个入口：「代理测速」经当前本机混合代理端口（CONNECT 隧道）测量；「直连测速」绕过代理用于基线对照。阶段进度条实时更新，测速进行中按钮锁定防并发。
-- 每次结果写入 `<userData>/speed-history.json`，保留最近 30 条；卡片内展示历史并可一键清空。
-- 测速目标默认 `https://speed.cloudflare.com`；测试或私有部署可用环境变量 `IMROCKET_SPEEDTEST_BASE` 指向兼容的 HTTP 目标（需实现 `/cdn-cgi/trace`、`/__down`、`/__up`）。
+- 指标：延迟（1 次预热 + 5 次首包采样平均值）、抖动（相邻样本差）、下载（4 并发流 / 最多 25 MB）、上传（4 并发流 / 最多 10 MB），并显示出口 IP 与边缘节点（Cloudflare colo）。
+- 两个入口：「代理测速」经当前本机混合代理端口（CONNECT 隧道）测量；「直连测速」绕过代理用于基线对照。macOS 首页原生卡片显示测试中状态与 10–30 秒提示，测速期间按钮锁定防并发；Electron 工具箱保留阶段进度条。
+- 自动备用线路：主端点 `https://speed.cloudflare.com` 被 403 人机校验拦截或不可达时，自动切到 CacheFly 5 MB 静态文件并行下载（12 秒窗口）+ httpbin POST 上传（最多 4 MB，12 秒窗口）+ 同一静态文件 HEAD 测延迟；结果 `fallback: true`，界面显示「备用线路」，不会把拦截页当作测速结果。
+- 每次结果写入 `<userData>/speed-history.json`，保留最近 30 条；macOS 首页展示最近 3 条并可一键清空，Electron 工具箱展示完整历史。
+- 测速目标默认 `https://speed.cloudflare.com`；测试或私有部署可用环境变量 `IMROCKET_SPEEDTEST_BASE` 指向兼容的 HTTP 目标（需实现 `/cdn-cgi/trace`、`/__down`、`/__up`）；使用自定义目标时默认不访问外部备用线路，避免把私有流量发到公网。控制接口 `POST /speedtest?via=proxy|direct` 可触发同一套测速并返回结果。
 
 ### 21.2 进程流量（数据 → 进程流量）
 
@@ -601,7 +602,7 @@ v0.1.0 起已修复，v0.2.0 沿用并加了崩溃兜底：首次授权后，提
 - **后台自愈守护**：Agent 页可开启自愈守护（默认关闭），按固定节拍检查内核/节点/系统代理，记录 `ticks / coreRestarts / nodeSwitches / proxyRestores / lastAction`；支持「断网保护优先」：内核反复挂掉时不盲目重连，保持 fail-closed 并提示。
 - **边界**：自愈只做本机网络状态修复，不修改订阅内容、不读取节点密码、不调用任何 shell；步骤失败会如实写入 `remaining`，不假装修好。
 
-### 23.2 iPhone 局域网伴侣（iMrocket Link）
+### 23.2 局域网伴侣 iMrocket Link（iOS / Android / HarmonyOS）
 
 - 目的：在同一个 Wi-Fi 下用 iPhone 查看/控制 Mac 上的 iMrocket，不开公网、不上云、不依赖账号。
 - Mac 端在 Agent 页生成配对二维码与 `imrocketlink://pair?...` 链接；伴侣服务只绑定私有局域网 IPv4，使用自签 RSA2048 证书，客户端固定 SHA-256 指纹（证书 pinning），每次请求需 `Authorization: Bearer` 或 `X-IMrocket-Token`，错误指纹/令牌直接拒绝。
@@ -609,6 +610,11 @@ v0.1.0 起已修复，v0.2.0 沿用并加了崩溃兜底：首次授权后，提
 - 配对信息存 Keychain；令牌在界面默认脱敏；解除配对同时删除本地配对与令牌。
 - **定位说明**：在无 Apple Developer 账号的前提下，iOS 端是 Mac 局域网控制伴侣，不包含 Network Extension 设备级 VPN；iOS 本机流量代理需要 Apple 的 Network Extension entitlement 与开发者签名，本版本不伪造该能力。
 - 构建验证：GitHub Actions `ios` job 在 macOS runner 上用 XcodeGen 生成工程、跑 iOS 模拟器单元测试（模型解码/请求构造/超时策略/Demo 全流程/配对持久化）、模拟器截图并构建未签名 `iphoneos` 真机包，产物上传为 `ios-build-<sha>` artifact。
+- **Android / HarmonyOS 伴侣（1.4.1）**：共用 `mobile/shared/www/` 一套移动端界面（状态 / 节点 / 设置三栏、演示模式、配对、证书校验、自愈与体检），各平台只写薄原生壳；不搬 Electron，也不改变“局域网伴侣”的定位。
+  - 配对链接新增 `cert=<证书 DER base64url>`，手机端配对前用 WebCrypto 计算 `cert` 的 SHA-256 并与 `fp` 比对，不一致直接拒绝；缺少 `cert` 的旧链接提示重新从 Mac 复制。
+  - Android：原生 Java + 系统 WebView，HTTPS 请求只信任 `PinTrust` 校验通过的证书（SHA-256 常量时间比较），禁用明文流量与混合内容，配置存应用私有存储；仓库已产出签名 APK `android/dist/iMrocketLink-1.4.1-android.apk`（Android SDK 35，minSdk 26 / targetSdk 35，`apksigner verify` v2/v3 通过），当前环境无 Android 真机/模拟器，安装后运行状态尚未实机验证。
+  - HarmonyOS：Stage 模型 ArkTS + Web 组件，`@ohos.net.http` 把配对证书写入应用沙箱并以 `caPath` 作为精确信任锚，不走系统代理；已用 Huawei Command Line Tools 编译出 `iMrocketLink-1.4.1-harmonyos-unsigned.hap`，未配置华为签名，真机安装前需在 DevEco Studio 登录华为开发者账号自动签名。
+  - 验证：`tests/mobile-link.test.cjs` 覆盖共用界面语法与安全约束、Android 权限/WebView/指纹固定、PinTrust JVM 单测（8 项）、APK/HAP 结构与 Mac 配对链接 `cert=` 参数；H5 界面在 390×844 视口用 Chrome 实测无横向溢出、无 JS 错误，并验证错误指纹证书被拒绝配对。
 
 ### 23.3 隐藏 bug 与 HIG 交互修复
 

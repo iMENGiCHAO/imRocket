@@ -1,6 +1,6 @@
 # iMrocket 功能矩阵
 
-> 对应版本：v2.0.12（2026-12-31 稳定版冻结基线）。只记录仓库里已有实现与可复跑验证的能力；“规划中”表示尚未实现，不当作已有功能宣传。当前 Release 仅发布 macOS Universal 安装包，Windows / Linux 安装包已下架待真机验收。
+> 对应版本：v2.0.12（2027-01-02 稳定版冻结基线）。只记录仓库里已有实现与可复跑验证的能力；“规划中”表示尚未实现，不当作已有功能宣传。当前 Release 同时提供 macOS Universal、Windows x64、Linux x64 安装包，以及 Android / HarmonyOS 伴侣包。
 
 ## 一、内核与网络
 
@@ -46,14 +46,15 @@
 
 | 能力 | 状态 | 说明 |
 | --- | --- | --- |
-| 原生 SwiftUI / AppKit 常驻壳（macOS） | ✅ | 主窗口、菜单栏、内核生命周期、TUN 与代理守护均在原生层；后台常驻 RSS 约 35MB 量级 |
-| Windows / Linux 桌面端 | ⚠️ 源码保留、待真机发布 | Electron 主窗口与高级工具箱源码保留；系统代理自动接管与还原；旧 NSIS / zip 与 AppImage / tar.gz / deb 安装包因未完成目标平台真机验收已从当前 Release 下架 |
+| 原生 SwiftUI / AppKit 常驻壳（macOS） | ✅ | 主窗口、菜单栏、内核生命周期、TUN 与代理守护均在原生层；主窗口/弹窗/设置页统一使用蓝底白火箭品牌 LOGO，菜单栏使用同形状火箭模板 + 连接态红焰；已移除旧版红色小飞机符号 |
+| Windows / Linux 桌面端 | ✅ 安装包由原生 runner 构建并冒烟 | Electron 主窗口与高级工具箱；系统代理自动接管与还原；GitHub Actions 在 Windows / Ubuntu runner 构建 NSIS + zip 与 AppImage / deb / tar.gz，执行 `--smoke-test` / xvfb 启动检查后上传 Release；TUN 与各桌面环境交互仍需人工真机复核 |
 | 跨平台应用内更新 | ✅ | latest.json 分平台资产；Windows zip 辅助脚本覆盖并重启，Linux AppImage 原位替换并重启；内核更新安装到用户目录并写指针 |
 | 原生「连接」页 | ✅ | 直读内核 `/connections`：规则命中、节点链、进程、上下行；搜索、单条断开；规则编辑弹窗可选匹配方式（域名后缀/精确域名/域名关键字/IPv4/IPv6/进程名）与去向（代理/直连/拦截），支持命中自定义规则时直接改去向，保存后置顶热载，重建失败完整回滚；原生订阅弹窗统一随侧边栏自适应 |
 | ⌘K 命令面板 | ✅ | 模糊搜索页面 / 节点 / 开关 / 模式并一步执行 |
-| 首页 | ✅ | 连接开关、实时速率曲线、出口 IP/TUN 标签、智能选优与健康自愈双卡；「当前运行」采用 Apple 设置风格的原生分组卡片，上行展示当前节点（名称 / 锁定或自动选择 / 实测延迟），下行三列展示路由模式、订阅节点数与本地端口；不做彩色数据瓦片看板，不重复放置服务器节点列表，节点统一收进节点页 |
-| 节点页（有效有网速节点） | ✅ | 承接原首页服务器列表：跨全部订阅扁平汇总当前有实测延迟（10 分钟内实测缓存或同样新鲜的内核 history 且延迟 > 0）的有效节点，按延迟排序，不按订阅分组；支持搜索、单测/「全部测速」（可取消并显示进度）、切换、锁定、节点详情编辑、更新全部订阅；冷启动连接后自动测速、每 2 分钟复测刷新；失效/无网速节点自动隐藏 |
-| 订阅节点明细（展开/收起） | ✅ | 订阅页头部提供「全部测速」，每条订阅卡片提供「测速」单组测速（显示 done/total 与停止），展开明细每行提供显式「测速」单节点测速；节点支持切换、节点详情与编辑、复制名称；节点较多时分批展开；测速结果逐节点回写时效缓存并同步节点页展示 |
+| 首页 | ✅ | 连接开关、实时速率曲线、出口 IP/TUN 标签、原生网络测速卡、智能选优与健康自愈双卡；「当前运行」采用 Apple 设置风格的原生分组卡片，上行展示当前节点（名称 / 锁定或自动选择 / 实测延迟），下行三列展示路由模式、订阅节点数与本地端口；不做彩色数据瓦片看板，不重复放置服务器节点列表，节点统一收进节点页 |
+| 节点页（有效有网速节点） | ✅ | 承接原首页服务器列表：跨全部订阅扁平汇总当前有实测延迟（10 分钟内实测缓存或同样新鲜的内核 history 且延迟 > 0）的有效节点，按延迟排序，不按订阅分组；顶部显示「当前有网速 N 个 / 共 M 个」，提供「显示全部」切换查看未测通/无速度节点（灰色弱化、显示 `-- ms`），避免误以为测速结果丢失；支持搜索、单测/「全部测速」（可取消并显示进度）、切换、锁定、节点详情编辑、更新全部订阅；冷启动连接后自动测速、每 2 分钟复测刷新 |
+| 订阅节点明细（展开/收起） | ✅ | 订阅页头部提供「全部测速 / 全部更新 / 添加」，边栏收起（紧凑模式）时只显示圆形图标按钮并通过 `.help` 提供悬停文字提示，边栏展开时显示图标 + 文字；每条订阅卡片提供「测速」单组测速（显示 done/total 与停止），展开明细每行提供显式「测速」单节点测速；节点支持切换、节点详情与编辑、复制名称；节点较多时分批展开；测速结果逐节点回写时效缓存并同步节点页展示 |
+| 网络测速（原生首页） | ✅ | `native/shell/AppUI.swift`、`Engine.swift`、`Support.swift`（`SpeedHistoryStore`）、`src/worker/index.ts`（speedtest）、`src/main/speedtest.ts`、`tests/native-speedtest.test.cjs` | 首页原生分组卡提供「代理测速」（经当前混合端口 CONNECT 隧道）与「直连测速」（绕过系统代理），同时显示延迟 / 抖动 / 下载 / 上传 Mbps / 边缘节点 / 耗时（结果内保留出口 IP）；主端点 `speed.cloudflare.com` 返回 403 人机校验或失败时自动切备用线路（CacheFly 5MB 静态文件 + httpbin 上传，结果标记 `fallback` 并在界面显示「备用线路」），自定义 baseUrl / `IMROCKET_SPEEDTEST_BASE` 默认不访问外部备用；历史最多 30 条写入 `speed-history.json`，首页展示最近 3 条并可清空；控制路由 `/speedtest?via=proxy\|direct`；worker 强制代理模式端口校验，支持超时 110s 独立慢速队列 |
 | 测速与选网时效性 | ✅ | 批量测速独立并发队列，不阻塞引擎队列和切换节点；成功即刷新带时间戳的缓存，失败/超时立刻清掉旧正缓存（守卫、单测、批量、自动选优、后台抽测统一走同一套缓存回写）；当前出口每 30 秒实测，存活变慢按 60 秒复评并做防抖切换，无响应立即撤系统代理并在 TUN 下先尝试切到实测可用节点，找不到活节点再走 2 次确认关 TUN 保网络的兜底；固定节点保持锁 IP 语义，失效时先撤代理、恢复后自动接回；节点页只认带新鲜时间戳的延迟，旧缓存/旧 history 正值不再冒充当前有速度；订阅分组优先读本地 node-sub-map 映射，单组 / 全部测速在订阅列表加载后即可启动，不依赖内核 /proxies 大响应或冷启动 worker |
 | 紧凑悬浮底栏 | ✅ | 滚动收缩为首页图标胶囊（仅图标不显示文字），回顶展开（AppKit `boundsDidChange` 驱动） |
 | 应用内更新 | ✅ | 设置 →「应用更新」：检查 GitHub Releases → 应用内下载并校验（SHA-256 + codesign + 包 ID + 版本号）→ 备份旧版 → 替换 → 自动重启 |
@@ -69,9 +70,9 @@
 | 本地 MCP Server | ✅ | 15 工具 / 2 资源 / 4 提示词；含 `imrocket_flow_query`、`imrocket_rule_attribution`、`imrocket_audit_log`，直读本机账本与审计文件，打包态原生壳下也可用 |
 | `imrocket` CLI | ✅ | 与 MCP 共用 worker 能力 |
 | URL Scheme | ✅ | `imrocket://` 动作（连接、选节点、加订阅、切路由、配色等），同时兼容历史 deep link 前缀 |
-| 本地 HTTP 控制接口 | ✅ | Unix Socket 控制面：`/status`、`/show`、`/quit`、`/app-update` 等 |
+| 本地 HTTP 控制接口 | ✅ | Unix Socket 控制面：`/status`、`/show`、`/quit`、`/app-update`、`/speedtest` 等 |
 | 健康自愈 | ✅ | 体检 → 修复 → 反馈闭环 |
-| iOS 局域网伴侣 RemoteLink | ✅ | 自研 SwiftUI 伴侣，HTTPS + 证书指纹固定 + Bearer 鉴权；查看状态 / 节点、切换模式、一键自愈 |
+| 局域网伴侣 iMrocket Link（iOS / Android / HarmonyOS） | ✅ | iOS：SwiftUI 伴侣；Android：原生 WebView 壳 + 证书指纹固定签名 APK；HarmonyOS：ArkTS Stage 工程（caPath 精确信任锚）编译产出 unsigned HAP（需华为签名安装）。共用 `mobile/shared/www/` 界面，HTTPS + 证书指纹固定 + Bearer 鉴权，支持状态 / 节点 / 模式 / 体检 / 自愈 |
 
 ## 六、已知边界与路线图
 
@@ -85,13 +86,13 @@
 | 自定义外观配色 | ✅ 已收口 | 产品固定跟随系统浅/深色，不提供自定义配色；旧配色入口返回明确不支持提示，文档不再宣传 |
 | WebDAV 加密备份 | ✅ | `src/main/webdav.ts` + 设置页「WebDAV 加密备份」：用户自带 WebDAV 地址/账号/应用密码，强制至少 6 位备份口令，本机加密后 PUT 上传、GET 下载并复用备份恢复确认流程；`tests/webdav.test.cjs` 实测 Basic Auth / MKCOL / PUT / GET / 超限 / 加解密 |
 | 端到端加密云同步（iCloud / CloudKit） | 🚧 需 Apple 账号 | 当前不做自有云同步宣传；可用 WebDAV 加密备份自行同步 |
-| Windows / Linux 桌面版 | ⚠️ 当前 Release 未发布 | 旧安装包已下架；源码保留，待目标平台真机验收通过后再发布；Windows TUN（UAC + wintun.dll）与 Linux 系统代理仍需真机复核 |
-| Android / HarmonyOS 版 | ⛔ 未开始 | 需要独立原生工程与系统 VPN 能力，见 `docs/CROSS-PLATFORM.md` |
+| Windows / Linux 桌面版 | ✅ 已发布 / ⚠️ 人工复核边界 | 安装包由 CI 原生 runner 构建并上传当前 Release；Windows TUN（UAC + wintun.dll）与 Linux GNOME 系统代理等桌面交互未在真机人工复核前不宣称全部通过 |
+| Android / HarmonyOS 设备级 VPN | 🚧 未做 | 当前发布的是局域网伴侣 iMrocket Link（Android 签名 APK 已编译、HarmonyOS unsigned HAP 已编译）；设备级 VPN 需要各平台 VPNService / VpnExtensionAbility 与分发签名，见 `docs/CROSS-PLATFORM.md` |
 | 长尾协议（Juicity / Brook 等） | ⛔ 随包内核无出站 | ZeroTier / Mieru / Tailscale 已接入（订阅识别、校验、mihomo 配置实测、节点编辑，Tailscale 另支持分享链接与二维码）；Juicity / Brook 当前随包 mihomo / sing-box 无对应出站，导入时明确提示并跳过，不伪造支持 |
 
 ## 七、验证与质量门禁
 
-- 测试套件集中在 `tests/`，单文件独立运行，`tests/run-all.sh` 全量门禁 128 个套件（含文档一致性 `docs-consistency` 与 P0 稳定性 `p0-stability`）。
+- 测试套件集中在 `tests/`，单文件独立运行，`tests/run-all.sh` 全量门禁 130 个套件（含文档一致性 `docs-consistency` 与 P0 稳定性 `p0-stability`）。
 - 隔离真机 E2E（临时 userData + 动态端口，不碰正在运行的代理）：`tests/e2e-flow-ledger.cjs`（流账本 / 体检 / MCP 闭环）、`tests/e2e-quit-cleanup.cjs`、`tests/e2e-kernel-update.cjs` 等。
 - 原生层 Swift 离线单测：`tests/native-shell-tests.swift`（148 项，含应用自更新与 release 清单、本机代理回退及旧快照 127.0.0.1:10808 清空 9 项）；原生壳静态与集成约束：`tests/v150-native.test.cjs`。
 - 前端国际化：`tests/i18n-full.test.cjs`（中英切换不残留未翻译文案）。

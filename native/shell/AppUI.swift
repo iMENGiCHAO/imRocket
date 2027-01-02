@@ -96,10 +96,6 @@ func formatBytesCompact(_ bytes: Double) -> String {
     return String(format: "%.2f GB", b / 1024.0 / 1024.0 / 1024.0)
 }
 
-func planeTint(connected: Bool, fallback: Color = Color.accentColor) -> Color {
-    connected ? Color.red : fallback
-}
-
 func friendlyAction(_ code: String) -> String {
     switch code {
     case "idle", "": return "持续监测内核与系统代理状态"
@@ -151,31 +147,36 @@ struct XPrimaryButtonStyle: ButtonStyle {
     var tint: Color = XTheme.blue
     var height: CGFloat = 36
     var fullWidth: Bool = false
+    /// 仅图标按钮（紧凑模式工具栏）：撑成与高度相等的圆形，不再被文字撑宽或折行
+    var iconOnly: Bool = false
     @Environment(\.isEnabled) private var enabled
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 13, weight: .semibold))
+            .font(.system(size: iconOnly ? 13 : 13, weight: .semibold))
             .foregroundStyle(Color.white)
-            .padding(.horizontal, 16)
-            .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: height)
+            .padding(.horizontal, iconOnly ? 0 : 16)
+            .frame(minWidth: iconOnly ? height : nil, maxWidth: fullWidth ? .infinity : nil, minHeight: height)
             .background(tint.opacity(enabled ? (configuration.isPressed ? 0.82 : 1) : 0.4), in: Capsule())
             .scaleEffect(configuration.isPressed ? 0.95 : 1)
             .animation(.spring(response: 0.26, dampingFraction: 0.72), value: configuration.isPressed)
+            .contentShape(Circle())
     }
 }
 
 struct XSecondaryButtonStyle: ButtonStyle {
     var height: CGFloat = 34
     var fullWidth: Bool = false
+    var iconOnly: Bool = false
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 12.5, weight: .medium))
+            .font(.system(size: iconOnly ? 13 : 12.5, weight: .medium))
             .foregroundStyle(configuration.isPressed ? Color.primary.opacity(0.7) : Color.primary)
-            .padding(.horizontal, 12)
-            .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: height)
+            .padding(.horizontal, iconOnly ? 0 : 12)
+            .frame(minWidth: iconOnly ? height : nil, maxWidth: fullWidth ? .infinity : nil, minHeight: height)
             .background(Color.primary.opacity(configuration.isPressed ? 0.1 : 0.06), in: Capsule())
             .scaleEffect(configuration.isPressed ? 0.96 : 1)
             .animation(.spring(response: 0.24, dampingFraction: 0.75), value: configuration.isPressed)
+            .contentShape(Circle())
     }
 }
 
@@ -483,51 +484,22 @@ enum BrandIcon {
     }
 }
 
-/// 主窗口状态图标：与菜单栏一致（灰白/系统色剪影火箭，仅连接后下方小火焰变红）；火焰红已表示连接，不再叠绿色圆点
+/// 主窗口品牌图标：与应用图标、边栏/设置页/菜单栏弹窗统一使用同一枚蓝底白火箭 LOGO，
+/// 不再混用系统小飞机符号或黑红剪影；连接状态由主卡开关与文案表达，不在 LOGO 上叠加其它色点。
 struct MainStatusIcon: View {
     @ObservedObject var engine: NativeEngine
     var size: CGFloat = 52
 
-    /// NSImage 静态缓存：状态图标在首页/设置页/侧栏每次 body 求值都会出现，
-    /// 旧实现每帧都从磁盘新建 NSImage，空闲重绘也会产生大量解码与内存分配。
-    private static var imageCache: [String: NSImage] = [:]
-    private static func image(named name: String) -> NSImage? {
-        if let cached = imageCache[name] { return cached }
-        let path = EnvPaths.resourcesDir + "/" + name + ".png"
-        if let img = NSImage(contentsOfFile: path), img.size.width > 0 { imageCache[name] = img; return img }
-        if let url = Bundle.main.url(forResource: name, withExtension: "png"), let img = NSImage(contentsOf: url), img.size.width > 0 { imageCache[name] = img; return img }
-        return nil
-    }
-
     var body: some View {
         let connected = engine.uiConnected
-        ZStack(alignment: .bottomTrailing) {
-            if let img = Self.image(named: "tray-normal") {
-                Image(nsImage: img)
-                    .renderingMode(.template)
-                    .resizable()
-                    .interpolation(.high)
-                    .scaledToFit()
-                    .frame(width: size, height: size)
-                    .foregroundStyle(connected ? Color.primary.opacity(0.88) : Color.secondary)
-                if connected, let flame = Self.image(named: "tray-flame") {
-                    Image(nsImage: flame)
-                        .renderingMode(.original)
-                        .resizable()
-                        .interpolation(.high)
-                        .scaledToFit()
-                        .frame(width: size, height: size)
-                        .allowsHitTesting(false)
-                }
-            } else {
-                Image(systemName: connected ? "paperplane.fill" : "paperplane")
-                    .font(.system(size: size * 0.68, weight: .semibold))
-                    .foregroundStyle(connected ? Color.red : Color.secondary)
-                    .frame(width: size, height: size)
-            }
-        }
-        .frame(width: size + 4, height: size + 4)
-        .accessibilityLabel(connected ? "已连接" : "未连接")
+        Image(nsImage: BrandIcon.image)
+            .resizable()
+            .interpolation(.high)
+            .scaledToFit()
+            .frame(width: size, height: size)
+            .clipShape(RoundedRectangle(cornerRadius: size * 0.225, style: .continuous))
+            .frame(width: size + 4, height: size + 4)
+            .accessibilityLabel(connected ? "已连接" : "未连接")
     }
 }
 
@@ -1484,6 +1456,11 @@ struct HomeTabView: View {
     @State private var toastMsg = ""
     @State private var subCount = 0
     @State private var subNodeCount = 0
+    @State private var speedRunning = false
+    @State private var speedVia = ""
+    @State private var speedResult: [String: Any]? = nil
+    @State private var speedError = ""
+    @State private var speedHistory: [[String: Any]] = []
 
     init(engine: NativeEngine, wideMode: Bool, selectedTab: Binding<AppTab>) {
         self._engine = ObservedObject(wrappedValue: engine)
@@ -1501,7 +1478,10 @@ struct HomeTabView: View {
                 // 2. 当前运行：当前节点与运行参数收在一张原生分组卡片里，不在首页堆叠节点列表
                 currentStatusSection
 
-                // 3. 智能工具双卡：一键选优 + 一键体检（原生守护）
+                // 3. 网络测速：实测当前线路带宽，结果与历史本地保存
+                speedTestSection
+
+                // 4. 智能工具双卡：一键选优 + 一键体检（原生守护）
                 // 两张卡固定同高、按钮等宽贴底：标题 / 两行说明 / 主按钮形成统一基线
                 HStack(alignment: .top, spacing: 12) {
                     VStack(alignment: .leading, spacing: 9) {
@@ -1831,6 +1811,221 @@ struct HomeTabView: View {
             let pc = (item["proxyCount"] as? Int) ?? (item["nodeCount"] as? Int) ?? ((item["nodeCount"] as? NSNumber)?.intValue ?? 0)
             return acc + max(0, pc)
         }
+        let hist = SpeedHistoryStore.load(userData: EnvPaths.userData)
+        speedHistory = hist
+        if speedResult == nil { speedResult = hist.first }
+    }
+
+    // MARK: - 网络测速
+
+    private static let speedTimeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "MM-dd HH:mm"
+        return f
+    }()
+
+    private func speedValue(_ raw: Any?) -> Double? {
+        if let n = raw as? NSNumber { return n.doubleValue }
+        if let d = raw as? Double { return d }
+        if let i = raw as? Int { return Double(i) }
+        return nil
+    }
+
+    private func speedMetricText(_ raw: Any?, digits: Int) -> String {
+        guard let v = speedValue(raw) else { return "—" }
+        return String(format: "%.\(digits)f", v)
+    }
+
+    private func speedHistoryTime(_ raw: Any?) -> String {
+        guard let ms = speedValue(raw), ms > 0 else { return "—" }
+        return Self.speedTimeFormatter.string(from: Date(timeIntervalSince1970: ms / 1000.0))
+    }
+
+    private func speedMetaLine(_ row: [String: Any], via: String) -> String {
+        var parts: [String] = [via == "proxy" ? "经代理" : "直连"]
+        if let colo = row["colo"] as? String, !colo.isEmpty { parts.append(colo) }
+        if (row["fallback"] as? Bool) == true { parts.append("备用线路") }
+        if let dur = speedValue(row["durationMs"]), dur > 0 { parts.append(String(format: "%.1f 秒", dur / 1000.0)) }
+        return parts.joined(separator: " · ")
+    }
+
+    private var speedNoteText: String {
+        if !speedError.isEmpty { return speedError }
+        if let cur = speedResult, let e = cur["error"] as? String, !e.isEmpty { return e }
+        return ""
+    }
+
+    private func speedColumn(label: String, value: String, unit: String, icon: String? = nil, tint: Color? = nil) -> some View {
+        VStack(spacing: 4) {
+            HStack(spacing: 4) {
+                if let icon = icon {
+                    Image(systemName: icon).font(.system(size: 9, weight: .bold))
+                }
+                Text(label)
+            }
+            .font(.system(size: 10.5, weight: .medium))
+            .foregroundStyle(tint ?? Color.secondary)
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Text(value)
+                    .font(.system(size: 20, weight: .semibold, design: .rounded).monospacedDigit())
+                    .lineLimit(1).minimumScaleFactor(0.65)
+                Text(unit)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 6)
+    }
+
+    private var speedTestSection: some View {
+        let current = speedResult ?? speedHistory.first
+        let currentVia = (current?["via"] as? String) ?? ""
+        return VStack(alignment: .leading, spacing: 8) {
+            SectionHeaderX(title: "网络测速", trailing: speedRunning ? "正在测试…" : "实测当前线路带宽")
+            VStack(spacing: 0) {
+                HStack(spacing: 0) {
+                    speedColumn(label: "延迟", value: speedMetricText(current?["latencyMs"], digits: 0), unit: "ms")
+                    Rectangle().fill(XTheme.hairline).frame(width: 0.5, height: 26)
+                    speedColumn(label: "抖动", value: speedMetricText(current?["jitterMs"], digits: 1), unit: "ms")
+                    Rectangle().fill(XTheme.hairline).frame(width: 0.5, height: 26)
+                    speedColumn(label: "下载", value: speedMetricText(current?["downMbps"], digits: 1), unit: "Mbps", icon: "arrow.down", tint: XTheme.blue)
+                    Rectangle().fill(XTheme.hairline).frame(width: 0.5, height: 26)
+                    speedColumn(label: "上传", value: speedMetricText(current?["upMbps"], digits: 1), unit: "Mbps", icon: "arrow.up", tint: .orange)
+                }
+                .padding(.vertical, 12)
+
+                Divider().overlay(XTheme.hairline)
+
+                if speedRunning {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text(speedVia == "direct" ? "正在直连测速，测试延迟、下载与上传带宽…" : "正在经代理测速，测试延迟、下载与上传带宽…")
+                            .font(.system(size: 12))
+                            .lineLimit(1)
+                        Spacer(minLength: 6)
+                        Text("约 10–30 秒")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 11)
+                } else {
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            if let cur = current, !currentVia.isEmpty {
+                                Text(speedMetaLine(cur, via: currentVia))
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            } else {
+                                Text("代理测速走本机混合端口 \(engine.uiMixedPort)，直连用于对比裸网速度")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            if !speedNoteText.isEmpty {
+                                Text(speedNoteText)
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.orange)
+                                    .lineLimit(2)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        Spacer(minLength: 8)
+                        Button("代理测速") { runSpeed(via: "proxy") }
+                            .buttonStyle(XPrimaryButtonStyle(height: 30))
+                            .disabled(!engine.uiCoreRunning)
+                            .help(engine.uiCoreRunning ? "经本机混合端口测试下载、上传与延迟" : "请先开启连接再测速")
+                        Button("直连测速") { runSpeed(via: "direct") }
+                            .buttonStyle(XSecondaryButtonStyle(height: 30))
+                            .help("绕过当前代理，测试裸网速度")
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 10)
+                }
+            }
+            .cardSurface()
+
+            if !speedHistory.isEmpty && !speedRunning {
+                VStack(spacing: 0) {
+                    ForEach(Array(speedHistory.prefix(3).enumerated()), id: \.offset) { idx, row in
+                        if idx > 0 {
+                            Divider().overlay(XTheme.hairline).padding(.leading, 12)
+                        }
+                        HStack(spacing: 8) {
+                            Text((row["via"] as? String) == "proxy" ? "代理" : "直连")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 28, alignment: .leading)
+                            Text(speedHistoryTime(row["ts"]))
+                                .font(.system(size: 11).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .frame(width: 72, alignment: .leading)
+                            Text("延迟 \(speedMetricText(row["latencyMs"], digits: 0))ms")
+                                .font(.system(size: 11.5).monospacedDigit())
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            Text("↓\(speedMetricText(row["downMbps"], digits: 1))")
+                                .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                                .foregroundStyle(XTheme.blue)
+                                .lineLimit(1)
+                            Text("↑\(speedMetricText(row["upMbps"], digits: 1))")
+                                .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                                .foregroundStyle(.orange)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 12).padding(.vertical, 9)
+                    }
+                    Divider().overlay(XTheme.hairline).padding(.leading, 12)
+                    HStack {
+                        Text("测速记录 · 最多 30 条")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("清空记录") { clearSpeedHistory() }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                }
+                .cardSurface()
+            }
+        }
+    }
+
+    private func runSpeed(via: String) {
+        guard !speedRunning else { return }
+        speedRunning = true
+        speedVia = via
+        speedError = ""
+        engine.runSpeedtest(via: via) { res, err in
+            speedRunning = false
+            speedVia = ""
+            if let res = res {
+                speedResult = res
+                speedHistory = SpeedHistoryStore.load(userData: EnvPaths.userData)
+                if let e = res["error"] as? String, !e.isEmpty {
+                    speedError = e
+                    toastMsg = "测速部分完成：" + e
+                } else {
+                    speedError = ""
+                    toastMsg = via == "proxy" ? "代理测速完成" : "直连测速完成"
+                }
+            } else {
+                speedError = err ?? "测速失败"
+                toastMsg = "测速失败：" + speedError
+            }
+        }
+    }
+
+    private func clearSpeedHistory() {
+        guard !speedRunning else { return }
+        SpeedHistoryStore.clear(userData: EnvPaths.userData)
+        speedHistory = []
+        speedResult = nil
+        speedError = ""
+        toastMsg = "测速记录已清空"
     }
 
     private func runHeal() {
@@ -1883,6 +2078,8 @@ struct NodesTabView: View {
     @State private var note = ""
     @State private var rowLimit = 80
     @State private var refreshingSubs = false
+    /// 默认只看当前有实测网速的节点；可切换查看全部订阅节点，避免误以为测速后节点丢失或数据没打通
+    @State private var showAllNodes = false
 
     private var queryText: String { query.trimmingCharacters(in: .whitespaces) }
 
@@ -1903,7 +2100,10 @@ struct NodesTabView: View {
     /// 节点页只做一件事：跨全部订阅扁平展示当前有效、有实测网速的节点（不按订阅分组）。
     /// 详细分组列表、完整节点明细和编辑功能已合并到订阅页每条订阅的展开/收起面板。
     private var liveItems: [NodeItem] { sorted(items.filter { matches($0) && ($0.delay ?? 0) > 0 }) }
-    private var shownItems: [NodeItem] { Array(liveItems.prefix(max(1, rowLimit))) }
+    private var visibleItems: [NodeItem] {
+        showAllNodes ? sorted(items.filter { matches($0) }) : liveItems
+    }
+    private var shownItems: [NodeItem] { Array(visibleItems.prefix(max(1, rowLimit))) }
 
     private var anyBatchRunning: Bool { engine.uiBatchTestRunning }
     private var batchScopeLabel: String {
@@ -1913,7 +2113,7 @@ struct NodesTabView: View {
     private var metaText: some View {
         let base = anyBatchRunning
             ? "\(batchScopeLabel) \(engine.uiBatchTestDone)/\(engine.uiBatchTestTotal) · 有速度 \(engine.uiBatchTestAlive)"
-            : (note.isEmpty ? "全部订阅 · 当前有网速 \(liveItems.count) 个" : note)
+            : (note.isEmpty ? "全部订阅 · 当前有网速 \(liveItems.count) 个 / 共 \(items.count) 个" : note)
         let best = liveItems.compactMap { $0.delay }.filter { $0 > 0 }.min()
         let text = (!anyBatchRunning && note.isEmpty && best != nil) ? base + " · 最快 \(best!) ms" : base
         return Text(text)
@@ -1994,6 +2194,31 @@ struct NodesTabView: View {
             .padding(.top, 10)
             .padding(.bottom, 4)
 
+            if !items.isEmpty && (items.count > liveItems.count || showAllNodes) {
+                HStack(spacing: 6) {
+                    Image(systemName: showAllNodes ? "list.bullet" : "line.3.horizontal.decrease.circle")
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                    Text(showAllNodes
+                         ? "全部 \(items.count) 个节点 · 无速度的显示为 -- ms"
+                         : "其余 \(items.count - liveItems.count) 个节点最近未测通或无速度")
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                    Spacer(minLength: 4)
+                    Button {
+                        showAllNodes.toggle()
+                        rowLimit = 80
+                    } label: {
+                        Text(showAllNodes ? "只看有速度" : "显示全部")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(XTheme.blue)
+                    }
+                    .buttonStyle(.plain)
+                    .help(showAllNodes ? "只显示当前有实测网速的节点" : "显示全部订阅节点（含未测通/无速度）")
+                }
+                .padding(.horizontal, 18)
+                .padding(.bottom, 2)
+            }
+
             if loading && items.isEmpty {
                 ScrollView {
                     LazyVStack(spacing: 8) {
@@ -2002,14 +2227,14 @@ struct NodesTabView: View {
                     .padding(.top, 4)
                     .padding(.bottom, 12)
                 }
-            } else if liveItems.isEmpty {
+            } else if visibleItems.isEmpty {
                 Spacer()
                 VStack(spacing: 8) {
                     Image(systemName: items.isEmpty ? "server.rack" : "bolt.slash")
                         .font(.system(size: 34)).foregroundStyle(.secondary)
                     Text(items.isEmpty ? "暂无节点" : (queryText.isEmpty ? "暂无有效测速节点" : "没有匹配的有效节点"))
                         .font(.headline)
-                    Text(items.isEmpty ? "开启连接后同步订阅节点，或去订阅页导入" : (queryText.isEmpty ? "点击测速刷新全部节点当前延迟，失效节点不会出现在这里" : "换个关键词试试"))
+                    Text(items.isEmpty ? "开启连接后同步订阅节点，或去订阅页导入" : (queryText.isEmpty ? "点击测速刷新全部节点当前延迟，也可点上方“显示全部”查看全部订阅节点" : "换个关键词试试"))
                         .font(.callout).foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                     if !items.isEmpty && queryText.isEmpty {
@@ -2025,15 +2250,15 @@ struct NodesTabView: View {
                     LazyVStack(spacing: 0) {
                         ForEach(Array(shownItems.enumerated()), id: \.element.id) { idx, item in
                             nodeRow(item)
-                            if idx < shownItems.count - 1 || liveItems.count > shownItems.count {
+                            if idx < shownItems.count - 1 || visibleItems.count > shownItems.count {
                                 Divider().overlay(XTheme.hairline).padding(.leading, 62)
                             }
                         }
-                        if liveItems.count > shownItems.count {
+                        if visibleItems.count > shownItems.count {
                             Button {
                                 rowLimit += 80
                             } label: {
-                                Text("展开更多 · 还有 \(liveItems.count - shownItems.count) 个有效节点")
+                                Text("展开更多 · 还有 \(visibleItems.count - shownItems.count) 个\(showAllNodes ? "节点" : "有效节点")")
                                     .font(.system(size: 12, weight: .medium))
                                     .foregroundStyle(XTheme.blue)
                                     .frame(maxWidth: .infinity)
@@ -2117,6 +2342,7 @@ struct NodesTabView: View {
         .padding(.horizontal, 13)
         .padding(.vertical, 10)
         .background(item.isCurrent ? XTheme.blue.opacity(0.07) : Color.clear)
+        .opacity(showAllNodes && (item.delay ?? 0) <= 0 && !item.isCurrent ? 0.55 : 1)
         .contextMenu {
             Button("设为当前节点") { choose(item) }
             Button("测试延迟") { runSingle(item) }
@@ -2970,29 +3196,48 @@ struct SubsTabView: View {
                         .lineLimit(1).minimumScaleFactor(0.75)
                         .layoutPriority(0)
                     Spacer(minLength: 4)
+                    // 边栏收起（紧凑模式）时只留图标并配悬停提示，避免中文标签被挤成两行撑高标题栏；
+                    // 边栏展开时保留图标 + 文字，两种形态按钮高度一致。
                     Button {
                         if engine.uiBatchTestRunning { engine.cancelDelayTest() }
                         else { startAllTest() }
                     } label: {
-                        Label(engine.uiBatchTestRunning ? "停止" : "全部测速", systemImage: engine.uiBatchTestRunning ? "stop.circle" : "timer")
+                        if wideMode {
+                            Label(engine.uiBatchTestRunning ? "停止" : "全部测速", systemImage: engine.uiBatchTestRunning ? "stop.circle" : "timer")
+                        } else {
+                            Image(systemName: engine.uiBatchTestRunning ? "stop.circle" : "timer")
+                        }
                     }
-                    .buttonStyle(XSecondaryButtonStyle(height: 32))
+                    .buttonStyle(XSecondaryButtonStyle(height: 32, iconOnly: !wideMode))
                     .disabled(busy || subs.isEmpty)
                     .help(engine.uiBatchTestRunning ? "停止当前测速" : "测试全部订阅节点的当前延迟")
+                    .accessibilityLabel(engine.uiBatchTestRunning ? "停止测速" : "全部测速")
 
                     Button {
                         refreshAll()
                     } label: {
-                        Label(busy ? "更新中…" : "全部更新", systemImage: "arrow.triangle.2.circlepath")
+                        if wideMode {
+                            Label(busy ? "更新中…" : "全部更新", systemImage: "arrow.triangle.2.circlepath")
+                        } else {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                        }
                     }
-                    .buttonStyle(XSecondaryButtonStyle(height: 32))
+                    .buttonStyle(XSecondaryButtonStyle(height: 32, iconOnly: !wideMode))
                     .disabled(busy || subs.isEmpty || engine.uiBatchTestRunning)
+                    .help(busy ? "正在更新全部订阅" : "更新全部订阅链接并刷新节点")
+                    .accessibilityLabel(busy ? "更新中" : "全部更新")
 
                     Button { openAddForm() } label: {
-                        Label("添加", systemImage: "plus")
+                        if wideMode {
+                            Label("添加", systemImage: "plus")
+                        } else {
+                            Image(systemName: "plus")
+                        }
                     }
-                    .buttonStyle(XPrimaryButtonStyle(height: 32))
+                    .buttonStyle(XPrimaryButtonStyle(height: 32, iconOnly: !wideMode))
                     .disabled(busy || engine.uiBatchTestRunning)
+                    .help("添加订阅链接")
+                    .accessibilityLabel("添加订阅")
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 12)
@@ -4342,9 +4587,11 @@ struct MenuBarPopoverView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 9) {
-                Image(systemName: "paperplane.fill")
-                    .font(.system(size: 16))
-                    .foregroundStyle(planeTint(connected: engine.uiConnected))
+                Image(nsImage: BrandIcon.image)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: 24, height: 24)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 Text("iMrocket").font(.system(size: 15, weight: .bold))
                 Spacer()
                 Toggle("连接", isOn: Binding(
@@ -4586,19 +4833,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
             } else {
                 statusFlameView?.isHidden = true
             }
-        } else if connected {
-            // 兜底：资源缺失时保留系统符号，不影响托盘可用
-            let cfg = NSImage.SymbolConfiguration(pointSize: 16, weight: .semibold)
-                .applying(NSImage.SymbolConfiguration(paletteColors: [.systemRed]))
-            let img = NSImage(systemSymbolName: "paperplane.fill", accessibilityDescription: "iMrocket 已连接")?.withSymbolConfiguration(cfg)
-            img?.isTemplate = false
-            btn.image = img
-            btn.image?.size = NSSize(width: 17, height: 17)
         } else {
-            let img = NSImage(systemSymbolName: "paperplane", accessibilityDescription: "iMrocket 未连接")
-            img?.isTemplate = true
+            // 兜底：tray 模板资源缺失时退回同一枚品牌 LOGO，不再显示旧版红色小飞机
+            let img = BrandIcon.image.copy() as? NSImage ?? BrandIcon.image
+            img.isTemplate = false
+            img.size = NSSize(width: 18, height: 18)
             btn.image = img
-            btn.image?.size = NSSize(width: 17, height: 17)
         }
         let pin = engine.uiPinnedNode
         btn.toolTip = connected ? (pin.isEmpty ? "iMrocket · 已连接" : "iMrocket · 已锁定：\(pin)") : "iMrocket · 未连接"
